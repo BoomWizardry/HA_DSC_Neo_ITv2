@@ -29,6 +29,7 @@ from .zone_definitions import (
     device_class_for_definition,
     is_24_hour_zone,
     is_fire_zone,
+    is_interior_zone,
     is_keyswitch,
 )
 from .zone_labels import infer_device_class
@@ -121,7 +122,11 @@ def _resolve_device_class(
     Resolution order:
         1. DSC zone-definition byte (most reliable: fire/gas/CO/water/etc.)
         2. Zone-label keyword inference ("motion", "door", "glass", ...)
-        3. ``OPENING`` as a safe generic fallback.
+        3. ``MOTION`` for interior zone definitions (DSC convention)
+        4. ``OPENING`` as a safe generic fallback.
+
+    Panels often program motion detectors as Instant or Delay zones like
+    the doors; then only the label (or HA's "Show as" setting) can tell.
     """
     if definition:
         from_def = device_class_for_definition(definition)
@@ -131,6 +136,8 @@ def _resolve_device_class(
             except ValueError:
                 pass
     raw = infer_device_class(label)
+    if raw == "opening" and definition and is_interior_zone(definition):
+        return BinarySensorDeviceClass.MOTION
     try:
         return BinarySensorDeviceClass(raw)
     except ValueError:

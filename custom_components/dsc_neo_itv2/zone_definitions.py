@@ -128,6 +128,19 @@ KEYSWITCH_DEFINITIONS: frozenset[int] = frozenset({
     ZoneDefinition.MaintainedKeyswitchDisarm,
 })
 
+# Interior zones are, by DSC convention, the motion detectors inside the
+# protected area. Used only when the label says nothing more specific.
+INTERIOR_DEFINITIONS: frozenset[int] = frozenset({
+    ZoneDefinition.Interior,
+    ZoneDefinition.InteriorStayAway,
+    ZoneDefinition.InteriorDelay,
+})
+
+
+def is_interior_zone(definition: int) -> bool:
+    """True if the definition is an interior (usually motion) zone."""
+    return definition in INTERIOR_DEFINITIONS
+
 
 # --- Mapping to HA device_class ------------------------------------------
 #

@@ -28,3 +28,21 @@ def test_every_phrase_maps_to_a_real_device_class(key, value):
 
 def test_the_default_is_a_real_device_class():
     assert BinarySensorDeviceClass(infer_device_class(None)) is BinarySensorDeviceClass.OPENING
+
+
+@pytest.mark.parametrize(
+    ("definition", "label", "expected"),
+    [
+        (5, "Sitkamer", BinarySensorDeviceClass.MOTION),      # interior stay/away
+        (4, "Gang", BinarySensorDeviceClass.MOTION),          # interior
+        (10, "Study", BinarySensorDeviceClass.MOTION),        # interior delay
+        (5, "Patio Door", BinarySensorDeviceClass.DOOR),      # label wins
+        (3, "Sitkamer", BinarySensorDeviceClass.OPENING),     # instant: unknown
+        (1, "Agter Deur", BinarySensorDeviceClass.OPENING),   # delay 1: unknown
+        (8, "Sitkamer", BinarySensorDeviceClass.SMOKE),       # fire beats all
+    ],
+)
+def test_interior_zones_default_to_motion(definition, label, expected):
+    from custom_components.dsc_neo_itv2.binary_sensor import _resolve_device_class
+
+    assert _resolve_device_class(definition, label) is expected
