@@ -149,7 +149,10 @@ Errors: `timeout_no_panel` (nothing connected in 120 s), `bind_failed`,
 | User PIN | No | 4-6 digits. If set, HA will not prompt for a code when arming/disarming |
 | Installer code | No | 4-6 digits. Enables reading zone definitions, partition assignments and PGM types from the panel. The result is cached; you can remove the code afterwards under **Configure** (empty the field) |
 
-Submitting creates the config entry, titled `DSC Neo <integration-id>`. The
+Submitting creates the config entry, titled `DSC Neo <integration-id>`. It
+shows **disconnected** at first: the wait step closed the panel's first
+connection, and the communicator redials on its own, usually within about two
+minutes. Enter and leave installer mode once to connect right away. The
 Integration ID is used as the entry's unique id, so the same panel cannot be
 added twice.
 
