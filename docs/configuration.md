@@ -11,9 +11,13 @@ integration is config-entry only.
 | `port` | `CONF_PORT` | int | `3072` | TCP port the panel dials |
 | `integration_id` | `CONF_INTEGRATION_ID` | str | *(learned)* | 12-digit ID from `[851][422]`; also the entry's unique id |
 | `type2_key` | `CONF_TYPE2_KEY` | str | `12345678...` (32 hex) | Type 2 access key from `[851][700]` |
-| `type1_key` | `CONF_TYPE1_KEY` | str | *(empty)* | Type 1 8-digit access code from `[851][423]` |
+| `type1_key` | `CONF_TYPE1_KEY` | str | *(empty)* | Type 1 8-digit access code from `[851][423]`; required when `encryption_type` is 1 |
+| `encryption_type` | `CONF_ENCRYPTION_TYPE` | int | *(learned)* | 1 or 2, as announced by the panel at setup; picks which key the forms ask for. Entries created before 1.0.6 lack it (the live session's type is used) |
 | `user_pin` | `CONF_USER_PIN` | str | *(empty)* | Stored arm/disarm code |
-| `installer_code` | `CONF_INSTALLER_CODE` | str | `5555` | Enables installer-mode panel-config reads |
+| `installer_code` | `CONF_INSTALLER_CODE` | str | *(empty; `5555` suggested at setup)* | Enables installer-mode panel-config reads. Can be removed after the first read (the result is cached) |
+
+Optional codes are pre-filled as *suggested values*: emptying a field in
+**Configure** removes the stored code.
 
 ## Validation rules
 

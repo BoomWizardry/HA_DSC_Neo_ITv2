@@ -90,16 +90,20 @@ At the keypad, in installer programming (`[*][8]` + installer code):
 | Section | What to set |
 |---|---|
 | `[851][422]` | Integration ID. Read-only. Write the 12 digits down |
-| `[851][425]` | Integration options. Set bits 3, 4, 5 (`--345---`) |
+| `[851][425]` | Integration options. Set bits 3, 4, 5 (`--345---`); on communicator firmware 5.0x bits 3 and 5 (`--3-5---`) |
 | `[851][426]` | Polling / notifications. Set bit 3 only (`--3-----`) |
 | `[851][428]` | Integration server IP = the Home Assistant host IP |
 | `[851][429]` | Integration server port, **in hex**. `0C00` = 3072 |
-| `[851][700]` | Integration access key (Type 2), 32 hex chars |
+| `[851][700]` | Integration access key (Type 2), 32 hex chars. Firmware 5.5+ only |
+| `[851][423]` | Type 1 access code, 8 digits. For firmware 5.0x (no Type 2) |
 
 Those are the group 1 sections. The panel has four integration groups, so if a
 monitoring service already occupies one, use another. See
 [docs/installation.md](docs/installation.md) for the full, annotated
 walk-through.
+
+Start the integration's setup in Home Assistant **before** leaving installer
+mode: the communicator dials in when installer mode is left.
 
 ### 3. Add the integration
 

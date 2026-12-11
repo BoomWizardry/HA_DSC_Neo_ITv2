@@ -11,11 +11,11 @@
       },
       "wait": {
         "title": "Waiting for your panel to connect",
-        "description": "Home Assistant is listening on {host}:{port}.\n\n**Now configure the TL280 communicator on the panel keypad:**\n\n1. Enter installer mode: ` * 8 [installer code] `\n2. Section `[851][425]`: enable bits 3, 4, 5\n3. Section `[851][428]`: set the IP address of this Home Assistant server\n4. Section `[851][429]`: set the port in hex (e.g. `0C00` for 3072)\n5. Exit installer mode: ` # # `\n\nThe panel will connect within a few seconds. Click **Submit** to check progress."
+        "description": "Home Assistant is listening on {host}:{port}.\n\n**Now configure the TL280 communicator on the panel keypad.** Use the column for the integration notification group you picked (group 1 is also used by DSC's cloud apps on some installs; group 2 leaves it alone):\n\n| | Group 1 | Group 2 |\n|---|---|---|\n| Options: switch on 3 (Integration over Ethernet) and 5 (Integration Protocol) | `[851][425]` | `[851][452]` |\n| Real-time notification: switch on 3 | `[851][426]` | `[851][453]` |\n| IP address of this Home Assistant server | `[851][428]` | `[851][455]` |\n| Port in hex (`0C00` = 3072) | `[851][429]` | `[851][456]` |\n| Type 1 access code (8 digits) | `[851][423]` | `[851][450]` |\n\nOption 4 (Type 2 encryption) and the Type 2 key sections `[851][700]`/`[701]` exist only on communicator firmware 5.5 and later. On 5.0x leave option 4 off and use Type 1.\n\n1. Enter installer mode: ` * 8 [installer code] `, program the sections above.\n2. **Leave installer mode** (`#` until the normal display). The communicator dials in when installer mode is left, so do this while this page is open. If it was already programmed, just enter and leave installer mode once.\n\nClick **Submit** to check progress."
       },
       "confirm": {
         "title": "Confirm panel connection",
-        "description": "Detected panel **{integration_id}** (encryption type {encryption_type}).\n\nEnter the Type 2 access code from section `[851][700]` (32 hex characters). Leave the default if you haven't changed it.\n\nOptionally provide a Type 1 access code, a stored user PIN that the integration will use automatically for arm/disarm actions, and the installer code so we can read which zones/partitions are enabled. If the PIN is left empty, Home Assistant will prompt for one in the UI whenever an action requires it. Without the installer code, all 32+ zone slots will appear in HA. With it, only enabled zones do.",
+        "description": "Detected panel **{integration_id}** (encryption type {encryption_type}).\n\n**Encryption type 1:** enter the 8-digit Type 1 access code from `[851][423]` (group 1) or `[851][450]` (group 2).\n\n**Encryption type 2:** enter the 32-character Type 2 access code from `[851][700]` (group 1) or `[851][701]` (group 2). Leave the default if you haven't changed it.\n\nOptionally provide a stored user PIN that the integration will use automatically for arm/disarm actions, and the installer code so we can read which zones/partitions are enabled. If the PIN is left empty, Home Assistant will prompt for one whenever an action requires it. Without the installer code, all 32+ zone slots will appear in HA; with it, only enabled zones do. The installer code is only needed for that read and can be removed afterwards under **Configure**.",
         "data": {
           "type2_key": "Type 2 access code (32 hex chars)",
           "type1_key": "Type 1 access code (optional, 8 digits)",
@@ -25,7 +25,7 @@
       },
       "reauth_confirm": {
         "title": "DSC Neo: re-enter access codes",
-        "description": "The panel rejected the stored credentials (reason: {reason}). Re-enter the Type 2 access code (and any other codes that changed). The integration will reconnect automatically after saving.",
+        "description": "The panel rejected the stored credentials (reason: {reason}). Re-enter the access code (Type 1 or Type 2, whichever the panel uses) and any other codes that changed. The integration will reconnect automatically after saving.",
         "data": {
           "type2_key": "Type 2 access code (32 hex chars)",
           "type1_key": "Type 1 access code (optional, 8 digits)",
@@ -60,12 +60,12 @@
     "step": {
       "init": {
         "title": "DSC Neo - update access codes",
-        "description": "Edit the access codes for this panel. Leave any field unchanged to keep its current value.\n\n* **Type 2 key** - 32-character hex from section [851][700].\n* **Type 1 key** - 8-digit code, only used if your panel is configured for Type 1 encryption.\n* **User PIN** - if set, used automatically for arm/disarm; if blank, HA prompts each time.\n* **Installer code** - enables \"Reload panel config\" so HA can read which zones/partitions are enabled. Default is `5555`.\n\nSaving will reload the integration.",
+        "description": "Edit the access codes for this panel. **Empty a field to remove that code.**\n\n* **Type 2 key**: 32-character hex from `[851][700]` (group 1) / `[701]` (group 2); communicator firmware 5.5+ only.\n* **Type 1 key**: 8-digit code from `[851][423]` (group 1) / `[450]` (group 2); required when the panel uses Type 1 encryption.\n* **User PIN**: if set, used automatically for arm/disarm; if blank, HA prompts each time.\n* **Installer code**: enables \"Reload panel config\" so HA can read which zones/partitions are enabled. The zone setup stays cached when you remove it.\n\nSaving will reload the integration.",
         "data": {
           "type2_key": "Type 2 access code (32 hex chars)",
           "type1_key": "Type 1 access code (optional, 8 digits)",
           "user_pin": "Stored user PIN (optional)",
-          "installer_code": "Installer code (default 5555, optional)"
+          "installer_code": "Installer code (optional)"
         }
       }
     },
@@ -135,32 +135,56 @@
       "name": "Reload panel config",
       "description": "Re-read installer-mode-only data (zone definitions, partition enables, labels) from the panel and update the cache. Briefly enters installer programming mode on the panel.",
       "fields": {
-        "entry_id": { "name": "Config entry", "description": "The DSC Neo integration to refresh." }
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The DSC Neo integration to refresh."
+        }
       }
     },
     "sensor_reset": {
       "name": "Sensor reset",
       "description": "Reset latched alarm sensors (2-wire smoke detectors, glass-break devices). Equivalent to [*][7][2] at the keypad.",
       "fields": {
-        "entry_id": { "name": "Config entry", "description": "The DSC Neo integration." },
-        "partition": { "name": "Partition", "description": "Partition number (1-8)." }
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The DSC Neo integration."
+        },
+        "partition": {
+          "name": "Partition",
+          "description": "Partition number (1-8)."
+        }
       }
     },
     "command_output": {
       "name": "Command output",
       "description": "Activate a panel programmable output (PGM). Equivalent to [*][7][N] at the keypad.",
       "fields": {
-        "entry_id": { "name": "Config entry", "description": "The DSC Neo integration." },
-        "partition": { "name": "Partition", "description": "Partition number (1-8)." },
-        "output": { "name": "Output number", "description": "Command-output number (1-4)." }
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The DSC Neo integration."
+        },
+        "partition": {
+          "name": "Partition",
+          "description": "Partition number (1-8)."
+        },
+        "output": {
+          "name": "Output number",
+          "description": "Command-output number (1-4)."
+        }
       }
     },
     "set_date_time": {
       "name": "Set panel date and time",
       "description": "Write a new date/time to the panel clock. Defaults to HA's current local time if omitted.",
       "fields": {
-        "entry_id": { "name": "Config entry", "description": "The DSC Neo integration." },
-        "datetime": { "name": "Date and time", "description": "Optional date/time to write." }
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The DSC Neo integration."
+        },
+        "datetime": {
+          "name": "Date and time",
+          "description": "Optional date/time to write."
+        }
       }
     }
   },
@@ -190,13 +214,27 @@
     "alarm_control_panel": {
       "partition": {
         "state_attributes": {
-          "is_ready": { "name": "Ready" },
-          "is_alarm_in_memory": { "name": "Alarm in memory" },
-          "is_trouble": { "name": "Trouble present" },
-          "is_bypassed": { "name": "Zones bypassed" },
-          "exit_delay_seconds": { "name": "Exit delay (s)" },
-          "entry_delay_seconds": { "name": "Entry delay (s)" },
-          "last_user_id": { "name": "Last user" }
+          "is_ready": {
+            "name": "Ready"
+          },
+          "is_alarm_in_memory": {
+            "name": "Alarm in memory"
+          },
+          "is_trouble": {
+            "name": "Trouble present"
+          },
+          "is_bypassed": {
+            "name": "Zones bypassed"
+          },
+          "exit_delay_seconds": {
+            "name": "Exit delay (s)"
+          },
+          "entry_delay_seconds": {
+            "name": "Entry delay (s)"
+          },
+          "last_user_id": {
+            "name": "Last user"
+          }
         }
       }
     },
@@ -212,55 +250,67 @@
       }
     },
     "sensor": {
-      "firmware":         { "name": "Communicator firmware" },
-      "panel_time":       { "name": "Panel time" },
-      "open_zones":       { "name": "Open zones" },
-      "bypassed_zones":   { "name": "Bypassed zones" },
+      "firmware": {
+        "name": "Communicator firmware"
+      },
+      "panel_time": {
+        "name": "Panel time"
+      },
+      "open_zones": {
+        "name": "Open zones"
+      },
+      "bypassed_zones": {
+        "name": "Bypassed zones"
+      },
       "connection_state": {
         "name": "Connection state",
         "state": {
-          "connected":    "Connected",
+          "connected": "Connected",
           "disconnected": "Disconnected",
-          "handshaking":  "Handshaking",
-          "failed":       "Failed"
+          "handshaking": "Handshaking",
+          "failed": "Failed"
         }
       },
       "fire_status": {
         "name": "Fire status",
         "state": {
-          "ok":        "OK",
-          "trouble":   "Trouble",
+          "ok": "OK",
+          "trouble": "Trouble",
           "pre_alert": "Pre-alert",
-          "alarm":     "Alarm"
+          "alarm": "Alarm"
         }
       },
       "burglary_status": {
         "name": "Burglary status",
         "state": {
-          "disarmed":    "Disarmed",
-          "not_ready":   "Not ready",
-          "ready":       "Ready to arm",
-          "exit_delay":  "Exit delay",
-          "armed":       "Armed",
+          "disarmed": "Disarmed",
+          "not_ready": "Not ready",
+          "ready": "Ready to arm",
+          "exit_delay": "Exit delay",
+          "armed": "Armed",
           "entry_delay": "Entry delay",
-          "alarm":       "Alarm"
+          "alarm": "Alarm"
         }
       },
       "system_status": {
         "name": "System status",
         "state": {
-          "ok":      "OK",
-          "armed":   "Armed",
+          "ok": "OK",
+          "armed": "Armed",
           "trouble": "Trouble",
-          "alarm":   "Alarm"
+          "alarm": "Alarm"
         }
       }
     },
     "switch": {
-      "zone_bypass": { "name": "Bypass" }
+      "zone_bypass": {
+        "name": "Bypass"
+      }
     },
     "button": {
-      "reload_panel_config": { "name": "Reload panel config" }
+      "reload_panel_config": {
+        "name": "Reload panel config"
+      }
     }
   }
 }

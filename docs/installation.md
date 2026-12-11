@@ -57,7 +57,7 @@ break that service.
 | Polling / notification options | `426` | `453` | `480` | `507` |
 | Integration server IP | `428` | `455` | `482` | `509` |
 | Integration server port | `429` | `456` | `483` | `510` |
-| Type 2 access key | `700` | `701` | `702` | `703` |
+| Type 2 access key (firmware 5.5+ only) | `700` | `701` | `702` | `703` |
 
 Group subsections are offset by 27. The steps below use group 1; substitute
 from the table if you are using another group.
@@ -67,12 +67,12 @@ from the table if you are using another group.
 | Section | Meaning | Value |
 |---|---|---|
 | `[851][422]` | **Integration identification number** | Read-only, 12 digits, shared by all four groups. Scroll right to reveal the last 6. Record it |
-| `[851][425]` | Integration 1 options | Set bits 3, 4 and 5, clear everything else. The display should read `--345---` |
+| `[851][425]` | Integration 1 options | Firmware 5.5+ with Type 2: set options 3, 4 and 5 (`--345---`). **Firmware 5.0x:** option 4 is reserved, set 3 and 5 (`--3-5---`) and use Type 1 |
 | `[851][426]` | Integration 1 polling / notification options | Set bit 3 only. The display should read `--3-----` |
 | `[851][428]` | Integration 1 server IP | **The Home Assistant host IP**, entered 3 digits per octet (`192` `168` `001` `100`) |
 | `[851][429]` | Integration 1 server port | **In hexadecimal.** `0C00` is 3072, the default |
-| `[851][423]` | Integration access code (Type 1) | 8 hex digits, default `12345678`. Only needed for Type 1 |
-| `[851][700]` | Integration access key (Type 2) | 32 hex digits, default `12345678123456781234567812345678`. Entered 8 characters at a time |
+| `[851][423]` | Integration access code (Type 1) | 8 digits, default `12345678`; the display shows 4 at a time. Needed for Type 1. Use digits only: the config flow accepts digits only |
+| `[851][700]` | Integration access key (Type 2) | 32 hex digits, default `12345678123456781234567812345678`. Entered 8 characters at a time. **Only on firmware 5.5+**: on 5.0x the keypad beeps and refuses `[700]`/`[701]` |
 
 > The port in `[851][429]` is hexadecimal, not decimal. If you change Home
 > Assistant's listen port from 3072, convert it: 3072 is `0C00`, 3073 is `0C01`.
@@ -80,22 +80,28 @@ from the table if you are using another group.
 > These section numbers are for communicator firmware v5.0 and later. Boards
 > running v4.1 or earlier use different subsections and a different procedure.
 > Check your TL280 revision against its installation manual first.
+>
+> **Firmware 5.0x has no Type 2 encryption.** The v5.0 manual has no
+> `[700]`-`[703]` and lists `[425]` option 4 as reserved; both arrive with v5.5.
+> Verified on a TL280 V05.03: use Type 1 (Integration ID + 8-digit access code).
 
 ### Encryption type
 
-- **Type 2** (recommended) uses the 32-hex-character key from `[851][700]`
-  alone. Simpler, and what the config flow defaults to.
-- **Type 1** uses the Integration ID from `[851][422]` combined with the 8-digit
-  access code from `[851][423]`.
+- **Type 2** (recommended where available, firmware 5.5+) uses the
+  32-hex-character key from `[851][700]` alone.
+- **Type 1** (firmware 5.0x, or option 4 off) uses the Integration ID from
+  `[851][422]` combined with the 8-digit access code from `[851][423]`. The
+  Integration ID travels in clear in the handshake, so the 8-digit code is the
+  only secret: pick a random one.
 
-The panel decides which one to use during the handshake, so you do not have to
-tell the integration which you programmed. Provide whichever key or keys match.
+The panel announces which one it uses during the handshake, so you do not have
+to tell the integration. The codes form then asks for the matching key only.
 
 ### Change the defaults
 
 The factory defaults (`12345678...` / `5555`) are public knowledge. Change the
-Type 2 key in `[851][700]` and the installer code before putting this into
-production.
+key you use (Type 2 in `[851][700]`, or the Type 1 code in `[851][423]`) and the
+installer code before putting this into production.
 
 ## 4. Add the integration in Home Assistant
 
@@ -118,8 +124,15 @@ The flow now binds the listener and waits (up to 120 s) for the panel to dial
 in. It reads the **Integration ID** and **encryption type** out of the handshake;
 you do not type them.
 
+**The communicator dials in when installer mode is left.** Start this step
+first, then enter and leave installer mode (` * 8 [installer code] `, then `#`
+back to the normal display). If you programmed the sections before starting the
+flow, the panel has already tried and given up: enter and leave installer mode
+once more while this step is waiting.
+
 If nothing happens, check `[851][428]` really holds the Home Assistant IP and
-that `[851][425]` reads `--345---`, then force the panel to connect:
+that `[851][425]` reads `--345---` (firmware 5.5+) or `--3-5---` (5.0x), then
+force the panel to connect:
 
 - Exit and re-enter installer programming, or
 - Power-cycle the communicator.
@@ -131,10 +144,10 @@ Errors: `timeout_no_panel` (nothing connected in 120 s), `bind_failed`,
 
 | Field | Required | Notes |
 |---|---|---|
-| Type 2 access key | Yes | 32 hex characters from `[851][700]` |
-| Type 1 access code | No | 8 digits from `[851][423]`, only if the panel uses Type 1 |
+| Type 2 access key | Type 2 panels | 32 hex characters from `[851][700]`. Not shown when the panel announced Type 1 |
+| Type 1 access code | Type 1 panels | 8 digits from `[851][423]`. Required when the panel announced Type 1 |
 | User PIN | No | 4-6 digits. If set, HA will not prompt for a code when arming/disarming |
-| Installer code | No | 4-6 digits. Enables reading zone definitions, partition assignments and PGM types from the panel |
+| Installer code | No | 4-6 digits. Enables reading zone definitions, partition assignments and PGM types from the panel. The result is cached; you can remove the code afterwards under **Configure** (empty the field) |
 
 Submitting creates the config entry, titled `DSC Neo <integration-id>`. The
 Integration ID is used as the entry's unique id, so the same panel cannot be
