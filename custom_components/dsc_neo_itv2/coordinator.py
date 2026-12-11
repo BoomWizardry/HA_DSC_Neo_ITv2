@@ -205,6 +205,7 @@ class DscNeoCoordinator:
         self.host = host
         self.port = port
         self.installer_code = installer_code or None
+        self._bypass_lock = asyncio.Lock()
 
         self.zones: dict[int, ZoneState] = {}
         self.partitions: dict[int, PartitionState] = {}
@@ -359,38 +360,47 @@ class DscNeoCoordinator:
     async def async_bypass_zone(
         self, partition: int, zone: int, bypass: bool,
     ) -> None:
+        """Write a bypass inside the normal user bypass menu ([*][1]).
+
+        The panel silently ignores a standalone bypass write. Enter User
+        Bypass Programming with the stored user PIN (empty if none is
+        stored, for panels whose bypass menu needs no code), write, and
+        always exit the menu if it was entered. Sessions are serialized so
+        concurrent requests never interleave. This never enters installer
+        programming. (smarjancic 1.0.1 + upstream PR #10 by greattypo.)
+        """
         from .dsc_itv2.messages import SingleZoneBypassWrite
-        conn = self._require_connected()
-        msg = SingleZoneBypassWrite(
-            command_sequence=0, partition=partition,
-            zone_number=zone, bypass_state=1 if bypass else 0,
-        )
-        # The panel silently ignores a bare bypass write. Send it inside User
-        # Bypass Programming entered with the stored user PIN (the same PIN
-        # used for arm/disarm), like the keypad's [*][1] + code.
+
         entry = self.hass.config_entries.async_get_entry(self.entry_id)
         pin = ((entry.data.get(CONF_USER_PIN, "") if entry else "") or "").strip()
         if not pin:
-            _LOGGER.warning(
-                "Zone %d bypass=%s: no user PIN stored; the panel will likely ignore it",
+            _LOGGER.debug(
+                "Zone %d bypass=%s: no user PIN stored; entering the bypass "
+                "menu without a code (the panel may reject it)",
                 zone, bypass,
             )
-        if pin:
-            await conn.send_message(ConfigurationEnter(
-                command_sequence=0, partition=partition,
-                programming_mode=int(ProgrammingMode.UserBypassProgramming),
-                access_code=pin,
-                read_write=1,   # ReadWrite
-            ))
-            await asyncio.sleep(0.5)
-        try:
-            await conn.send_message(msg)
-            await asyncio.sleep(0.5)
-        finally:
-            if pin and conn.is_open:
-                await conn.send_message(ConfigurationExit(
+        async with self._bypass_lock:
+            conn = self._require_connected()
+            entered = False
+            try:
+                await conn.send_message(ConfigurationEnter(
                     command_sequence=0, partition=partition,
+                    programming_mode=int(ProgrammingMode.UserBypassProgramming),
+                    access_code=pin,
+                    read_write=1,   # ReadWrite
                 ))
+                entered = True
+                await asyncio.sleep(0.5)
+                await conn.send_message(SingleZoneBypassWrite(
+                    command_sequence=0, partition=partition,
+                    zone_number=zone, bypass_state=1 if bypass else 0,
+                ))
+                await asyncio.sleep(0.5)
+            finally:
+                if entered and conn.is_open:
+                    await conn.send_message(ConfigurationExit(
+                        command_sequence=0, partition=partition,
+                    ))
         # The panel does not always push the zone's new bypass flag; read it.
         self._schedule_zone_status_refresh("bypass write")
 
