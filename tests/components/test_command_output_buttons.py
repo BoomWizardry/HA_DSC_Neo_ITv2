@@ -149,3 +149,21 @@ def test_stale_fixed_output_entities_are_pruned(
         assert registry.async_get_entity_id(
             "button", DOMAIN, unique_ids[output],
         ) is None
+
+
+async def test_cached_pgm_data_still_filters_after_the_installer_code_is_removed(
+    hass: HomeAssistant,
+):
+    """E4: removing the installer code keeps the cached PGM filtering."""
+    coordinator = _coordinator(hass, installer_code=None)
+    coordinator.pgm_types = {1: 121, 2: 100, 3: 100, 4: 124}
+    coordinator.pgm_partition_assignment = {1: 1, 2: 1, 3: 1, 4: 1}
+    added = []
+
+    await async_setup_entry(hass, _entry(coordinator), added.extend)
+
+    outputs = [entity for entity in added if isinstance(entity, DscNeoCommandOutputButton)]
+    assert {entity._attr_unique_id for entity in outputs} == {
+        "test-entry_partition_1_command_output_1",
+        "test-entry_partition_1_command_output_4",
+    }

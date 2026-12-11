@@ -725,6 +725,17 @@ class DscNeoCoordinator:
         return self.partition_enabled.get(partition_no, True)
 
     @callback
+    def has_pgm_config(self) -> bool:
+        """True when command outputs should follow the programmed PGMs.
+
+        That is the case once PGM types are cached (also after the
+        installer code was removed: the read result stays valid, so the
+        output slots must not all come back), or while an installer code
+        is set (the read is possible, so no slot is guessed).
+        """
+        return bool(self.pgm_types) or bool(self.installer_code)
+
+    @callback
     def command_output_pgms(
         self, partition_no: int, output_no: int,
     ) -> list[tuple[int, int]]:
@@ -1318,7 +1329,7 @@ class DscNeoCoordinator:
                     and not self.partition_enabled[partition_no]
                 )
                 output_unavailable = (
-                    bool(self.installer_code and self.pgm_types)
+                    self.has_pgm_config()
                     and not self.command_output_pgms(
                         partition_no, command_output_no,
                     )

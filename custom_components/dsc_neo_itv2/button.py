@@ -63,14 +63,14 @@ async def async_setup_entry(
             for partition, enabled in coordinator.partition_enabled.items()
             if enabled
         )
-        if not partition_numbers and not coordinator.installer_code:
+        if not partition_numbers and not coordinator.has_pgm_config():
             partition_numbers.add(1)
         for partition_no in sorted(partition_numbers):
             if not coordinator.is_partition_enabled(partition_no):
                 continue
             for output_no in _COMMAND_OUTPUTS:
                 if (
-                    coordinator.installer_code
+                    coordinator.has_pgm_config()
                     and not coordinator.command_output_pgms(partition_no, output_no)
                 ):
                     continue
