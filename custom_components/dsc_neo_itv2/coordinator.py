@@ -46,6 +46,7 @@ from .const import (
     SIGNAL_PARTITION_UPDATE,
     SIGNAL_TROUBLE_UPDATE,
     SIGNAL_ZONE_UPDATE,
+    SIGNAL_ZONES_CHANGED,
 )
 from .dsc_itv2.enums import ArmingMode, ProgrammingMode, ZoneStatusFlags
 from .dsc_itv2.messages import (
@@ -225,6 +226,8 @@ class DscNeoCoordinator:
         self.connection_state: str = CONN_STATE_DISCONNECTED
         self.panel_firmware: str | None = None
         self.panel_session_id: str | None = None
+        # Encryption type of the live session (1 or 2), from the handshake.
+        self.encryption_type: int | None = None
         # Populated by ConnectionSystemCapabilities response on connect.
         self.max_zones: int = 0
         self.max_partitions: int = 0
@@ -599,6 +602,11 @@ class DscNeoCoordinator:
     def _send_zone_signal(self, zone_no: int) -> None:
         async_dispatcher_send(
             self.hass, f"{SIGNAL_ZONE_UPDATE}_{self.entry_id}_{zone_no}",
+        )
+        # Aggregates (open/bypassed zone counts) must follow the zone
+        # itself, not wait for the next partition status.
+        async_dispatcher_send(
+            self.hass, f"{SIGNAL_ZONES_CHANGED}_{self.entry_id}",
         )
 
     @callback
@@ -1345,6 +1353,7 @@ class DscNeoCoordinator:
         if isinstance(event, Connected):
             self._active_conn = conn
             self.panel_session_id = event.session_id
+            self.encryption_type = event.encryption_type
             self.panel_firmware = (
                 f"{event.panel_firmware_major}.{event.panel_firmware_minor:02d}"
             )

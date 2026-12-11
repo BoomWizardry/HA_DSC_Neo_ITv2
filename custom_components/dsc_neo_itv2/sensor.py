@@ -36,6 +36,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     SIGNAL_CONNECTION_UPDATE,
     SIGNAL_PARTITION_UPDATE,
+    SIGNAL_ZONES_CHANGED,
 )
 from .coordinator import DscNeoCoordinator
 from .entity import DscNeoEntity
@@ -201,6 +202,10 @@ class _PartitionSensorBase(DscNeoEntity, SensorEntity):
     def _signals(self):
         return (
             f"{SIGNAL_PARTITION_UPDATE}_{self._entry.entry_id}_{self.partition_number}",
+            # Zone counts change with the zones; the panel sends the
+            # partition's Ready update before the zone status, so
+            # partition updates alone left the counts one event behind.
+            f"{SIGNAL_ZONES_CHANGED}_{self._entry.entry_id}",
         )
 
     def _partition_zone_numbers(self) -> list[int]:

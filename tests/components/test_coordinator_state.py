@@ -133,3 +133,22 @@ def test_late_label_response_is_scheduled_for_cache_persistence(
     assert coordinator.zone_labels[12] == "Garage door"
     assert coordinator.zones[12].label == "Garage door"
     coordinator._schedule_label_cache_save.assert_called_once_with()
+
+
+async def test_a_zone_change_also_wakes_the_zone_counts(hass: HomeAssistant):
+    """B1: the open/bypassed counts must not wait for the next partition
+    status (the panel sends Ready before the zone status)."""
+    from homeassistant.helpers.dispatcher import async_dispatcher_connect
+
+    from custom_components.dsc_neo_itv2.const import SIGNAL_ZONES_CHANGED
+
+    coordinator = _coordinator(hass)
+    calls: list[int] = []
+    unsub = async_dispatcher_connect(
+        hass, f"{SIGNAL_ZONES_CHANGED}_{coordinator.entry_id}", lambda: calls.append(1),
+    )
+    coordinator._send_zone_signal(3)
+    await hass.async_block_till_done()
+    unsub()
+
+    assert calls == [1]

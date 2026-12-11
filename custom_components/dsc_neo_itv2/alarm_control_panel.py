@@ -20,6 +20,7 @@ from .const import (
     CONN_STATE_CONNECTED,
     SIGNAL_CONNECTION_UPDATE,
     SIGNAL_PARTITION_UPDATE,
+    SIGNAL_ZONES_CHANGED,
 )
 from .coordinator import DscNeoCoordinator
 from .dsc_itv2.enums import ArmingMode
@@ -199,6 +200,14 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
             async_dispatcher_connect(
                 self.hass,
                 f"{SIGNAL_CONNECTION_UPDATE}_{self._entry.entry_id}",
+                self.async_write_ha_state,
+            )
+        )
+        # The ``open_zones`` attribute follows the zones themselves.
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                f"{SIGNAL_ZONES_CHANGED}_{self._entry.entry_id}",
                 self.async_write_ha_state,
             )
         )
