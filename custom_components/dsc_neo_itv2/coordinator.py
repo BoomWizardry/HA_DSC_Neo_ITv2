@@ -188,6 +188,16 @@ else:
     DscNeoConfigEntry = ConfigEntry
 
 
+
+def clean_label(label: str | None) -> str:
+    """Collapse the padding of a panel label.
+
+    Keypad labels are two 16-character LCD lines, so a zone label arrives
+    as e.g. ``"Zone 1          Agter Deur"``; HA names want single spaces.
+    """
+    return " ".join((label or "").split())
+
+
 class DscNeoCoordinator:
     """Owns one TL280 listener and the cached panel state."""
 
@@ -650,12 +660,16 @@ class DscNeoCoordinator:
         cluster under one device card in the UI rather than appearing
         as N separate devices.
         """
-        name = f"DSC Neo ({self.panel_session_id})" if self.panel_session_id else "DSC Neo"
+        # A fixed name: entity ids are derived from the device name, so a
+        # name that gained the Integration ID once the panel connected put
+        # the ID into every entity id (B8). The ID stays visible as the
+        # device's serial number.
         return DeviceInfo(
             identifiers={(DOMAIN, self.entry_id)},
             manufacturer=MANUFACTURER,
             model=MODEL,
-            name=name,
+            name="DSC Neo",
+            serial_number=self.panel_session_id,
             sw_version=self.panel_firmware,
             # No ``configuration_url``: the panel is a TCP endpoint,
             # not a web UI, and HA's validator only accepts
@@ -1193,8 +1207,10 @@ class DscNeoCoordinator:
             int(k): int(v) & 0xFF
             for k, v in cached.pgm_partition_assignment.items()
         }
-        self.zone_labels = {int(k): v for k, v in cached.zone_labels.items()}
-        self.partition_labels = {int(k): v for k, v in cached.partition_labels.items()}
+        self.zone_labels = {int(k): clean_label(v) for k, v in cached.zone_labels.items()}
+        self.partition_labels = {
+            int(k): clean_label(v) for k, v in cached.partition_labels.items()
+        }
         self.panel_config_fetched_at = cached.fetched_at
         if self.zone_definitions or self.partition_enabled:
             self.has_panel_config = True
@@ -1923,7 +1939,7 @@ class DscNeoCoordinator:
             number = msg.start + i
             if number > msg.end:
                 break
-            label_str = (label or "").rstrip()
+            label_str = clean_label(label)
             if msg.collection == 0xD1:    # Zone
                 changed |= self.zone_labels.get(number) != label_str
                 self.zone_labels[number] = label_str

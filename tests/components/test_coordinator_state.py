@@ -152,3 +152,23 @@ async def test_a_zone_change_also_wakes_the_zone_counts(hass: HomeAssistant):
     unsub()
 
     assert calls == [1]
+
+
+def test_panel_labels_lose_their_lcd_padding():
+    """B7: keypad labels are two padded 16-character lines."""
+    from custom_components.dsc_neo_itv2.coordinator import clean_label
+
+    assert clean_label("Zone 1          Agter Deur      ") == "Zone 1 Agter Deur"
+    assert clean_label("Sitkamer") == "Sitkamer"
+    assert clean_label(None) == ""
+
+
+def test_the_device_name_never_carries_the_integration_id(hass: HomeAssistant):
+    """B8: entity ids are derived from the device name."""
+    coordinator = _coordinator(hass)
+    coordinator.panel_session_id = "123456789012"
+
+    info = coordinator.panel_device_info
+
+    assert info["name"] == "DSC Neo"
+    assert info["serial_number"] == "123456789012"
