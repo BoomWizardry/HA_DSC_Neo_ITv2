@@ -205,3 +205,39 @@ set_date_time:
       required: false
       selector:
         datetime:
+
+arm_with_stored_pin:
+  name: Arm with stored PIN
+  description: >
+    Arm a partition with the user PIN stored in the integration's
+    Configure form, also when "PIN use" is "disarm only". For automations
+    that confirmed the request themselves (e.g. a Face ID confirmed phone
+    notification). Anyone who can call actions can arm with it.
+  fields:
+    entry_id:
+      name: Config entry
+      description: The DSC Neo integration to arm.
+      required: true
+      selector:
+        config_entry:
+          integration: dsc_neo_itv2
+    partition:
+      name: Partition
+      description: Partition number (1-8).
+      required: false
+      default: 1
+      selector:
+        number:
+          min: 1
+          max: 8
+          mode: box
+    mode:
+      name: Mode
+      description: Arming mode.
+      required: true
+      selector:
+        select:
+          options:
+            - away
+            - stay
+            - night

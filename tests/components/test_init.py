@@ -26,6 +26,7 @@ SERVICES = {
     "sensor_reset",
     "command_output",
     "set_date_time",
+    "arm_with_stored_pin",
 }
 
 

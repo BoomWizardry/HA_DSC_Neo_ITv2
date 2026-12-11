@@ -14,6 +14,7 @@ integration is config-entry only.
 | `type1_key` | `CONF_TYPE1_KEY` | str | *(empty)* | Type 1 8-digit access code from `[851][423]`; required when `encryption_type` is 1 |
 | `encryption_type` | `CONF_ENCRYPTION_TYPE` | int | *(learned)* | 1 or 2, as announced by the panel at setup; picks which key the forms ask for. Entries created before 1.0.6 lack it (the live session's type is used) |
 | `user_pin` | `CONF_USER_PIN` | str | *(empty)* | Stored arm/disarm code |
+| `pin_use` | `CONF_PIN_USE` | str | `both` | What the stored PIN may do: `both` = arm and disarm without a code; `disarm_only` = disarm without a code, arming needs a typed code (the alarm entity keeps its keypad; disarm with an empty code uses the stored PIN). Set under Configure (1.0.7+) |
 | `installer_code` | `CONF_INSTALLER_CODE` | str | *(empty; `5555` suggested at setup)* | Enables installer-mode panel-config reads. Can be removed after the first read (the result is cached) |
 
 Optional codes are pre-filled as *suggested values*: emptying a field in
@@ -30,6 +31,7 @@ codes (initial confirm, options, reauth):
 | Type 1 key | exactly 8 digits, if non-empty | `invalid_type1_key` |
 | User PIN | 4-6 digits, if non-empty | `invalid_user_pin` |
 | Installer code | 4-6 digits, if non-empty | `invalid_installer_code` |
+| PIN use | `disarm_only` needs a stored user PIN (options form only) | `pin_use_needs_pin` |
 
 Bind errors from step 1 use `port_in_use`, `host_unavailable`, `bind_denied`,
 `bind_failed`. Probe errors from step 2 use `timeout_no_panel`, `bind_failed`,
@@ -45,7 +47,7 @@ Described in [installation.md](installation.md#4-add-the-integration-in-home-ass
 
 **Settings > Devices & Services > DSC PowerSeries Neo > Configure**
 
-Re-collects the four code fields. Host and port are not editable here. Use
+Re-collects the code fields and **PIN use**. Host and port are not editable here. Use
 Reconfigure for those. Saving triggers a reload of the config entry via the
 entry update listener.
 

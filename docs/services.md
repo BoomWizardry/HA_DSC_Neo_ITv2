@@ -127,6 +127,28 @@ Raises `HomeAssistantError` if no installer code is configured for the entry.
 > Programming* for a few seconds. Run it after changing zone or partition
 > programming so Home Assistant learns about the change without a reinstall.
 
+## `dsc_neo_itv2.arm_with_stored_pin`
+
+Arm a partition with the user PIN stored under **Configure**, also when
+**PIN use** is *Disarm only* (1.0.7+). Meant for automations that confirm the
+request themselves, for example a phone notification whose action needs
+Face ID. Anyone who can call actions can arm with it.
+
+| Field | Required | Description |
+|---|---|---|
+| `entry_id` | yes | Config entry of the DSC Neo integration |
+| `partition` | no (default `1`) | Partition 1-8 |
+| `mode` | yes | `away`, `stay` or `night` |
+
+Fails with a validation error when no user PIN is stored.
+
+```yaml
+action: dsc_neo_itv2.arm_with_stored_pin
+data:
+  entry_id: 01HE5J3MTQB5R5MJDXXXXXX
+  mode: away
+```
+
 ## Automation examples
 
 ### Announce which zones are open when arming fails

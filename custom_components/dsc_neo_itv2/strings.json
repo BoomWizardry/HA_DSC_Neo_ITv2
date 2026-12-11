@@ -60,12 +60,13 @@
     "step": {
       "init": {
         "title": "DSC Neo - update access codes",
-        "description": "Edit the access codes for this panel. **Empty a field to remove that code.**\n\n* **Type 2 key**: 32-character hex from `[851][700]` (group 1) / `[701]` (group 2); communicator firmware 5.5+ only.\n* **Type 1 key**: 8-digit code from `[851][423]` (group 1) / `[450]` (group 2); required when the panel uses Type 1 encryption.\n* **User PIN**: if set, used automatically for arm/disarm; if blank, HA prompts each time.\n* **Installer code**: enables \"Reload panel config\" so HA can read which zones/partitions are enabled. The zone setup stays cached when you remove it.\n\nSaving will reload the integration.",
+        "description": "Edit the access codes for this panel. **Empty a field to remove that code.**\n\n* **Type 2 key**: 32-character hex from `[851][700]` (group 1) / `[701]` (group 2); communicator firmware 5.5+ only.\n* **Type 1 key**: 8-digit code from `[851][423]` (group 1) / `[450]` (group 2); required when the panel uses Type 1 encryption.\n* **User PIN**: if set, used automatically (see **PIN use**); if blank, HA prompts for a code each time.\n* **PIN use**: *Arm and disarm* = no code needed in HA at all. *Disarm only* = disarming needs no code, arming always needs a typed code (or the \"Arm with stored PIN\" action in an automation), so nothing arms by accident.\n* **Installer code**: enables \"Reload panel config\" so HA can read which zones/partitions are enabled. The zone setup stays cached when you remove it.\n\nSaving will reload the integration.",
         "data": {
           "type2_key": "Type 2 access code (32 hex chars)",
           "type1_key": "Type 1 access code (optional, 8 digits)",
           "user_pin": "Stored user PIN (optional)",
-          "installer_code": "Installer code (optional)"
+          "installer_code": "Installer code (optional)",
+          "pin_use": "PIN use"
         }
       }
     },
@@ -73,7 +74,8 @@
       "invalid_type2_key": "Type 2 access code must be exactly 32 hexadecimal characters.",
       "invalid_type1_key": "Type 1 access code must be exactly 8 digits.",
       "invalid_user_pin": "User PIN must be 4-6 digits.",
-      "invalid_installer_code": "Installer code must be 4-6 digits."
+      "invalid_installer_code": "Installer code must be 4-6 digits.",
+      "pin_use_needs_pin": "\"Disarm only\" needs a stored user PIN."
     }
   },
   "services": {
@@ -184,6 +186,24 @@
         "datetime": {
           "name": "Date and time",
           "description": "Optional date/time to write."
+        }
+      }
+    },
+    "arm_with_stored_pin": {
+      "name": "Arm with stored PIN",
+      "description": "Arm a partition with the stored user PIN, also when PIN use is \"disarm only\". For automations that confirmed the request themselves.",
+      "fields": {
+        "entry_id": {
+          "name": "Config entry",
+          "description": "The DSC Neo integration to arm."
+        },
+        "partition": {
+          "name": "Partition",
+          "description": "Partition number (1-8)."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "Arming mode: away, stay or night."
         }
       }
     }
@@ -310,6 +330,14 @@
     "button": {
       "reload_panel_config": {
         "name": "Reload panel config"
+      }
+    }
+  },
+  "selector": {
+    "pin_use": {
+      "options": {
+        "both": "Arm and disarm (no code in HA)",
+        "disarm_only": "Disarm only (arming needs a code)"
       }
     }
   }

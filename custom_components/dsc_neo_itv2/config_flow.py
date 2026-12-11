@@ -23,6 +23,9 @@ from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
     NumberSelectorMode,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
@@ -34,6 +37,7 @@ from .const import (
     CONF_HOST,
     CONF_INSTALLER_CODE,
     CONF_INTEGRATION_ID,
+    CONF_PIN_USE,
     CONF_PORT,
     CONF_TYPE1_KEY,
     CONF_TYPE2_KEY,
@@ -43,6 +47,8 @@ from .const import (
     DEFAULT_PORT,
     DEFAULT_TYPE2_KEY,
     DOMAIN,
+    PIN_USE_BOTH,
+    PIN_USE_DISARM_ONLY,
 )
 from .dsc_itv2 import itv2_framing, packet, tlink_framing
 from .dsc_itv2.messages import decode_open_session
@@ -61,6 +67,11 @@ _TYPE2_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD
 _TYPE1_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 # User PIN / installer code: digits only, password-masked.
 _PIN_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
+_PIN_USE_SELECTOR = SelectSelector(SelectSelectorConfig(
+    options=[PIN_USE_BOTH, PIN_USE_DISARM_ONLY],
+    mode=SelectSelectorMode.LIST,
+    translation_key=CONF_PIN_USE,
+))
 
 
 async def _preflight_bind(host: str, port: int) -> str | None:
@@ -498,6 +509,9 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
         if user_input is not None:
             secrets = _secrets_from_input(user_input, current)
             errors = _validate_secrets(*secrets.values(), encryption_type)
+            pin_use = user_input.get(CONF_PIN_USE, PIN_USE_BOTH)
+            if pin_use == PIN_USE_DISARM_ONLY and not secrets[CONF_USER_PIN]:
+                errors[CONF_PIN_USE] = "pin_use_needs_pin"
             if not errors:
                 # Merge user input over existing data and persist on
                 # the config entry. HA's options-flow machinery reloads
@@ -509,12 +523,18 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
                 # frontend; _secrets_from_input turns that into "" so the
                 # stored code is really removed.
                 self.hass.config_entries.async_update_entry(
-                    self.config_entry, data={**current, **secrets},
+                    self.config_entry,
+                    data={**current, **secrets, CONF_PIN_USE: pin_use},
                 )
                 return self.async_create_entry(title="", data={})
 
+        schema = _secrets_schema(user_input or current, encryption_type)
+        pin_use_now = (user_input or current).get(CONF_PIN_USE) or PIN_USE_BOTH
+        schema = schema.extend({
+            vol.Required(CONF_PIN_USE, default=pin_use_now): _PIN_USE_SELECTOR,
+        })
         return self.async_show_form(
             step_id="init",
-            data_schema=_secrets_schema(user_input or current, encryption_type),
+            data_schema=schema,
             errors=errors,
         )

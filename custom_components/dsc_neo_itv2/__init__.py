@@ -24,6 +24,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import DscNeoConfigEntry, DscNeoCoordinator
+from .dsc_itv2.enums import ArmingMode
 from .dsc_itv2.messages import ModuleControlActivateFAP
 from .dsc_itv2.session import ConnectionSettings
 
@@ -49,6 +50,15 @@ SERVICE_RELOAD_PANEL_CONFIG = "reload_panel_config"
 SERVICE_SENSOR_RESET = "sensor_reset"
 SERVICE_COMMAND_OUTPUT = "command_output"
 SERVICE_SET_DATE_TIME = "set_date_time"
+SERVICE_ARM_WITH_STORED_PIN = "arm_with_stored_pin"
+
+_ARM_MODES = {"away": ArmingMode.AwayArm, "stay": ArmingMode.StayArm, "night": ArmingMode.NightArm}
+
+_ARM_WITH_STORED_PIN_SCHEMA = vol.Schema({
+    vol.Required("entry_id"): cv.string,
+    vol.Optional("partition", default=1): vol.All(vol.Coerce(int), vol.Range(min=1, max=8)),
+    vol.Required("mode"): vol.In(list(_ARM_MODES)),
+})
 
 _RELOAD_PANEL_CONFIG_SCHEMA = vol.Schema({
     vol.Required("entry_id"): cv.string,
@@ -238,6 +248,28 @@ async def _service_sensor_reset(call: ServiceCall) -> None:
         raise HomeAssistantError(str(exc)) from exc
 
 
+async def _service_arm_with_stored_pin(call: ServiceCall) -> None:
+    """Arm with the stored user PIN, whatever ``pin_use`` says.
+
+    Meant for automations that did their own check first (e.g. a Face ID
+    confirmed phone notification) while the alarm entity itself only
+    disarms without a code (``pin_use: disarm_only``).
+    """
+    coord = _get_coordinator(call.hass, call.data["entry_id"])
+    entry = call.hass.config_entries.async_get_entry(call.data["entry_id"])
+    stored_pin = (entry.data.get(CONF_USER_PIN, "") if entry else "") or ""
+    if not stored_pin:
+        raise ServiceValidationError(
+            "No user PIN is stored for this entry: add one in Configure"
+        )
+    try:
+        await coord.async_arm_partition(
+            call.data["partition"], _ARM_MODES[call.data["mode"]], stored_pin,
+        )
+    except RuntimeError as exc:
+        raise HomeAssistantError(str(exc)) from exc
+
+
 async def _service_command_output(call: ServiceCall) -> None:
     coord = _get_coordinator(call.hass, call.data["entry_id"])
     entry = call.hass.config_entries.async_get_entry(call.data["entry_id"])
@@ -293,6 +325,10 @@ def _async_register_services(hass: HomeAssistant) -> None:
         DOMAIN, SERVICE_SET_DATE_TIME, _service_set_date_time,
         schema=_SET_DATE_TIME_SCHEMA,
     )
+    hass.services.async_register(
+        DOMAIN, SERVICE_ARM_WITH_STORED_PIN, _service_arm_with_stored_pin,
+        schema=_ARM_WITH_STORED_PIN_SCHEMA,
+    )
 
 
 def _async_unregister_services(hass: HomeAssistant) -> None:
@@ -304,6 +340,7 @@ def _async_unregister_services(hass: HomeAssistant) -> None:
         SERVICE_SENSOR_RESET,
         SERVICE_COMMAND_OUTPUT,
         SERVICE_SET_DATE_TIME,
+        SERVICE_ARM_WITH_STORED_PIN,
     ):
         if hass.services.has_service(DOMAIN, svc):
             hass.services.async_remove(DOMAIN, svc)

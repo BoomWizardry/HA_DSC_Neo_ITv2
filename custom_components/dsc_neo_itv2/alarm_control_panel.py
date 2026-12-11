@@ -12,12 +12,15 @@ from homeassistant.components.alarm_control_panel import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
+    CONF_PIN_USE,
     CONF_USER_PIN,
     CONN_STATE_CONNECTED,
+    PIN_USE_DISARM_ONLY,
     SIGNAL_CONNECTION_UPDATE,
     SIGNAL_PARTITION_UPDATE,
     SIGNAL_ZONES_CHANGED,
@@ -96,11 +99,20 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
         self.partition_number = partition_number
         self._attr_unique_id = f"{entry.entry_id}_partition_{partition_number}"
         self._attr_device_info = coordinator.panel_device_info
-        # Pre-populate stored PIN; if absent, require code via UI per action.
+        # Stored PIN: with pin_use "both" (default) it arms and disarms
+        # without a code. With "disarm_only" it only disarms; arming then
+        # needs a typed code, so nothing arms by accident. Without a
+        # stored PIN, HA prompts for a code for every action.
         stored_pin = entry.data.get(CONF_USER_PIN, "") or ""
-        self._stored_pin = stored_pin
-        self._attr_code_arm_required = not bool(stored_pin)
-        self._attr_code_format = CodeFormat.NUMBER if not stored_pin else None
+        disarm_only = bool(stored_pin) and (
+            entry.data.get(CONF_PIN_USE) == PIN_USE_DISARM_ONLY
+        )
+        self._disarm_pin = stored_pin
+        self._arm_pin = "" if disarm_only else stored_pin
+        self._attr_code_arm_required = not bool(self._arm_pin)
+        # Keep the keypad whenever arming needs a code. Disarming with an
+        # empty code then falls back to the stored PIN.
+        self._attr_code_format = CodeFormat.NUMBER if not self._arm_pin else None
 
     @property
     def name(self) -> str:
@@ -214,26 +226,30 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
 
     # ---- arm/disarm actions ----
 
-    def _code(self, supplied: str | None) -> str:
-        return (supplied or "").strip() or self._stored_pin
+    def _arm_code(self, supplied: str | None) -> str:
+        code = (supplied or "").strip() or self._arm_pin
+        if not code:
+            # Never send an empty code: the panel could quick-arm on it.
+            raise ServiceValidationError("Arming needs a code")
+        return code
 
     async def async_alarm_arm_away(self, code: str | None = None) -> None:
         await self._coordinator.async_arm_partition(
-            self.partition_number, ArmingMode.AwayArm, self._code(code),
+            self.partition_number, ArmingMode.AwayArm, self._arm_code(code),
         )
 
     async def async_alarm_arm_home(self, code: str | None = None) -> None:
         await self._coordinator.async_arm_partition(
-            self.partition_number, ArmingMode.StayArm, self._code(code),
+            self.partition_number, ArmingMode.StayArm, self._arm_code(code),
         )
 
     async def async_alarm_arm_night(self, code: str | None = None) -> None:
         await self._coordinator.async_arm_partition(
-            self.partition_number, ArmingMode.NightArm, self._code(code),
+            self.partition_number, ArmingMode.NightArm, self._arm_code(code),
         )
 
     async def async_alarm_disarm(self, code: str | None = None) -> None:
-        pin = self._code(code)
+        pin = (code or "").strip() or self._disarm_pin
         if not pin:
-            raise ValueError("disarm requires a user PIN")
+            raise ServiceValidationError("Disarming needs a code")
         await self._coordinator.async_disarm_partition(self.partition_number, pin)

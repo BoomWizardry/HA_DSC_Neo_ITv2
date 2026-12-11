@@ -14,6 +14,15 @@ CONF_TYPE2_KEY = "type2_key"               # 32-char hex from [851][700]
 CONF_USER_PIN = "user_pin"                 # Optional stored arm/disarm code
 CONF_INSTALLER_CODE = "installer_code"     # Optional, for reading panel config sections
 CONF_ENCRYPTION_TYPE = "encryption_type"   # 1 or 2, as announced by the panel at setup
+CONF_PIN_USE = "pin_use"                   # What the stored user PIN may do (below)
+
+# CONF_PIN_USE values. "both": the stored PIN arms and disarms without a
+# code (the original behaviour). "disarm_only": the stored PIN disarms
+# without a code, but arming always needs a code typed in HA (or the
+# arm_with_stored_pin service, for automations that did their own check,
+# e.g. a Face ID confirmed phone notification).
+PIN_USE_BOTH = "both"
+PIN_USE_DISARM_ONLY = "disarm_only"
 
 # Defaults
 DEFAULT_PORT = 3072
