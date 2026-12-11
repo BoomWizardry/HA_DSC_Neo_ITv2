@@ -11,6 +11,7 @@ from homeassistant.data_entry_flow import FlowResultType, InvalidData
 import pytest
 
 from custom_components.dsc_neo_itv2.const import (
+    CONF_ENCRYPTION_TYPE,
     CONF_HOST,
     CONF_INSTALLER_CODE,
     CONF_INTEGRATION_ID,
@@ -108,7 +109,12 @@ async def test_a_full_install_creates_an_entry(
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == f"DSC Neo {INTEGRATION_ID}"
-    assert result["data"] == {**LISTENER, CONF_INTEGRATION_ID: INTEGRATION_ID, **GOOD_SECRETS}
+    assert result["data"] == {
+        **LISTENER,
+        CONF_INTEGRATION_ID: INTEGRATION_ID,
+        CONF_ENCRYPTION_TYPE: 2,
+        **GOOD_SECRETS,
+    }
     assert len(mock_setup_entry.mock_calls) == 1
 
 
@@ -412,3 +418,182 @@ async def test_reconfigure_refuses_a_different_panel(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_panel_changed"
     assert mock_config_entry.data[CONF_INTEGRATION_ID] == INTEGRATION_ID
+
+
+# --------------------------------------------------------------------------
+# Options: codes can be changed and removed (B11)
+# --------------------------------------------------------------------------
+
+
+def _schema_keys(result) -> list[str]:
+    return [str(key) for key in result["data_schema"].schema]
+
+
+def _suggested(result, field: str):
+    for key in result["data_schema"].schema:
+        if str(key) == field:
+            return (key.description or {}).get("suggested_value")
+    raise KeyError(field)
+
+
+async def test_the_options_form_suggests_the_current_codes(
+    hass: HomeAssistant, mock_config_entry, mock_setup_entry
+):
+    mock_config_entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+
+    assert result["type"] is FlowResultType.FORM
+    assert _suggested(result, CONF_USER_PIN) == "1234"
+    assert _suggested(result, CONF_INSTALLER_CODE) == "5555"
+
+
+async def test_clearing_the_installer_code_in_options_removes_it(
+    hass: HomeAssistant, mock_config_entry, mock_setup_entry
+):
+    """The frontend leaves an emptied field out of the submission."""
+    mock_config_entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+
+    submitted = {
+        CONF_TYPE2_KEY: mock_config_entry.data[CONF_TYPE2_KEY],
+        CONF_USER_PIN: "1234",
+    }
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], submitted
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert mock_config_entry.data[CONF_INSTALLER_CODE] == ""
+    assert mock_config_entry.data[CONF_USER_PIN] == "1234"
+    assert mock_config_entry.data[CONF_INTEGRATION_ID] == INTEGRATION_ID
+
+
+async def test_clearing_the_user_pin_in_options_removes_it(
+    hass: HomeAssistant, mock_config_entry, mock_setup_entry
+):
+    mock_config_entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_TYPE2_KEY: mock_config_entry.data[CONF_TYPE2_KEY], CONF_INSTALLER_CODE: "5555"},
+    )
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.data[CONF_USER_PIN] == ""
+    assert mock_config_entry.data[CONF_INSTALLER_CODE] == "5555"
+
+
+async def test_options_still_rejects_a_malformed_code(
+    hass: HomeAssistant, mock_config_entry, mock_setup_entry
+):
+    mock_config_entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {CONF_TYPE2_KEY: mock_config_entry.data[CONF_TYPE2_KEY], CONF_INSTALLER_CODE: "12"},
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_INSTALLER_CODE: "invalid_installer_code"}
+    assert mock_config_entry.data[CONF_INSTALLER_CODE] == "5555"
+
+
+async def test_clearing_the_installer_code_in_reauth_removes_it(
+    hass: HomeAssistant, mock_config_entry, mock_setup_entry
+):
+    mock_config_entry.add_to_hass(hass)
+    result = await mock_config_entry.start_reauth_flow(hass)
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_TYPE2_KEY: mock_config_entry.data[CONF_TYPE2_KEY], CONF_USER_PIN: "1234"},
+    )
+    await hass.async_block_till_done()
+
+    assert result["reason"] == "reauth_successful"
+    assert mock_config_entry.data[CONF_INSTALLER_CODE] == ""
+
+
+# --------------------------------------------------------------------------
+# Type 1 panels (B6)
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def mock_probe_type1():
+    with patch(
+        "custom_components.dsc_neo_itv2.config_flow._probe_first_panel",
+        AsyncMock(
+            return_value={"integration_id": INTEGRATION_ID, "encryption_type": 1}
+        ),
+    ) as mock:
+        yield mock
+
+
+async def test_a_type1_panel_is_asked_for_the_type1_code_only(
+    hass: HomeAssistant, mock_setup_entry, mock_preflight, mock_probe_type1
+):
+    result = await start_flow(hass)
+    result = await advance_to_confirm(hass, result["flow_id"])
+
+    assert result["step_id"] == "confirm"
+    assert CONF_TYPE2_KEY not in _schema_keys(result)
+    assert CONF_TYPE1_KEY in _schema_keys(result)
+
+
+async def test_a_type1_panel_needs_a_type1_code(
+    hass: HomeAssistant, mock_setup_entry, mock_preflight, mock_probe_type1
+):
+    result = await start_flow(hass)
+    result = await advance_to_confirm(hass, result["flow_id"])
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TYPE1_KEY: "", CONF_INSTALLER_CODE: "5555"}
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {CONF_TYPE1_KEY: "invalid_type1_key"}
+
+
+async def test_a_type1_install_stores_the_code_and_the_encryption_type(
+    hass: HomeAssistant, mock_setup_entry, mock_preflight, mock_probe_type1
+):
+    result = await start_flow(hass)
+    result = await advance_to_confirm(hass, result["flow_id"])
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TYPE1_KEY: "12345678"}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_TYPE1_KEY] == "12345678"
+    assert result["data"][CONF_ENCRYPTION_TYPE] == 1
+    assert result["data"][CONF_INSTALLER_CODE] == ""
+
+
+async def test_options_on_a_type1_entry_hide_the_type2_key(
+    hass: HomeAssistant, mock_setup_entry
+):
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=INTEGRATION_ID,
+        data={
+            CONF_HOST: "0.0.0.0", CONF_PORT: 3072, CONF_INTEGRATION_ID: INTEGRATION_ID,
+            CONF_ENCRYPTION_TYPE: 1, CONF_TYPE1_KEY: "12345678",
+            CONF_USER_PIN: "", CONF_INSTALLER_CODE: "5555",
+        },
+    )
+    entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert CONF_TYPE2_KEY not in _schema_keys(result)
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_TYPE1_KEY: "12345678"}
+    )
+    await hass.async_block_till_done()
+    assert entry.data[CONF_INSTALLER_CODE] == ""
+    assert entry.data[CONF_TYPE1_KEY] == "12345678"

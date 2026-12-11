@@ -30,6 +30,7 @@ from homeassistant.helpers.selector import (
 import voluptuous as vol
 
 from .const import (
+    CONF_ENCRYPTION_TYPE,
     CONF_HOST,
     CONF_INSTALLER_CODE,
     CONF_INTEGRATION_ID,
@@ -101,11 +102,13 @@ def _validate_secrets(
     type1_key: str,
     user_pin: str,
     installer_code: str,
+    encryption_type: int | None = None,
 ) -> dict[str, str]:
     """Return a dict of field -> error key for any invalid secret values.
 
     Empty optional fields are allowed; non-empty values are checked for the
-    expected shape (hex / digit / length).
+    expected shape (hex / digit / length). A panel that uses Type 1
+    encryption needs the 8-digit Type 1 access code.
     """
     errors: dict[str, str] = {}
 
@@ -120,7 +123,7 @@ def _validate_secrets(
                 errors[CONF_TYPE2_KEY] = "invalid_type2_key"
 
     t1 = (type1_key or "").strip()
-    if t1 and (len(t1) != 8 or not t1.isdigit()):
+    if (t1 or encryption_type == 1) and (len(t1) != 8 or not t1.isdigit()):
         errors[CONF_TYPE1_KEY] = "invalid_type1_key"
 
     pin = (user_pin or "").strip()
@@ -132,6 +135,72 @@ def _validate_secrets(
         errors[CONF_INSTALLER_CODE] = "invalid_installer_code"
 
     return errors
+
+
+
+def _secrets_schema(
+    values: Mapping[str, Any], encryption_type: int | None = None,
+) -> vol.Schema:
+    """Form schema for the access codes, pre-filled from ``values``.
+
+    Optional codes are pre-filled with ``suggested_value``, never with
+    ``default``: the frontend leaves a cleared field out of the submission,
+    and a voluptuous ``default`` would then silently put the old value back,
+    so a stored code could never be removed.
+
+    A panel on Type 1 encryption has no use for the Type 2 key, so the form
+    then asks for the Type 1 code only (and requires it).
+    """
+    def suggested(key: str) -> dict[str, Any]:
+        return {"suggested_value": values.get(key) or ""}
+
+    fields: dict[Any, Any] = {}
+    if encryption_type == 1:
+        fields[vol.Required(CONF_TYPE1_KEY, description=suggested(CONF_TYPE1_KEY))] = (
+            _TYPE1_SELECTOR
+        )
+    else:
+        fields[vol.Required(
+            CONF_TYPE2_KEY, default=values.get(CONF_TYPE2_KEY) or DEFAULT_TYPE2_KEY,
+        )] = _TYPE2_SELECTOR
+        fields[vol.Optional(CONF_TYPE1_KEY, description=suggested(CONF_TYPE1_KEY))] = (
+            _TYPE1_SELECTOR
+        )
+    fields[vol.Optional(CONF_USER_PIN, description=suggested(CONF_USER_PIN))] = _PIN_SELECTOR
+    fields[vol.Optional(CONF_INSTALLER_CODE, description=suggested(CONF_INSTALLER_CODE))] = (
+        _PIN_SELECTOR
+    )
+    return vol.Schema(fields)
+
+
+def _secrets_from_input(
+    user_input: Mapping[str, Any], current: Mapping[str, Any],
+) -> dict[str, str]:
+    """The access codes as submitted. A field left out was cleared.
+
+    The Type 2 key falls back to the panel's factory default when it isn't
+    on the form (Type 1 panels) or was emptied.
+    """
+    if CONF_TYPE2_KEY in user_input:
+        type2 = (user_input[CONF_TYPE2_KEY] or "").strip() or DEFAULT_TYPE2_KEY
+    else:
+        type2 = current.get(CONF_TYPE2_KEY) or DEFAULT_TYPE2_KEY
+    return {
+        CONF_TYPE2_KEY: type2,
+        CONF_TYPE1_KEY: (user_input.get(CONF_TYPE1_KEY) or "").strip(),
+        CONF_USER_PIN: (user_input.get(CONF_USER_PIN) or "").strip(),
+        CONF_INSTALLER_CODE: (user_input.get(CONF_INSTALLER_CODE) or "").strip(),
+    }
+
+
+def _known_encryption_type(entry: config_entries.ConfigEntry) -> int | None:
+    """Encryption type stored at setup, else the live session's, else None."""
+    stored = entry.data.get(CONF_ENCRYPTION_TYPE)
+    if stored in (1, 2):
+        return int(stored)
+    coordinator = getattr(entry, "runtime_data", None)
+    live = getattr(coordinator, "encryption_type", None)
+    return live if live in (1, 2) else None
 
 
 async def _probe_first_panel(host: str, port: int, timeout: float = 120) -> dict[str, Any]:
@@ -248,44 +317,19 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         entry = self._reauth_entry
         errors: dict[str, str] = {}
 
+        encryption_type = _known_encryption_type(entry)
+
         if user_input is not None:
-            errors = _validate_secrets(
-                user_input.get(CONF_TYPE2_KEY, ""),
-                user_input.get(CONF_TYPE1_KEY, ""),
-                user_input.get(CONF_USER_PIN, ""),
-                user_input.get(CONF_INSTALLER_CODE, ""),
-            )
+            secrets = _secrets_from_input(user_input, entry.data)
+            errors = _validate_secrets(*secrets.values(), encryption_type)
             if not errors:
-                new_data = {
-                    **entry.data,
-                    CONF_TYPE2_KEY: user_input.get(CONF_TYPE2_KEY, DEFAULT_TYPE2_KEY),
-                    CONF_TYPE1_KEY: user_input.get(CONF_TYPE1_KEY, ""),
-                    CONF_USER_PIN: user_input.get(CONF_USER_PIN, ""),
-                    CONF_INSTALLER_CODE: user_input.get(
-                        CONF_INSTALLER_CODE, DEFAULT_INSTALLER_CODE,
-                    ),
-                }
                 return self.async_update_reload_and_abort(
-                    entry, data=new_data, reason="reauth_successful",
+                    entry, data={**entry.data, **secrets}, reason="reauth_successful",
                 )
 
-        defaults = {
-            CONF_TYPE2_KEY: entry.data.get(CONF_TYPE2_KEY, DEFAULT_TYPE2_KEY),
-            CONF_TYPE1_KEY: entry.data.get(CONF_TYPE1_KEY, ""),
-            CONF_USER_PIN: entry.data.get(CONF_USER_PIN, ""),
-            CONF_INSTALLER_CODE: entry.data.get(
-                CONF_INSTALLER_CODE, DEFAULT_INSTALLER_CODE,
-            ),
-        }
-        schema = vol.Schema({
-            vol.Required(CONF_TYPE2_KEY, default=defaults[CONF_TYPE2_KEY]): _TYPE2_SELECTOR,
-            vol.Optional(CONF_TYPE1_KEY, default=defaults[CONF_TYPE1_KEY]): _TYPE1_SELECTOR,
-            vol.Optional(CONF_USER_PIN, default=defaults[CONF_USER_PIN]): _PIN_SELECTOR,
-            vol.Optional(CONF_INSTALLER_CODE, default=defaults[CONF_INSTALLER_CODE]): _PIN_SELECTOR,
-        })
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=schema,
+            data_schema=_secrets_schema(user_input or entry.data, encryption_type),
             errors=errors,
             description_placeholders={"reason": self._reauth_reason or ""},
         )
@@ -394,22 +438,19 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return self.async_abort(reason="reconfigure_panel_changed")
 
         errors: dict[str, str] = {}
+        current: Mapping[str, Any] = (
+            self._reconfigure_entry.data if self._reconfigure_entry is not None else {}
+        )
         if user_input is not None:
+            secrets = _secrets_from_input(user_input, current)
+            errors = _validate_secrets(*secrets.values(), self._encryption_type)
             data = {
                 CONF_HOST: self._host,
                 CONF_PORT: self._port,
                 CONF_INTEGRATION_ID: self._integration_id,
-                CONF_TYPE2_KEY: user_input.get(CONF_TYPE2_KEY, DEFAULT_TYPE2_KEY),
-                CONF_TYPE1_KEY: user_input.get(CONF_TYPE1_KEY, ""),
-                CONF_USER_PIN: user_input.get(CONF_USER_PIN, ""),
-                CONF_INSTALLER_CODE: user_input.get(CONF_INSTALLER_CODE, ""),
+                CONF_ENCRYPTION_TYPE: self._encryption_type,
+                **secrets,
             }
-            errors = _validate_secrets(
-                data[CONF_TYPE2_KEY],
-                data[CONF_TYPE1_KEY],
-                data[CONF_USER_PIN],
-                data[CONF_INSTALLER_CODE],
-            )
             if not errors:
                 if self._reconfigure_entry is not None:
                     return self.async_update_reload_and_abort(
@@ -422,26 +463,14 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 )
 
         # Pre-fill from existing entry data on reconfigure so the user
-        # only re-types what they want to change.
-        defaults: dict[str, Any] = {
-            CONF_TYPE2_KEY: DEFAULT_TYPE2_KEY,
-            CONF_TYPE1_KEY: "",
-            CONF_USER_PIN: "",
+        # only re-types what they want to change; a new install suggests
+        # the factory installer code.
+        prefill: Mapping[str, Any] = user_input or current or {
             CONF_INSTALLER_CODE: DEFAULT_INSTALLER_CODE,
         }
-        if self._reconfigure_entry is not None:
-            for key in defaults:
-                defaults[key] = self._reconfigure_entry.data.get(key, defaults[key])
-
-        schema = vol.Schema({
-            vol.Required(CONF_TYPE2_KEY, default=defaults[CONF_TYPE2_KEY]): _TYPE2_SELECTOR,
-            vol.Optional(CONF_TYPE1_KEY, default=defaults[CONF_TYPE1_KEY]): _TYPE1_SELECTOR,
-            vol.Optional(CONF_USER_PIN, default=defaults[CONF_USER_PIN]): _PIN_SELECTOR,
-            vol.Optional(CONF_INSTALLER_CODE, default=defaults[CONF_INSTALLER_CODE]): _PIN_SELECTOR,
-        })
         return self.async_show_form(
             step_id="confirm",
-            data_schema=schema,
+            data_schema=_secrets_schema(prefill, self._encryption_type),
             errors=errors,
             description_placeholders={
                 "integration_id": self._integration_id,
@@ -464,14 +493,11 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input: dict | None = None) -> FlowResult:
         errors: dict[str, str] = {}
         current = {**self.config_entry.data}
+        encryption_type = _known_encryption_type(self.config_entry)
 
         if user_input is not None:
-            errors = _validate_secrets(
-                user_input.get(CONF_TYPE2_KEY, ""),
-                user_input.get(CONF_TYPE1_KEY, ""),
-                user_input.get(CONF_USER_PIN, ""),
-                user_input.get(CONF_INSTALLER_CODE, ""),
-            )
+            secrets = _secrets_from_input(user_input, current)
+            errors = _validate_secrets(*secrets.values(), encryption_type)
             if not errors:
                 # Merge user input over existing data and persist on
                 # the config entry. HA's options-flow machinery reloads
@@ -479,32 +505,16 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
                 # must NOT call async_reload() ourselves: doing so
                 # races with HA's own reload and raises
                 # OperationNotAllowed (entry already in UNLOAD_IN_PROGRESS).
-                new_data = {**current, **user_input}
+                # A field the user emptied is left out of user_input by the
+                # frontend; _secrets_from_input turns that into "" so the
+                # stored code is really removed.
                 self.hass.config_entries.async_update_entry(
-                    self.config_entry, data=new_data,
+                    self.config_entry, data={**current, **secrets},
                 )
                 return self.async_create_entry(title="", data={})
 
-        schema = vol.Schema({
-            vol.Required(
-                CONF_TYPE2_KEY,
-                default=current.get(CONF_TYPE2_KEY, DEFAULT_TYPE2_KEY),
-            ): _TYPE2_SELECTOR,
-            vol.Optional(
-                CONF_TYPE1_KEY,
-                default=current.get(CONF_TYPE1_KEY, ""),
-            ): _TYPE1_SELECTOR,
-            vol.Optional(
-                CONF_USER_PIN,
-                default=current.get(CONF_USER_PIN, ""),
-            ): _PIN_SELECTOR,
-            vol.Optional(
-                CONF_INSTALLER_CODE,
-                default=current.get(CONF_INSTALLER_CODE, ""),
-            ): _PIN_SELECTOR,
-        })
         return self.async_show_form(
             step_id="init",
-            data_schema=schema,
+            data_schema=_secrets_schema(user_input or current, encryption_type),
             errors=errors,
         )

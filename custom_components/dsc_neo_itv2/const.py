@@ -13,6 +13,7 @@ CONF_TYPE1_KEY = "type1_key"               # Optional: 8-digit Type-1 access cod
 CONF_TYPE2_KEY = "type2_key"               # 32-char hex from [851][700]
 CONF_USER_PIN = "user_pin"                 # Optional stored arm/disarm code
 CONF_INSTALLER_CODE = "installer_code"     # Optional, for reading panel config sections
+CONF_ENCRYPTION_TYPE = "encryption_type"   # 1 or 2, as announced by the panel at setup
 
 # Defaults
 DEFAULT_PORT = 3072
@@ -22,6 +23,9 @@ DEFAULT_INSTALLER_CODE = "5555"            # DSC factory default
 
 # Dispatcher signal templates (use as f"{SIGNAL_...}_{entry_id}")
 SIGNAL_ZONE_UPDATE = f"{DOMAIN}_zone_update"
+# Fires (per entry, no zone suffix) after any zone changed: for aggregates
+# such as the open/bypassed zone counts.
+SIGNAL_ZONES_CHANGED = f"{DOMAIN}_zones_changed"
 SIGNAL_PARTITION_UPDATE = f"{DOMAIN}_partition_update"
 SIGNAL_CONNECTION_UPDATE = f"{DOMAIN}_connection_update"
 SIGNAL_NEW_ZONE = f"{DOMAIN}_new_zone"          # fires when first ZoneStatus arrives
