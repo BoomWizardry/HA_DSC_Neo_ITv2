@@ -253,15 +253,24 @@ class ITv2Server:
         # Stop accepting new sockets
         if self._server is not None:
             self._server.close()
-            with contextlib.suppress(Exception):
-                await self._server.wait_closed()
-            self._server = None
-        # Close all live connections
+        # Close all live connections. This must happen before waiting for
+        # the server: since Python 3.12.1 ``Server.wait_closed()`` waits
+        # until every client connection is closed, so waiting first
+        # deadlocked the unload while the panel stayed connected.
         live = list(self._connections)
         for conn in live:
             with contextlib.suppress(Exception):
                 await conn.close()
         self._connections.clear()
+        if self._server is not None:
+            # Sockets that never became an ITv2Connection (e.g. still in
+            # the handshake) are closed here (Python 3.13+).
+            close_clients = getattr(self._server, "close_clients", None)
+            if close_clients is not None:
+                close_clients()
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self._server.wait_closed(), timeout=5)
+            self._server = None
         _LOGGER.info("ITv2 server stopped")
 
     async def connections(self) -> AsyncIterator[ITv2Connection]:
