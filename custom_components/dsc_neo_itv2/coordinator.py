@@ -22,6 +22,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_call_later
 
 from .const import (
     COMMAND_OUTPUT_PGM_TYPES,
@@ -238,6 +239,10 @@ class DscNeoCoordinator:
         self.panel_session_id: str | None = None
         # Encryption type of the live session (1 or 2), from the handshake.
         self.encryption_type: int | None = None
+        # Partitions showing an assumed exit delay right after arming, until
+        # the panel's exit-delay notification confirms it (or the timer
+        # runs out). Value: the timer's cancel callback.
+        self._provisional_exit: dict[int, Any] = {}
         # Populated by ConnectionSystemCapabilities response on connect.
         self.max_zones: int = 0
         self.max_partitions: int = 0
@@ -334,6 +339,9 @@ class DscNeoCoordinator:
         )
 
     async def async_stop(self) -> None:
+        for cancel in self._provisional_exit.values():
+            cancel()
+        self._provisional_exit.clear()
         if self._stop_event_unsub is not None:
             self._stop_event_unsub()
             self._stop_event_unsub = None
@@ -624,6 +632,37 @@ class DscNeoCoordinator:
         async_dispatcher_send(
             self.hass, f"{SIGNAL_NEW_ZONE}_{self.entry_id}", zone_no,
         )
+
+    # The panel announces "armed" a moment before "exit delay started", so
+    # HA flashed "armed" before "arming" (B3). Right after an arm
+    # notification the partition is shown as in exit delay until the
+    # panel's exit-delay notification arrives; if none comes (a mode
+    # without exit delay), the assumption is dropped after a short wait.
+    _PROVISIONAL_EXIT_SECONDS = 2.0
+
+    @callback
+    def _start_provisional_exit(self, part: PartitionState) -> None:
+        self._end_provisional_exit(part.number)
+        part.is_exit_delay = True
+        partition_no = part.number
+
+        @callback
+        def _expired(_now: Any) -> None:
+            self._provisional_exit.pop(partition_no, None)
+            current = self.partitions.get(partition_no)
+            if current is not None:
+                current.is_exit_delay = False
+                self._send_partition_signal(partition_no)
+
+        self._provisional_exit[partition_no] = async_call_later(
+            self.hass, self._PROVISIONAL_EXIT_SECONDS, _expired,
+        )
+
+    @callback
+    def _end_provisional_exit(self, partition_no: int) -> None:
+        cancel = self._provisional_exit.pop(partition_no, None)
+        if cancel is not None:
+            cancel()
 
     @callback
     def _send_partition_signal(self, partition_no: int) -> None:
@@ -1510,6 +1549,7 @@ class DscNeoCoordinator:
             self._handle_arm_disarm(msg); return
         if isinstance(msg, NotificationExitDelay):
             part = self._touch_partition(msg.partition)
+            self._end_provisional_exit(msg.partition)
             part.is_exit_delay = bool(msg.delay_flags & 0x80)
             part.exit_delay_seconds = msg.duration_in_seconds
             self._send_partition_signal(part.number); return
@@ -1720,6 +1760,7 @@ class DscNeoCoordinator:
         part = self._touch_partition(msg.partition)
         part.last_user_id = msg.user_id
         if msg.arm_mode == int(ArmingMode.Disarm):
+            self._end_provisional_exit(msg.partition)
             part.is_armed = False
             part.arming_mode = int(ArmingMode.Disarm)
             part.is_exit_delay = False
@@ -1742,6 +1783,8 @@ class DscNeoCoordinator:
                 "method": msg.method,
             })
         else:
+            if not part.is_armed and not part.is_exit_delay:
+                self._start_provisional_exit(part)
             part.is_armed = True
             part.arming_mode = msg.arm_mode
             self._fire_event(EVENT_ARM, {
@@ -1821,7 +1864,13 @@ class DscNeoCoordinator:
         part.is_ready       = mode_value in (0x02, 0x04)
         part.is_walk_test   = (mode_value == 0x10)
         # Top three bits of status1 are timing flags
-        part.is_exit_delay  = bool(s1 & 0x20)
+        if s1 & 0x20:
+            self._end_provisional_exit(part.number)
+            part.is_exit_delay = True
+        elif part.number not in self._provisional_exit:
+            # While an assumed exit delay is pending, a status without the
+            # flag may simply predate the panel's exit-delay notification.
+            part.is_exit_delay = False
         part.is_entry_delay = bool(s1 & 0x40)
         part.is_quick_exit  = bool(s1 & 0x80)
 

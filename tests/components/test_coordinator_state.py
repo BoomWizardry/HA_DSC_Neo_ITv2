@@ -172,3 +172,91 @@ def test_the_device_name_never_carries_the_integration_id(hass: HomeAssistant):
 
     assert info["name"] == "DSC Neo"
     assert info["serial_number"] == "123456789012"
+
+
+# B3: the panel says "armed" a moment before "exit delay started".
+
+
+def _arm(coordinator: DscNeoCoordinator) -> None:
+    coordinator._handle_arm_disarm(
+        NotificationArmDisarm(
+            partition=1, arm_mode=int(ArmingMode.AwayArm), method=0, user_id=1,
+        )
+    )
+
+
+def _exit_delay(coordinator: DscNeoCoordinator, flags: int, seconds: int) -> None:
+    from custom_components.dsc_neo_itv2.dsc_itv2.messages import NotificationExitDelay
+    from custom_components.dsc_neo_itv2.dsc_itv2.session import Notification
+
+    msg = NotificationExitDelay(partition=1, delay_flags=flags, duration_in_seconds=seconds)
+    coordinator._handle_notification(
+        Notification(command=0, command_name="NotificationExitDelay", body=b"", decoded=msg)
+    )
+
+
+async def test_arming_shows_exit_delay_before_the_panel_confirms_it(hass: HomeAssistant):
+    coordinator = _coordinator(hass)
+    coordinator._fire_event = MagicMock()
+    coordinator._touch_partition(1)
+
+    _arm(coordinator)
+
+    partition = coordinator.partitions[1]
+    assert partition.is_armed
+    assert partition.is_exit_delay  # "arming", not "armed away"
+
+    _exit_delay(coordinator, 0x80, 20)
+    assert partition.is_exit_delay
+    assert 1 not in coordinator._provisional_exit
+    await coordinator.async_stop()
+
+
+async def test_an_unconfirmed_exit_delay_is_dropped(hass: HomeAssistant):
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+    from pytest_homeassistant_custom_component.common import async_fire_time_changed
+
+    coordinator = _coordinator(hass)
+    coordinator._fire_event = MagicMock()
+    coordinator._touch_partition(1)
+
+    _arm(coordinator)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=3))
+    await hass.async_block_till_done()
+
+    partition = coordinator.partitions[1]
+    assert partition.is_armed
+    assert not partition.is_exit_delay
+    assert coordinator._provisional_exit == {}
+
+
+async def test_disarming_during_the_assumed_exit_delay_clears_it(hass: HomeAssistant):
+    coordinator = _coordinator(hass)
+    coordinator._fire_event = MagicMock()
+    coordinator._touch_partition(1)
+
+    _arm(coordinator)
+    coordinator._handle_arm_disarm(
+        NotificationArmDisarm(
+            partition=1, arm_mode=int(ArmingMode.Disarm), method=0, user_id=1,
+        )
+    )
+
+    partition = coordinator.partitions[1]
+    assert not partition.is_armed
+    assert not partition.is_exit_delay
+    assert coordinator._provisional_exit == {}
+
+
+async def test_rearming_an_armed_partition_assumes_nothing(hass: HomeAssistant):
+    coordinator = _coordinator(hass)
+    coordinator._fire_event = MagicMock()
+    partition = coordinator._touch_partition(1)
+    partition.is_armed = True
+
+    _arm(coordinator)
+
+    assert not partition.is_exit_delay
+    assert coordinator._provisional_exit == {}
