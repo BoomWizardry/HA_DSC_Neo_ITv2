@@ -1471,6 +1471,15 @@ class DscNeoCoordinator:
                     start_reauth(self.hass, context={"reason": event.reason})
             return
         if isinstance(event, Notification):
+            if _LOGGER.isEnabledFor(logging.DEBUG):
+                # One line per panel message, for captures with HA's
+                # "Enable debug logging" (e.g. a zone change that never
+                # reached its entity). Notifications carry no access codes.
+                _LOGGER.debug(
+                    "Panel message %s (0x%04x) body=%s decoded=%r",
+                    event.command_name, event.command, event.body.hex(" "),
+                    event.decoded,
+                )
             self._handle_notification(event)
 
     @callback

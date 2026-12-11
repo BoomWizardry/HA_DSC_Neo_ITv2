@@ -260,3 +260,20 @@ async def test_rearming_an_armed_partition_assumes_nothing(hass: HomeAssistant):
 
     assert not partition.is_exit_delay
     assert coordinator._provisional_exit == {}
+
+
+def test_every_panel_message_is_logged_at_debug_level(hass: HomeAssistant, caplog):
+    """E2: a debug capture shows each raw message and its decoding."""
+    import logging
+
+    from custom_components.dsc_neo_itv2.dsc_itv2.session import Notification
+
+    coordinator = _coordinator(hass)
+    caplog.set_level(logging.DEBUG, logger="custom_components.dsc_neo_itv2.coordinator")
+
+    coordinator._dispatch_event(
+        MagicMock(),
+        Notification(command=0x0811, command_name="Unknown", body=b"\x01\x02", decoded=None),
+    )
+
+    assert "Panel message Unknown (0x0811) body=01 02 decoded=None" in caplog.text
