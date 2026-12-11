@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -334,9 +334,19 @@ class DscNeoCoordinator:
         )
         self._spawn(self._accept_loop(), name="dsc-accept")
         self._stop_event_unsub = self.hass.bus.async_listen_once(
-            EVENT_HOMEASSISTANT_STOP,
-            lambda _e: self.hass.async_create_task(self.async_stop()),
+            EVENT_HOMEASSISTANT_STOP, self._async_on_ha_stop,
         )
+
+    async def _async_on_ha_stop(self, _event: Event) -> None:
+        """Close the listener and the panel link when HA shuts down.
+
+        A coroutine function, so HA runs it on the event loop. (A plain
+        lambda was run in a worker thread, where async_create_task is not
+        allowed, so the shutdown never happened: backlog B13.)
+        """
+        # A once-listener removes itself when it fires; don't remove it again.
+        self._stop_event_unsub = None
+        await self.async_stop()
 
     async def async_stop(self) -> None:
         for cancel in self._provisional_exit.values():
