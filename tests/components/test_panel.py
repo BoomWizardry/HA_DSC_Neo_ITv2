@@ -346,3 +346,22 @@ async def test_download_only_existing_snapshot_names(
     msg = await _call(client, "snapshot_get", name=name)
 
     assert msg["error"]["code"] == "bad_name"
+
+
+async def test_snapshot_rereads_areas_older_than_a_minute(
+    hass, hass_ws_client, panel, snap_dir,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    for area in PAGE_AREAS:
+        await _call(client, "read", session_id=session, area=area)
+    stored = hass.data[panel_mod._DATA_SESSIONS][session]["reads"]
+    stored["times"]["read_at"] = "2026-12-12T10:00:00+00:00"  # long ago
+    reads_before = panel.async_read_sections.await_count
+
+    msg = await _call(client, "snapshot", session_id=session)
+
+    assert msg["success"], msg
+    # Only the stale area was read again; the fresh ones came from the session.
+    assert panel.async_read_sections.await_count == reads_before + 1
+    assert panel.async_read_sections.await_args.args[1] == [((5, 1), 4)]

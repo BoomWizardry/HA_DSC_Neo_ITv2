@@ -50,6 +50,8 @@ _DATA_PANEL = f"{DOMAIN}_panel_registered"
 
 SNAPSHOT_DIR = (DOMAIN, "snapshots")  # under HA's config folder (in HA backups)
 SNAPSHOT_FORMAT = "dsc_neo_itv2.snapshot/1"
+# A snapshot never stores a read older than this: such areas are read again.
+SNAPSHOT_MAX_AGE = _dt.timedelta(seconds=60)
 _SNAPSHOT_NAME = re.compile(r"^snapshot-\d{8}-\d{6}\.json$")
 
 AREA_TITLES = {
@@ -316,9 +318,11 @@ def _list_snapshots(folder: Path) -> list[dict[str, Any]]:
 @websocket_api.async_response
 async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
                       msg: dict[str, Any]) -> None:
-    """Save every area (as last read in this session) to a JSON file. No codes.
+    """Save every area to a JSON file. No codes.
 
-    Areas not read yet in this session are read first. The file goes to
+    Every area must have been read in this session within the last
+    ``SNAPSHOT_MAX_AGE``; areas not read, or read earlier, are read again
+    first (the page reads all areas right before asking). The file goes to
     ``<config>/dsc_neo_itv2/snapshots/``, so it is part of HA backups.
     """
     session = _sessions(hass).get(msg["session_id"])
@@ -331,8 +335,10 @@ async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConne
         _error(connection, msg["id"], "not_found")
         return
     try:
+        now_utc = _dt.datetime.now(_dt.UTC)
         for area in PAGE_AREAS:
-            if area not in session.get("reads", {}):
+            read = session.get("reads", {}).get(area)
+            if read is None or now_utc - _dt.datetime.fromisoformat(read["read_at"]) > SNAPSHOT_MAX_AGE:
                 await _read_area(coordinator, session, area, None)
     except RuntimeError as err:
         _error(connection, msg["id"], _runtime_code(err))

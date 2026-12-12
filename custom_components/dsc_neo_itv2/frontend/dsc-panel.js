@@ -19,6 +19,43 @@ const WIRELESS_DOOR_SVG = '<svg viewBox="0 0 24 24" width="24" height="24" fill=
   + '<path d="M15.67,1A7.33,7.33 0 0,0 23,8.33V7A6,6 0 0,1 17,1H15.67M18.33,1C18.33,3.58 20.42,5.67 23,5.67V4.33'
   + 'C21.16,4.33 19.67,2.84 19.67,1H18.33M21,1A2,2 0 0,0 23,3V1H21"/></svg>';
 
+// Differences between two snapshots (same shape as the saved JSON). Returns
+// one row per setting whose value differs, plus items present on one side
+// only. Pure function: also used by the tests.
+function diffSnapshots(before, after) {
+  const rows = [];
+  const areas = [...new Set([...Object.keys(before.areas || {}), ...Object.keys(after.areas || {})])];
+  for (const area of areas) {
+    const a = before.areas?.[area] || { items: {} };
+    const b = after.areas?.[area] || { items: {} };
+    const areaTitle = b.title || a.title || area;
+    const items = [...new Set([...Object.keys(a.items || {}), ...Object.keys(b.items || {})])]
+      .sort((x, y) => Number(x) - Number(y));
+    for (const item of items) {
+      const ia = a.items?.[item];
+      const ib = b.items?.[item];
+      const itemTitle = ib?.title || ia?.title || item;
+      if (!ia || !ib) {
+        rows.push({ area: areaTitle, item: itemTitle, setting: "(whole item)",
+          from: ia ? "present" : "not present", to: ib ? "present" : "not present" });
+        continue;
+      }
+      const keys = [...new Set([...Object.keys(ia.settings || {}), ...Object.keys(ib.settings || {})])];
+      for (const key of keys) {
+        const sa = ia.settings?.[key];
+        const sb = ib.settings?.[key];
+        const va = sa ? JSON.stringify(sa.value ?? null) : "null";
+        const vb = sb ? JSON.stringify(sb.value ?? null) : "null";
+        if (va === vb) continue;
+        rows.push({ area: areaTitle, item: itemTitle, setting: sb?.title || sa?.title || key,
+          from: sa ? (sa.text ?? va) : "not read", to: sb ? (sb.text ?? vb) : "not read" });
+      }
+    }
+  }
+  return rows;
+}
+if (typeof window !== "undefined") window.__dscDiffSnapshots = diffSnapshots;
+
 const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const sameValue = (a, b) =>
@@ -107,6 +144,7 @@ class DscNeoPanel extends HTMLElement {
       info: null, session: null, code: "", reads: {}, readAt: null, loading: {},
       run: 0, plan: [], done: [],
       snapshots: null, snapFolder: "", saving: false, saved: "",
+      cmpA: "", cmpB: "", cmp: null, cmpBusy: false,
       tab: "zones", sel: null, edits: {}, review: false, busy: false, error: "",
     };
     this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
@@ -234,10 +272,15 @@ class DscNeoPanel extends HTMLElement {
     this._render();
   }
 
+  // Always a fresh read of every area first (with the progress strip), so a
+  // change made at the keypad since the last read is never missed.
   async _saveSnapshot() {
     const session = this.s.session;
     this.s.saving = true; this.s.saved = ""; this.s.error = ""; this._render();
     try {
+      await this._readRun(["zones", "wireless", "keypads", "times", "communicator"]);
+      if (session !== this.s.session) return;
+      if (this.s.error) throw new Error(this.s.error);
       const res = await this._ws("snapshot", { session_id: session });
       if (session !== this.s.session) return;
       Object.assign(this.s, { snapshots: res.snapshots, snapFolder: res.folder, saved: res.name });
@@ -256,6 +299,44 @@ class DscNeoPanel extends HTMLElement {
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (err) { this.s.error = err.message || String(err); this._render(); }
+  }
+
+  // The values read in this session, in the snapshot shape (for "compare
+  // with the panel now").
+  _currentAsSnapshot() {
+    const areas = {};
+    for (const [area, items] of Object.entries(this.s.reads)) {
+      const info = this._area(area);
+      areas[area] = { title: info?.title || area, items: {} };
+      for (const [item, values] of Object.entries(items)) {
+        const settings = {};
+        for (const [key, v] of Object.entries(values)) {
+          const st = info?.settings.find((x) => x.key === key);
+          settings[key] = { title: st?.title || key, value: v.value, text: v.text };
+        }
+        areas[area].items[item] = { title: this._itemTitle(area, item), settings };
+      }
+    }
+    return { areas };
+  }
+
+  async _compare() {
+    const s = this.s;
+    const list = s.snapshots || [];
+    const a = s.cmpA || list[0]?.name || "";
+    const b = s.cmpB || "current";
+    if (!a || a === b) { s.cmp = { error: "Choose two different snapshots." }; this._render(); return; }
+    s.cmpBusy = true; s.cmp = null; this._render();
+    try {
+      const load = async (name) => (name === "current"
+        ? this._currentAsSnapshot()
+        : JSON.parse((await this._ws("snapshot_get", { name })).content));
+      const [before, after] = [await load(a), await load(b)];
+      s.cmp = { a, b, rows: diffSnapshots(before, after) };
+    } catch (err) {
+      s.cmp = { error: err.message || String(err) };
+    }
+    s.cmpBusy = false; this._render();
   }
 
   async _end() {
@@ -360,6 +441,7 @@ class DscNeoPanel extends HTMLElement {
     else if (a === "discard") { this.s.edits = {}; this._render(); }
     else if (a === "snapshot") this._saveSnapshot();
     else if (a === "download") this._download(el.dataset.name);
+    else if (a === "compare") this._compare();
     else if (a === "undo") { delete this.s.edits[el.dataset.k]; this._render(); }
     else if (a === "bit") {
       const [area, item, key] = el.dataset.k.split("|");
@@ -371,6 +453,12 @@ class DscNeoPanel extends HTMLElement {
 
   _onChange(e) {
     const el = e.target;
+    if (el.dataset.cmp) {
+      this.s[el.dataset.cmp === "a" ? "cmpA" : "cmpB"] = el.value;
+      this.s.cmp = null;
+      this._render();
+      return;
+    }
     if (!el.dataset.k) return;
     const [area, item, key] = el.dataset.k.split("|");
     let value = parseInt(el.value, 10);
@@ -502,16 +590,41 @@ class DscNeoPanel extends HTMLElement {
     const rows = list === null ? '<div class="row"><span class="spin sm"></span><span class="muted">Loading the list…</span></div>'
       : list.length === 0 ? '<div class="row muted">No snapshots yet.</div>'
         : list.map((f) => `<div class="row" style="align-items:center"><span style="flex:1 1 200px">${esc(fmt(f.name))}${f.name === s.saved ? ' <span class="changed" style="color:var(--success-color,#43a047)">NEW</span>' : ""}</span><span class="muted" style="flex:1 1 220px">${esc(f.name)} · ${(f.size / 1024).toFixed(1)} kB</span><button class="btn ghost" data-action="download" data-name="${esc(f.name)}"><ha-icon icon="mdi:download"></ha-icon>Download</button></div>`).join("");
-    const busy = s.plan.length > 0 || s.saving;
+    const busy = s.plan.length > 0 || s.saving || s.info?.armed;
+    const names = (list || []).map((f) => f.name);
+    const readAll = ["zones", "wireless", "keypads", "times", "communicator"].every((x) => x in s.reads);
+    const cmpA = s.cmpA || names[0] || "";
+    const cmpB = s.cmpB || "current";
+    const option = (value, label, sel) => `<option value="${esc(value)}" ${value === sel ? "selected" : ""}>${esc(label)}</option>`;
+    const choices = (sel, withCurrent) => (withCurrent ? option("current", readAll ? "Panel now (this session's read)" : "Panel now (still reading…)", sel) : "")
+      + names.map((n) => option(n, fmt(n), sel)).join("");
+    let cmpOut = "";
+    if (s.cmpBusy) cmpOut = '<div class="row"><span class="spin sm"></span><span class="muted">Comparing…</span></div>';
+    else if (s.cmp?.error) cmpOut = `<div class="banner err" style="margin:0">${esc(s.cmp.error)}</div>`;
+    else if (s.cmp) {
+      const label = (n) => (n === "current" ? "the panel now" : fmt(n));
+      cmpOut = `<span style="font-size:14px"><b>${s.cmp.rows.length}</b> ${s.cmp.rows.length === 1 ? "difference" : "differences"} between ${esc(label(s.cmp.a))} and ${esc(label(s.cmp.b))}.</span>`
+        + (s.cmp.rows.length ? `<div class="rows">${s.cmp.rows.map((r) => `<div class="row"><span style="flex:1 1 220px"><span class="muted">${esc(r.area)} ·</span> ${esc(r.item)}</span><span style="flex:1 1 160px">${esc(r.setting)}</span><span style="flex:2 1 280px"><span class="muted">${esc(r.from)}</span> → <span class="was" style="font-size:14px">${esc(r.to)}</span></span></div>`).join("")}</div>`
+          : '<span class="muted">Everything is the same.</span>');
+    }
+    const compare = `<div class="card" style="min-height:0;gap:12px">
+      <span style="font-size:15px;font-weight:500">Compare</span>
+      <span class="muted">Shows only what differs: for example the snapshot from before a keypad change against the panel now.</span>
+      <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end">
+        <label class="field" style="flex:1 1 220px">Before<select data-cmp="a" ${names.length ? "" : "disabled"}>${choices(cmpA, false)}</select></label>
+        <label class="field" style="flex:1 1 220px">After<select data-cmp="b">${choices(cmpB, true)}</select></label>
+        <button class="btn" data-action="compare" ${!names.length || s.cmpBusy || (cmpB === "current" && !readAll) ? "disabled" : ""}><ha-icon icon="mdi:compare-horizontal"></ha-icon>Compare</button>
+      </div>${cmpOut}</div>`;
     return `<div class="head"><h2>Snapshots</h2><span class="muted">A read-only copy of every installer setting shown here, saved as a file.</span></div>
       <div class="card" style="min-height:0;gap:12px">
-        <span style="line-height:1.5">Saves all tabs as last read in this session (areas not read yet are read first) to
+        <span style="line-height:1.5">First reads <b>every</b> setting fresh from the panel (about 20 seconds, whatever tabs you opened), then saves them to
         <b>/config/${esc(s.snapFolder || "dsc_neo_itv2/snapshots")}</b>. Being in Home Assistant's config folder, the files are part of the
         daily backups. Access codes are never read, so they are never in a snapshot. Save one before and after keypad changes to compare.</span>
-        <button class="btn pri" data-action="snapshot" style="align-self:flex-start" ${busy ? "disabled" : ""}>${s.saving ? '<span class="spin sm"></span>Saving…' : '<ha-icon icon="mdi:content-save-outline"></ha-icon>Save snapshot'}</button>
+        <button class="btn pri" data-action="snapshot" style="align-self:flex-start" ${busy ? "disabled" : ""}>${s.saving ? `<span class="spin sm"></span>${s.plan.length ? "Reading all settings…" : "Saving…"}` : '<ha-icon icon="mdi:content-save-outline"></ha-icon>Save snapshot'}</button>
         ${s.saved ? `<span style="color:var(--success-color,#43a047)">Saved ${esc(s.saved)}.</span>` : ""}
       </div>
-      <div class="rows">${rows}</div>`;
+      <div class="rows">${rows}</div>
+      ${compare}`;
   }
 
   _render() {

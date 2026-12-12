@@ -145,9 +145,14 @@ read); the keypad stays silent. On the reference system a full read takes about 
 wireless 9 s, the rest 6 s); a progress strip shows the steps. Fresh zone types also refresh
 HA's cached zone details (no stored installer code needed).
 
-**Snapshots** tab: *Save snapshot* writes every area, as last read in this session (areas not
-read yet are read first), to `/config/dsc_neo_itv2/snapshots/snapshot-YYYYMMDD-HHMMSS.json`
+**Snapshots** tab: *Save snapshot* first reads every area fresh from the panel (about 20 s, with
+the progress strip, whatever tabs were opened), then writes them to `/config/dsc_neo_itv2/snapshots/snapshot-YYYYMMDD-HHMMSS.json`
 (format `dsc_neo_itv2.snapshot/1`: per area the read time, per item the title, per setting the
 value, text, raw bytes, source and `verified`). The folder is in HA's config, so snapshots are
 part of HA backups. No access codes are read, so none are in a snapshot. The tab lists the saved
-files (newest first) with a download button.
+files (newest first) with a download button. The backend also never stores a read older than 60 s: such an
+area is read again before the file is written. **Compare** picks a *Before* snapshot and an
+*After* (another snapshot, or *Panel now* = this session's read) and lists only the settings
+whose value differs ("before → after"), plus items present on one side only; read times and
+other metadata are ignored. Typical use: snapshot, change settings at the keypad, *Read from
+panel*, compare the snapshot with *Panel now*.
