@@ -404,7 +404,7 @@ class DscNeoPanel extends HTMLElement {
         <label class="field">Master code<input id="probeMaster" type="password" autocomplete="off" value="${esc(this._probeMaster || "")}"></label>
         ${s.probeError ? `<div class="banner err" style="margin:0">${esc(s.probeError)}</div>` : ""}
         <button class="btn pri" data-action="probe" style="align-self:flex-start" ${busy ? "disabled" : ""}>${s.probing ? "Probing…" : "Run read-only probe"}</button>
-        ${s.probe ? `<span class="muted">Saved as ${esc(s.probe.name)}: ${s.probe.rows.filter((r) => r.result === "answered").length} of ${s.probe.rows.length} answered.</span>
+        ${s.probe ? `<span class="muted">Saved as ${esc(s.probe.name)}: ${s.probe.rows.filter((r) => r.result === "answered").length} of ${s.probe.rows.length} answered, ${s.probe.inbound || 0} messages from the panel recorded.</span>
           <table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Request</th><th align="left">Where</th><th align="left">Result</th><th align="left">Reply</th></tr>${rows}</table>` : ""}
       </div>`;
   }

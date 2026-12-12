@@ -405,6 +405,10 @@ async def test_probe_runs_each_group_in_its_own_way(coordinator):
                        strict=True))
 
     assert replies["door_chime"].raw_body == b"\x01\x01"
+    # Every inbound message during the probe is recorded (other reply types too).
+    assert {"command": "0x0819", "type": "ModuleStatusDoorChimeStatus", "body": "01 01"} in (
+        coord.probe_inbound)
+    assert coord._probe_capture is None
     assert replies["auto_arm_uf"] == 16
     assert replies["event_info"] is None
     enters = [c for c in _sent(connection) if isinstance(c, ConfigurationEnter)]

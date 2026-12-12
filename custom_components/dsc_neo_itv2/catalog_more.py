@@ -66,7 +66,9 @@ _DST_FIELDS: tuple[tuple[str, str, int, int, str | None, str], ...] = (
 
 DST_SETTINGS: tuple[Setting, ...] = tuple(
     Setting(f"dst_{edge}_{name}", f"Daylight saving {edge} {title}", "system_times",
-            (lambda _i, sub=sub: (5, sub)), "number", size=1, offset=i,
+            # One read returned only the month (2026-12-12): the five fields
+            # come with count 5, as [005][001] needed count 4.
+            (lambda _i, sub=sub: (5, sub)), "number", size=1, read_count=5, offset=i,
             minimum=lo, maximum=hi, unit=unit, source=f"RM [005][{sub}]", help=help_text)
     for sub, edge in ((901, "begin"), (902, "end"))
     for i, (name, title, lo, hi, unit, help_text) in enumerate(_DST_FIELDS)

@@ -44,3 +44,9 @@ def test_reply_rows():
     assert (row["result"], row["reply"], row["bytes"]) == ("answered", "01 02", 2)
     assert probe.reply_record(step, "session failed: no_answer")["result"] == (
         "session failed: no_answer")
+
+
+def test_section_reads_are_allowed_except_forbidden_sections():
+    assert probe.is_allowed(m.SectionRead(command_sequence=0, section_address=(900, 0)))
+    assert not probe.is_allowed(m.SectionRead(command_sequence=0, section_address=(6, 2)))
+    assert not probe.is_allowed(m.SectionRead(command_sequence=0, section_address=(0, 999)))

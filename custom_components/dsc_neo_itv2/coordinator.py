@@ -87,6 +87,7 @@ from .dsc_itv2.messages import (
     SectionRead,
     SectionReadResponse,
     SingleZoneBypassStatus,
+    encode_message,
 )
 from .dsc_itv2.server import ITv2Connection, ITv2Server
 from .dsc_itv2.session import (
@@ -205,6 +206,22 @@ def clean_label(label: str | None) -> str:
     return " ".join((label or "").split())
 
 
+PROBE_CAPTURE_MAX = 500
+
+
+def _capture_row(event: Notification) -> dict[str, Any]:
+    """One inbound message for the probe file: command, type, raw body."""
+    body = event.body
+    if not body and event.decoded is not None:
+        try:
+            body = encode_message(event.decoded)[1]
+        except Exception:
+            body = getattr(event.decoded, "data", b"") or b""
+    command = int(event.command) or int(getattr(event.decoded, "COMMAND", 0) or 0)
+    return {"command": f"0x{command:04x}", "type": event.command_name,
+            "body": bytes(body).hex(" ")}
+
+
 class DscNeoCoordinator:
     """Owns one TL280 listener and the cached panel state."""
 
@@ -238,6 +255,8 @@ class DscNeoCoordinator:
         # log): futures waiting for the next inbound message of a type. A
         # non-zero CommandResponse resolves them with the refusal code.
         self._msg_waiters: dict[type, asyncio.Future[Any]] = {}
+        # Every inbound message while the read-only probe runs (probe.py).
+        self._probe_capture: list[dict[str, Any]] | None = None
 
         self.zones: dict[int, ZoneState] = {}
         self.partitions: dict[int, PartitionState] = {}
@@ -657,13 +676,25 @@ class DscNeoCoordinator:
         session that fails gives its error string for each of its steps.
         Every request is checked with ``probe.is_allowed`` first.
         """
-        from .probe import MODES, NO_SESSION, is_allowed
+        from .probe import is_allowed
 
         for step in steps:
             if not is_allowed(step.request):
                 raise ValueError(f"probe request not allowed: {step.key}")
         self._check_maintenance_allowed()
         results: dict[str, Any] = {}
+        self._probe_capture = []
+        try:
+            await self._probe_steps(installer_code, master_code, steps, timeout, results)
+        finally:
+            self.probe_inbound = self._probe_capture or []
+            self._probe_capture = None
+        return [results.get(step.key) for step in steps]
+
+    async def _probe_steps(self, installer_code: str, master_code: str, steps: list[Any],
+                           timeout: float, results: dict[str, Any]) -> None:
+        from .probe import MODES, NO_SESSION
+
         plain = [s for s in steps if s.where == NO_SESSION]
         if plain:
             async with self._bypass_lock:
@@ -690,7 +721,6 @@ class DscNeoCoordinator:
             except RuntimeError as err:
                 replies = [f"session failed: {err}"] * len(group)
             results.update({s.key: r for s, r in zip(group, replies, strict=False)})
-        return [results.get(step.key) for step in steps]
 
     async def async_read_sections(
         self,
@@ -1818,6 +1848,8 @@ class DscNeoCoordinator:
                 )
                 self._handle_notification(sub_event)
             return
+        if self._probe_capture is not None and len(self._probe_capture) < PROBE_CAPTURE_MAX:
+            self._probe_capture.append(_capture_row(event))
         waiter = self._msg_waiters.get(type(msg))
         if waiter is not None and not waiter.done():
             waiter.set_result(msg)   # and handled as usual below

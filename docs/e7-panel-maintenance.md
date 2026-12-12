@@ -466,3 +466,25 @@ Coverage status after this phase (Section 13 table A): 3, 4, 6 built (labels, sy
 modules); 2 partly (clock on Status, PGM schedules; auto-arm/late-to-open by probe); 5 partly
 (flags on Status; detail by probe); 1, 7 by probe; 8 on Status; 9, 10 not readable over ITv2
 as far as known; 11 built; 12 not applicable.
+
+**First panel read and probe (2026-12-12, 21:06-21:10):**
+
+- Labels answer as **UTF-16BE**, 14 characters (28 bytes) per line: system "System Area",
+  partition "Partition 1", keypad "Keypad 1", HSM2HOST "PowerG Host", alternate communicator
+  "Alternate Comm", messages ("System Has Failed To Arm", ...), command output labels
+  "Partition 1 Command O/P n", schedule labels "Schedule n": the factory names.
+- Partition 1 call directions: alarm and tamper to receiver 1, openings/closings to none.
+  Call waiting string `DB70EF` (default). Virtual inputs all 0. PGM schedules all 00:00 with no
+  days; holiday groups empty (75 bytes per block of 25 dates, all zero).
+- Daylight saving returned one byte per section (month only: begin 3, end 11): now read with
+  count 5, as `[005][001]` needed count 4.
+- **`[900]` answered nothing** for any slot (not even `[000]` control panel): the Modules tab
+  had no items, so the keypad list stays at keypad 1. The probe now tries other address shapes
+  (count 4, no subsection, module byte, HSM2HOST and communicator slots).
+- Probe: door chime status (no session) answered `00` (chime off; Status tab agrees); late to
+  open in `[*][6]` answered `00`; bus status refused (code 1); late to open in installer mode
+  refused (code 16, wrong menu). Everything else got no reply of the expected type. The probe now
+  also records **every** message the panel sends during the run (command, type, raw body), so
+  replies of an unexpected type show up instead of looking like "no answer".
+- Status tab panel clock showed 2026-09-29 06:00: the keypad showed the same (decoding right);
+  the user set the panel to the correct date and time at the keypad.

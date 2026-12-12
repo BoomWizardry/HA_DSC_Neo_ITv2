@@ -823,10 +823,14 @@ async def ws_probe(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
     name = f"probe-{_dt.datetime.now():%Y%m%d-%H%M%S}.json"
     await hass.async_add_executor_job(
         _write_probe, Path(hass.config.path(*PROBE_DIR)), name,
-        {"taken_at": now.isoformat(), "rows": rows})
+        {"taken_at": now.isoformat(), "rows": rows,
+         # Every message the panel sent meanwhile: replies of other types.
+         "inbound": list(getattr(coordinator, "probe_inbound", []) or [])})
     _LOGGER.info("DSC panel probe saved: %s (%d of %d answered)", name,
                  sum(r["result"] == "answered" for r in rows), len(rows))
-    connection.send_result(msg["id"], {"name": name, "rows": rows})
+    inbound = getattr(coordinator, "probe_inbound", None)
+    connection.send_result(msg["id"], {"name": name, "rows": rows,
+                                       "inbound": len(inbound) if isinstance(inbound, list) else 0})
 
 
 class CodesError(Exception):

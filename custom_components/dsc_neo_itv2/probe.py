@@ -34,6 +34,7 @@ ALLOWED_PROBE_COMMANDS: frozenset[int] = frozenset({
     Command.Configuration_Read_Auto_Arm_Time,
     Command.Configuration_Read_Auto_Arm_Time_Read_Single_Day,
     Command.ModuleStatus_Command_Request,
+    Command.Configuration_Installers_Section_Read,
 })
 ALLOWED_STATUS_REQUESTS: frozenset[int] = frozenset({
     Command.ModuleStatus_Global_Status,
@@ -121,6 +122,19 @@ def probe_steps() -> list[ProbeStep]:
                   m.ConfigurationReadLateToOpenTimeSingleDay,
                   m.ResponseLateToOpenTimeSingleDay, _P1_DAY1),
         ]
+    # [900] system information answered nothing in the first catalog read
+    # (2026-12-12): try other address shapes in installer programming.
+    for key, title, address, count, module in (
+        ("sysinfo_0_count4", "[900][000], count 4", (900, 0), 4, None),
+        ("sysinfo_900", "[900] without subsection", (900,), 1, None),
+        ("sysinfo_0_module0", "[900][000] with module 0", (900, 0), 1, 0),
+        ("sysinfo_461", "[900][461] HSM2HOST", (900, 461), 1, None),
+        ("sysinfo_460", "[900][460] alternate communicator", (900, 460), 1, None),
+    ):
+        steps.append(ProbeStep(key, title, INSTALLER,
+                               m.SectionRead(command_sequence=0, section_address=address,
+                                             count=count, module=module),
+                               m.SectionReadResponse))
     return steps
 
 
@@ -131,6 +145,11 @@ def is_allowed(request: Any) -> bool:
         return False
     if command == Command.ModuleStatus_Command_Request:
         return int(request.request.COMMAND) in ALLOWED_STATUS_REQUESTS
+    if command == Command.Configuration_Installers_Section_Read:
+        from .maintenance_catalog import FORBIDDEN_SECTIONS
+
+        address = tuple(request.section_address)
+        return not any(address[: len(f)] == f for f in FORBIDDEN_SECTIONS)
     return True
 
 
