@@ -445,7 +445,7 @@ async def test_download_only_existing_snapshot_names(
     assert msg["error"]["code"] == "bad_name"
 
 
-async def test_snapshot_rereads_areas_older_than_a_minute(
+async def test_snapshot_rereads_areas_older_than_five_minutes(
     hass, hass_ws_client, panel, snap_dir,
 ):
     client = await hass_ws_client(hass)
@@ -927,10 +927,10 @@ async def test_a_secure_snapshot_does_not_read_fresh_areas_again(
     real_read_codes = panel_mod._read_codes
 
     async def slow_read_codes(*args, **kwargs):
-        # The codes take long: the clock moves past the 60 seconds.
+        # The codes take long: the clock moves past the freshness window.
         result = await real_read_codes(*args, **kwargs)
         later = panel_mod._dt.datetime.now(panel_mod._dt.UTC) + panel_mod._dt.timedelta(
-            seconds=90)
+            minutes=6)
         monkeypatch.setattr(panel_mod._dt, "datetime", _FrozenDatetime(later))
         return result
 
@@ -976,3 +976,23 @@ async def test_the_page_commands_are_off_when_the_option_is_off(
     assert (await _call(client, "info"))["error"]["code"] == "not_found"
     assert (await _call(client, "start", code="4321"))["error"]["code"] == "not_found"
     panel.async_read_sections.assert_not_called()
+
+
+
+async def test_a_full_read_of_a_few_minutes_is_not_read_again(
+    hass, hass_ws_client, panel, snap_dir,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    for area in PAGE_AREAS:
+        await _call(client, "read", session_id=session, area=area)
+    stored = hass.data[panel_mod._DATA_SESSIONS][session]["reads"]
+    three_min_ago = (panel_mod._dt.datetime.now(panel_mod._dt.UTC)
+                     - panel_mod._dt.timedelta(minutes=3)).isoformat()
+    stored["zones"]["read_at"] = three_min_ago     # first area of a 2.5-minute read
+    reads_before = panel.async_read_sections.await_count
+
+    msg = await _call(client, "snapshot", session_id=session)
+
+    assert msg["success"], msg
+    assert panel.async_read_sections.await_count == reads_before

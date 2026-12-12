@@ -175,8 +175,8 @@ the progress strip, whatever tabs were opened), then writes them to `/config/dsc
 (format `dsc_neo_itv2.snapshot/1`: per area the read time, per item the title, per setting the
 value, text, raw bytes, source and `verified`). The folder is in HA's config, so snapshots are
 part of HA backups. No access codes are read, so none are in a snapshot. The tab lists the saved
-files (newest first) with a download button. The backend also never stores a read older than 60 s: such an
-area is read again before the file is written. If any area fails during that fresh read, nothing is saved and
+files (newest first) with a download button. The backend also never stores a read older than 5 minutes: such an
+area is read again before the file is written (a full read takes about 2.5 minutes). If any area fails during that fresh read, nothing is saved and
 the page says which area failed. Installer sessions are spaced 1 s apart (the panel refuses a
 session that starts right after the previous exit with code 16, which is retried once). **Compare** picks a *Before* snapshot and an
 *After* (another snapshot, or *Panel now* = this session's read) and lists only the settings

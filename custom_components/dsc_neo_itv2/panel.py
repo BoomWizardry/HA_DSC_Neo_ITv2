@@ -71,7 +71,10 @@ _DATA_PANEL = f"{DOMAIN}_panel_registered"
 SNAPSHOT_DIR = (DOMAIN, "snapshots")  # under HA's config folder (in HA backups)
 SNAPSHOT_FORMAT = "dsc_neo_itv2.snapshot/1"
 # A snapshot never stores a read older than this: such areas are read again.
-SNAPSHOT_MAX_AGE = _dt.timedelta(seconds=60)
+# A full read of every area takes about 2.5 minutes since phase 1d, so a
+# 60-second window made every snapshot read its first areas twice (seen
+# 2026-12-12); 5 minutes still means "read right before saving".
+SNAPSHOT_MAX_AGE = _dt.timedelta(minutes=5)
 # Pause before retrying a user menu read the panel refused with code 16.
 USERS_RETRY_PAUSE = 2.0
 # Areas read only with the master code: never re-read for a snapshot.
@@ -484,7 +487,7 @@ async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConne
     if coordinator is None:
         _error(connection, msg["id"], "not_found")
         return
-    # The 60-second rule counts from the request: the secure reads below
+    # The freshness window counts from the request: the secure reads below
     # take a while and must not make the page's fresh reads look stale
     # (2026-12-12: they did, and every area was read a second time).
     now_utc = _dt.datetime.now(_dt.UTC)
