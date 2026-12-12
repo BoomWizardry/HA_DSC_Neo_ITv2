@@ -49,6 +49,8 @@ button.card{cursor:pointer}
 .card.sel{border-color:var(--primary-color)}
 .card.chg{border-color:var(--warning-color,#ffa600)}
 .card.sel.chg{border-color:var(--primary-color);box-shadow:0 0 0 2px var(--warning-color,#ffa600)}
+.wicon{position:relative;display:inline-flex}
+.wicon .wl{position:absolute;top:-3px;right:-4px;--mdc-icon-size:13px;transform:rotate(45deg)}
 .ico{width:40px;height:40px;border-radius:20px;background:var(--secondary-background-color);color:var(--primary-color);display:flex;align-items:center;justify-content:center}
 .tag{font-size:12px;padding:3px 8px;border-radius:10px;background:var(--secondary-background-color);color:var(--secondary-text-color)}
 .changed{font-size:11px;font-weight:700;color:var(--warning-color,#ffa600)}
@@ -251,11 +253,17 @@ class DscNeoPanel extends HTMLElement {
   // Kind of zone for the icon: a wireless zone with option 2 (Reed Switch)
   // on is a door/window contact; other wireless zones are motion sensors.
   _zoneKind(zone) {
-    if (!this._isWireless(zone)) return { icon: "mdi:door", label: "wired zone" };
+    if (!this._isWireless(zone)) return { icon: "mdi:door", label: "wired zone", waves: false };
     const options = this._read("wireless", zone, "wl_device_options")?.value || [];
     return options.includes(2)
-      ? { icon: "mdi:door", label: "wireless door contact" }
-      : { icon: "mdi:motion-sensor", label: "wireless motion sensor" };
+      ? { icon: "mdi:door", label: "wireless door contact", waves: true }
+      : { icon: "mdi:motion-sensor", label: "wireless motion sensor", waves: false };
+  }
+
+  // The motion icon has its own waves; a wireless door gets small ones added.
+  _kindIcon(kind) {
+    const waves = kind.waves ? '<ha-icon class="wl" icon="mdi:wifi"></ha-icon>' : "";
+    return `<span class="wicon"><ha-icon icon="${kind.icon}"></ha-icon>${waves}</span>`;
   }
 
   _zoneChanged(zone) {
@@ -349,7 +357,7 @@ class DscNeoPanel extends HTMLElement {
       const changed = this._zoneChanged(z.item);
       const cls = "card" + (this.s.sel === z.item ? " sel" : "") + (changed ? " chg" : "");
       return `<button class="${cls}" data-action="sel" data-item="${z.item}" aria-pressed="${this.s.sel === z.item}">
-        <div style="display:flex;align-items:center;gap:10px"><span class="ico" title="${kind.label}"><ha-icon icon="${kind.icon}"></ha-icon></span>
+        <div style="display:flex;align-items:center;gap:10px"><span class="ico" title="${kind.label}">${this._kindIcon(kind)}</span>
         <span class="muted grow">Zone ${z.item}</span>${changed ? '<span class="changed">CHANGED</span>' : ""}</div>
         <span style="font-size:15px;font-weight:500">${esc(z.title)}</span>
         <div style="display:flex;flex-wrap:wrap;gap:6px"><span class="tag">${esc(typeText)}</span>${wireless ? '<span class="tag">Wireless</span>' : ""}</div>
@@ -370,7 +378,7 @@ class DscNeoPanel extends HTMLElement {
     const wlPart = !this.s.reads.wireless
       ? `<div class="sep muted">Reading wireless settings…</div>`
       : wireless
-        ? `<div class="sep"><span style="display:flex;align-items:center;gap:8px;font-weight:500"><ha-icon icon="${kind.icon}"></ha-icon>Wireless device</span>${wl.settings.map((s) => this._field("wireless", zone, s)).join("")}</div>`
+        ? `<div class="sep"><span style="display:flex;align-items:center;gap:8px;font-weight:500">${this._kindIcon(kind)}Wireless device</span>${wl.settings.map((s) => this._field("wireless", zone, s)).join("")}</div>`
         : `<div class="sep muted">Wired zone: no wireless settings.</div>`;
     return `<aside class="detail" aria-label="Zone details">
       <div style="display:flex;align-items:center;gap:10px"><div class="grow"><div class="muted">Zone ${zone} · ${kind.label}</div>
