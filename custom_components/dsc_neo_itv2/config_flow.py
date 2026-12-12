@@ -667,6 +667,8 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
                 return await self.async_step_maintenance_reread()
             if action == "close":
                 return await self.async_step_maintenance_close()
+            if action == "probe":
+                return await self.async_step_maintenance_probe()
             return await self.async_step_maintenance_review()
 
         values = {**self._maint_current(), **(self._maint_edit or {})}
@@ -698,7 +700,7 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
             )
         fields[vol.Required("action", default="review")] = SelectSelector(
             SelectSelectorConfig(
-                options=["review", "read_again", "close"],
+                options=["review", "read_again", "probe", "close"],
                 mode=SelectSelectorMode.LIST, translation_key="maintenance_action",
             ),
         )
@@ -770,6 +772,32 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
         if error := await self._maint_read():
             return self.async_abort(reason=f"maintenance_{error}")
         return await self.async_step_maintenance_view()
+
+    async def async_step_maintenance_probe(
+        self, user_input: dict | None = None,
+    ) -> FlowResult:
+        """Read-only probe of wireless and communicator sections."""
+        if user_input is not None:
+            return await self.async_step_maintenance_view()
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        if coordinator is None:
+            return self.async_abort(reason="maintenance_not_connected")
+        try:
+            probe = await coordinator.async_probe_sections(self._maint_code)
+        except RuntimeError as err:
+            reason = str(err) if str(err) in ("not_connected", "armed") else "no_answer"
+            return self.async_abort(reason=f"maintenance_{reason}")
+        rows = ["| What | Section | Raw answer |", "|---|---|---|"]
+        rows += [f"| {label} | {key} | {raw} |" for label, key, raw in probe.rows]
+        extra = "; ".join(f"{key}: {raw}" for key, raw in probe.unmatched) or "none"
+        codes = ", ".join(str(c) for c in probe.response_codes) or "none"
+        return self.async_show_form(
+            step_id="maintenance_probe", data_schema=vol.Schema({}),
+            description_placeholders={
+                "read_at": probe.read_at.astimezone().strftime("%H:%M:%S"),
+                "table": "\n".join(rows), "extra": extra, "codes": codes,
+            },
+        )
 
     async def async_step_maintenance_close(
         self, user_input: dict | None = None,

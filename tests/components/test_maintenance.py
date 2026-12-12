@@ -13,6 +13,7 @@ import pytest
 from custom_components.dsc_neo_itv2.coordinator import DscNeoCoordinator
 from custom_components.dsc_neo_itv2.dsc_itv2.enums import ProgrammingMode
 from custom_components.dsc_neo_itv2.dsc_itv2.messages import (
+    CommandResponse,
     ConfigurationEnter,
     ConfigurationExit,
     SectionRead,
@@ -22,6 +23,7 @@ from custom_components.dsc_neo_itv2.dsc_itv2.messages import (
 from custom_components.dsc_neo_itv2.dsc_itv2.session import ConnectionSettings
 from custom_components.dsc_neo_itv2.maintenance import (
     MaintenanceSnapshot,
+    ProbeResult,
     function_key_label,
     function_key_options,
     zone_title,
@@ -433,3 +435,100 @@ async def test_not_set_up_means_not_connected(hass, mock_config_entry, panel):
     result = await _open_view(hass, mock_config_entry)
 
     assert result["errors"] == {"base": "not_connected"}
+
+
+# --------------------------------------------------------------------------
+# Probe (wireless and communicator, read-only)
+# --------------------------------------------------------------------------
+
+
+async def test_probe_reads_the_fixed_list_read_only(coordinator):
+    coord, connection = coordinator
+    connection.answers[(804, 6, 3)] = b"\x01"
+    connection.answers[(851, 455)] = bytes([10, 0, 0, 5])
+
+    probe = await coord.async_probe_sections("5555", timeout=0.05)
+
+    sent = _sent(connection)
+    assert sent[0].read_write == 0
+    assert isinstance(sent[-1], ConfigurationExit)
+    assert not any(isinstance(m, SectionWrite) for m in sent)
+    reads = [m.section_address for m in sent if isinstance(m, SectionRead)]
+    assert reads[0] == (1, 6)
+    assert (851, 450) not in reads and (851, 451) not in reads
+    rows = {key: raw for _label, key, raw in probe.rows}
+    assert rows["[001][006]"] == "03"
+    assert rows["[804][006][003]"] == "01"
+    assert rows["[804][006][016]"] == "no answer"
+    assert rows["[851][455]"] == "c0 a8 58 0b"
+
+
+async def test_probe_records_answers_with_other_addresses_and_rejections(coordinator):
+    coord, connection = coordinator
+    original = connection.send_message.side_effect
+
+    async def send_message(message):
+        await original(message)
+        if isinstance(message, SectionRead) and message.section_address == (804, 6, 3):
+            loop = asyncio.get_running_loop()
+            loop.call_soon(coord._handle_section_read_response, SectionReadResponse(
+                section_address=(804, 6, 0), section_data=b"\x07",
+            ))
+            loop.call_soon(coord._on_message_for_test, CommandResponse(
+                command_sequence=1, response_code=23,
+            ))
+
+    connection.send_message.side_effect = send_message
+    coord._on_message_for_test = lambda msg: coord._response_capture.append(
+        msg.response_code,
+    )
+
+    probe = await coord.async_probe_sections("5555", timeout=0.05)
+
+    assert ("[804][006][000]", "07") in probe.unmatched
+    assert probe.response_codes == [23]
+    assert coord._section_capture is None and coord._response_capture is None
+
+
+async def test_probe_refused_while_armed(coordinator):
+    coord, connection = coordinator
+    coord._touch_partition(1).is_armed = True
+
+    with pytest.raises(RuntimeError, match="armed"):
+        await coord.async_probe_sections("5555")
+
+    connection.send_message.assert_not_awaited()
+
+
+async def test_the_probe_step_shows_the_table(hass, mock_config_entry, panel):
+    panel.async_probe_sections = AsyncMock(return_value=ProbeResult(
+        read_at=dt.datetime(2026, 12, 12, 12, 0, tzinfo=dt.UTC),
+        rows=[("Control", "[001][006]", "03"), ("Wireless", "[804][006][003]", "no answer")],
+        unmatched=[("[804][006]", "07")], response_codes=[23],
+    ))
+    result = await _open_view(hass, mock_config_entry)
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**_defaults(result), "action": "probe"},
+    )
+
+    assert result["step_id"] == "maintenance_probe"
+    panel.async_probe_sections.assert_awaited_once_with("5555")
+    placeholders = result["description_placeholders"]
+    assert "| Wireless | [804][006][003] | no answer |" in placeholders["table"]
+    assert placeholders["extra"] == "[804][006]: 07"
+    assert placeholders["codes"] == "23"
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {})
+    assert result["step_id"] == "maintenance_view"
+
+
+async def test_a_probe_error_closes_without_writing(hass, mock_config_entry, panel):
+    panel.async_probe_sections = AsyncMock(side_effect=RuntimeError("no_answer"))
+    result = await _open_view(hass, mock_config_entry)
+
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {**_defaults(result), "action": "probe"},
+    )
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "maintenance_no_answer"

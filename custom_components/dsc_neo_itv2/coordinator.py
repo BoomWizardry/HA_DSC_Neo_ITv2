@@ -98,9 +98,12 @@ from .dsc_itv2.session import (
 from .maintenance import (
     FUNCTION_KEYS,
     KEYPAD_SECTION,
+    PROBE_READS,
     TIME_FIELDS,
     TIMES_SECTION,
     MaintenanceSnapshot,
+    ProbeResult,
+    section_key,
 )
 from .repairs import (
     clear_all_trouble_issues,
@@ -228,6 +231,8 @@ class DscNeoCoordinator:
         # Panel maintenance (E7): futures waiting for a SectionReadResponse,
         # keyed by section address.
         self._section_waiters: dict[tuple[int, ...], asyncio.Future[bytes]] = {}
+        self._section_capture: list[tuple[tuple[int, ...], bytes]] | None = None
+        self._response_capture: list[int] | None = None
 
         self.zones: dict[int, ZoneState] = {}
         self.partitions: dict[int, PartitionState] = {}
@@ -445,16 +450,78 @@ class DscNeoCoordinator:
         # The panel does not always push the zone's new bypass flag; read it.
         self._schedule_zone_status_refresh("bypass write")
 
+    def _check_maintenance_allowed(self) -> None:
+        if self._active_conn is None or not self._active_conn.is_open:
+            raise RuntimeError("not_connected")
+        if any(p.is_armed or p.is_exit_delay for p in self.partitions.values()):
+            raise RuntimeError("armed")
+
+    async def _read_sections_session(
+        self,
+        installer_code: str,
+        reads: list[tuple[tuple[int, ...], int]],
+        timeout: float,
+    ) -> tuple[list[bytes | None], list[tuple[tuple[int, ...], bytes]], list[int]]:
+        """One read-only installer session: read each (address, count).
+
+        Returns the data per read (``None`` = no answer), every
+        SectionReadResponse that arrived during the session (also ones
+        whose address did not match a request) and every non-zero
+        CommandResponse code. Raises ``RuntimeError("no_answer")`` when
+        the first read gets no answer. Always exits installer mode.
+        Never writes (ConfigurationEnter with read_write=0).
+        """
+        results: list[bytes | None] = []
+        self._section_capture = []
+        self._response_capture = []
+        try:
+            async with self._bypass_lock:
+                conn = self._require_connected()
+                loop = asyncio.get_running_loop()
+                await conn.send_message(ConfigurationEnter(
+                    command_sequence=0, partition=1,
+                    programming_mode=int(ProgrammingMode.InstallersProgramming),
+                    access_code=installer_code,
+                    read_write=0,   # ReadOnlyMode: never writes
+                ))
+                try:
+                    await asyncio.sleep(0.5)
+                    for n, (address, count) in enumerate(reads):
+                        if not conn.is_open:
+                            break
+                        future: asyncio.Future[bytes] = loop.create_future()
+                        self._section_waiters[address] = future
+                        await conn.send_message(SectionRead(
+                            command_sequence=0, section_address=address, count=count,
+                        ))
+                        try:
+                            data: bytes | None = await asyncio.wait_for(future, timeout)
+                        except TimeoutError:
+                            data = None
+                        finally:
+                            self._section_waiters.pop(address, None)
+                        if data is None and n == 0:
+                            raise RuntimeError("no_answer")
+                        results.append(data or None)
+                finally:
+                    if conn.is_open:
+                        await conn.send_message(ConfigurationExit(
+                            command_sequence=0, partition=1,
+                        ))
+            return results, list(self._section_capture), list(self._response_capture)
+        finally:
+            self._section_capture = None
+            self._response_capture = None
+
     async def async_read_maintenance(
         self, installer_code: str, *, timeout: float = 2.0,
     ) -> MaintenanceSnapshot:
         """Read the panel maintenance settings (E7 phase 1, read-only).
 
-        Enters installer programming in **read-only** mode, reads the
-        fixed list of sections (zone definitions of the enabled zones,
-        keypad 1 function keys, partition 1 system times), and always
-        exits again. Never writes. Refused while a partition is armed or
-        arming. Raises ``RuntimeError("not_connected")``,
+        Reads the fixed list of sections (zone definitions of the enabled
+        zones, keypad 1 function keys, partition 1 system times) in one
+        read-only installer session. Refused while a partition is armed
+        or arming. Raises ``RuntimeError("not_connected")``,
         ``RuntimeError("armed")`` or ``RuntimeError("no_answer")`` (the
         first section got no answer: wrong installer code, or the panel
         is busy, e.g. someone is in installer programming at the keypad).
@@ -463,67 +530,31 @@ class DscNeoCoordinator:
         change made at the keypad shows up in HA without storing the
         installer code.
         """
-        if self._active_conn is None or not self._active_conn.is_open:
-            raise RuntimeError("not_connected")
-        if any(p.is_armed or p.is_exit_delay for p in self.partitions.values()):
-            raise RuntimeError("armed")
-
+        self._check_maintenance_allowed()
         zones = sorted(z for z, d in self.zone_definitions.items() if d) or list(
             range(1, (self.max_zones or 16) + 1)
         )
         # (address, count). The times section is read twice: count 1 is
-        # known to answer (one byte); count 4 asks for all four values,
-        # which the panel may or may not support (kept only if it returns
-        # more than one byte).
+        # known to answer (one byte); count 4 asks for all four values
+        # (kept only if it returns more than one byte).
         reads: list[tuple[tuple[int, ...], int]] = [((1, z), 1) for z in zones]
         reads += [((KEYPAD_SECTION, k), 1) for k in FUNCTION_KEYS]
         reads += [(TIMES_SECTION, 1), (TIMES_SECTION, len(TIME_FIELDS))]
 
         snapshot = MaintenanceSnapshot(read_at=_dt.datetime.now(_dt.UTC))
         before = dict(self.zone_definitions)
-        async with self._bypass_lock:
-            conn = self._require_connected()
-            loop = asyncio.get_running_loop()
-            await conn.send_message(ConfigurationEnter(
-                command_sequence=0, partition=1,
-                programming_mode=int(ProgrammingMode.InstallersProgramming),
-                access_code=installer_code,
-                read_write=0,   # ReadOnlyMode: phase 1 never writes
-            ))
-            try:
-                await asyncio.sleep(0.5)
-                for n, (address, count) in enumerate(reads):
-                    if not conn.is_open:
-                        break
-                    future: asyncio.Future[bytes] = loop.create_future()
-                    self._section_waiters[address] = future
-                    await conn.send_message(SectionRead(
-                        command_sequence=0, section_address=address, count=count,
-                    ))
-                    try:
-                        data: bytes | None = await asyncio.wait_for(future, timeout)
-                    except TimeoutError:
-                        data = None
-                    finally:
-                        self._section_waiters.pop(address, None)
-                    if data is None and n == 0:
-                        raise RuntimeError("no_answer")
-                    key = "[" + "][".join(f"{a:03d}" for a in address) + "]"
-                    if count > 1:
-                        key += f" x{count}"
-                    snapshot.raw[key] = data.hex(" ") if data else "no answer"
-                    if address[0] == 1:
-                        snapshot.zone_types[address[1]] = data[0] if data else None
-                    elif address[0] == KEYPAD_SECTION:
-                        snapshot.function_keys[address[1]] = data[0] if data else None
-                    elif address == TIMES_SECTION and data:
-                        if count == 1 or len(data) > 1:
-                            snapshot.times = data
-            finally:
-                if conn.is_open:
-                    await conn.send_message(ConfigurationExit(
-                        command_sequence=0, partition=1,
-                    ))
+        results, _extra, _codes = await self._read_sections_session(
+            installer_code, reads, timeout,
+        )
+        for (address, count), data in zip(reads, results, strict=False):
+            key = section_key(address) + (f" x{count}" if count > 1 else "")
+            snapshot.raw[key] = data.hex(" ") if data else "no answer"
+            if address[0] == 1:
+                snapshot.zone_types[address[1]] = data[0] if data else None
+            elif address[0] == KEYPAD_SECTION:
+                snapshot.function_keys[address[1]] = data[0] if data else None
+            elif address == TIMES_SECTION and data and (count == 1 or len(data) > 1):
+                snapshot.times = data
 
         if self.zone_definitions != before and self.has_panel_config:
             _LOGGER.info("Maintenance read changed zone definitions; updating the cache")
@@ -533,6 +564,30 @@ class DscNeoCoordinator:
                     self.hass, f"{SIGNAL_ZONE_UPDATE}_{self.entry_id}_{zone_no}",
                 )
         return snapshot
+
+    async def async_probe_sections(
+        self, installer_code: str, *, timeout: float = 2.0,
+    ) -> ProbeResult:
+        """Read-only probe of wireless-device and communicator sections.
+
+        Finds out which of :data:`PROBE_READS` the panel answers (E7
+        design input). Same session rules as :meth:`async_read_maintenance`.
+        """
+        self._check_maintenance_allowed()
+        reads = [(address, count) for _label, address, count in PROBE_READS]
+        results, extra, codes = await self._read_sections_session(
+            installer_code, reads, timeout,
+        )
+        result = ProbeResult(read_at=_dt.datetime.now(_dt.UTC), response_codes=codes)
+        asked = {address for _label, address, _count in PROBE_READS}
+        for (label, address, _count), data in zip(PROBE_READS, results, strict=False):
+            result.rows.append(
+                (label, section_key(address), data.hex(" ") if data else "no answer"),
+            )
+        result.unmatched = [
+            (section_key(addr), data.hex(" ")) for addr, data in extra if addr not in asked
+        ]
+        return result
 
     @callback
     def _schedule_zone_status_refresh(self, reason: str) -> None:
@@ -1720,6 +1775,8 @@ class DscNeoCoordinator:
         # Command_Response from installer-mode interactions arrives as
         # an inbound notification too: log at debug, don't spam.
         if isinstance(msg, CommandResponse):
+            if msg.response_code and self._response_capture is not None:
+                self._response_capture.append(msg.response_code)
             # A non-zero code is the panel rejecting a command: surface it.
             (_LOGGER.warning if msg.response_code else _LOGGER.debug)(
                 "CommandResponse cmd_seq=%d code=%d",
@@ -1814,6 +1871,10 @@ class DscNeoCoordinator:
                                     (8 zones per byte, MSB-first; byteIdx is
                                     1-based).
         """
+        if self._section_capture is not None:
+            self._section_capture.append(
+                (tuple(msg.section_address or ()), bytes(msg.section_data or b"")),
+            )
         waiter = self._section_waiters.get(tuple(msg.section_address or ()))
         if waiter is not None and not waiter.done():
             waiter.set_result(bytes(msg.section_data or b""))

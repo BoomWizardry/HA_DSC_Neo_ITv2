@@ -96,6 +96,39 @@ def function_key_options(current: int | None) -> list[dict[str, str]]:
     return [{"value": str(v), "label": function_key_label(v)} for v in sorted(values)]
 
 
+def section_key(address: tuple[int, ...]) -> str:
+    """(804, 6, 3) -> "[804][006][003]"."""
+    return "[" + "][".join(f"{a:03d}" for a in address) + "]"
+
+
+# Read-only probe (E7 design input): are wireless-device ([804], via the
+# HSM2HOST receiver) and communicator ([851], stored in the TL280)
+# sections readable over ITv2? The first read is a known-good control.
+# [851][450]/[451] hold access codes and are deliberately not read.
+PROBE_READS: list[tuple[str, tuple[int, ...], int]] = [
+    ("Control: zone 6 type", (1, 6), 1),
+    ("Wireless zone 6 option [003] (active while disarmed)", (804, 6, 3), 1),
+    ("Wireless zone 6 option [016] (event counter)", (804, 6, 16), 1),
+    ("Wireless zone 8 option [003]", (804, 8, 3), 1),
+    ("Wireless zone 8 option [016]", (804, 8, 16), 1),
+    ("Wireless zone 6, whole device [804][006]", (804, 6), 1),
+    ("Communicator [851][452] integration options 1", (851, 452), 1),
+    ("Communicator [851][453] integration options 2", (851, 453), 1),
+    ("Communicator [851][455] integration server IP (4 bytes)", (851, 455), 4),
+    ("Communicator [851][456] integration port (2 bytes)", (851, 456), 2),
+]
+
+
+@dataclass
+class ProbeResult:
+    """Outcome of :data:`PROBE_READS`: (label, section, raw hex or "no answer")."""
+
+    read_at: _dt.datetime
+    rows: list[tuple[str, str, str]] = field(default_factory=list)
+    unmatched: list[tuple[str, str]] = field(default_factory=list)
+    response_codes: list[int] = field(default_factory=list)
+
+
 @dataclass
 class MaintenanceSnapshot:
     """What one read-only maintenance read got from the panel.

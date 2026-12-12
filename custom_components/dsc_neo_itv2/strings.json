@@ -370,6 +370,10 @@
       "maintenance_save": {
         "title": "Saving is disabled",
         "description": "This is the read-only version of panel maintenance (E7 phase 1). **Nothing was written to the panel**; the {count} planned change(s) stay only in this form.\n\nMake the changes at the keypad, then use *Read again* to check them. Press Submit to go back to the summary."
+      },
+      "maintenance_probe": {
+        "title": "Probe: wireless and communicator (read-only)",
+        "description": "Read from the panel at **{read_at}**. Nothing was written.\n\n{table}\n\n* Answers with another section address: {extra}\n* Panel rejection codes: {codes}\n\n\"no answer\" means the panel did not return that section over this connection. Press Submit to go back to the values."
       }
     },
     "error": {
@@ -678,7 +682,8 @@
       "options": {
         "review": "Review changes",
         "read_again": "Read again from the panel (discards changes)",
-        "close": "Close (nothing is written)"
+        "close": "Close (nothing is written)",
+        "probe": "Probe wireless and communicator settings (read-only)"
       }
     }
   }
