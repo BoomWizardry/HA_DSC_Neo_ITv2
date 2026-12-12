@@ -502,3 +502,60 @@ body lengths for each request, and a Command_Error now answers the waiting step 
 only). `[900]` system information is not readable over ITv2 on this panel as far as tried:
 the Modules area is left out of the read (each rejected `[900]` read cost a 2 s timeout, about
 1.5 minutes per full read); keypads stay at keypad 1.
+
+### Third probe (2026-12-12, body-length sweeps)
+
+The panel answers a request only with the right body after the command
+sequence. What it accepted:
+
+| Request | Mode | Body that works | Answer |
+|---|---|---|---|
+| Door chime status (0x0819) | none | empty | 1 byte, `00` = off |
+| Alarm memory (0x0815) | none | `[partition][count]` (`01 01`) | `01 01` + 17 bytes, all zero with no alarm |
+| Auto-arm time (0x0739 → 0x4739) | `[*][6]` user functions | `[partition][count]` | `01 01` + 7 × (hour, minute), `99:99` = not set |
+| Late-to-open time (0x0733 → 0x4733) | `[*][6]` user functions | `[partition][count]` | same layout as auto-arm |
+| Late to open (0x0732) | `[*][6]` user functions | empty | 1 byte, `00` |
+
+Still not answered, whatever the body length:
+
+- **Event buffer** (0x0100 event info, 0x0101 event read): code 2
+  (InvalidCommand) in every mode. This TL280 does not offer the event log
+  over ITv2.
+- **Trouble detail** (codes 26 and 29), **zone alarms** (codes 2 and 20),
+  **misc alarms** (codes 23 and 20) and **diagnostic** (codes 3 and 6):
+  refused. These look like "nothing to report" or "not supported"; the
+  integration's trouble view keeps using the broadcast notifications.
+
+What was built from it (phase 1f, part 2):
+
+- New tab **Auto-arm and late to open** (`user_schedules`, `user_menus.py`):
+  read with the master code like Users, never part of a full read. A secure
+  snapshot reads it along with Users. ⚠️ The day order (Sunday first) is
+  assumed until a day is set.
+- **Status → Ask the panel**: door chime and alarm memory per partition, as
+  status requests (allow-listed in `probe.py`, no programming session).
+  ⚠️ The alarm-memory zone bitmap is assumed until an alarm is seen.
+- Probe refusals are logged at debug level, not as warnings.
+
+### On-demand reading (2026-12-12)
+
+With about twenty menus, reading everything at session start took minutes.
+Now:
+
+- **Start** reads only the menu that is open (Zones).
+- **Opening a menu** reads it the first time; **Read again** on the menu
+  reads it again. Clicks queue up and are read one after the other (one
+  panel session at a time); a menu already queued or being read is not
+  added twice.
+- The **Reading from the panel** strip is always visible. It lists every
+  menu, including Users, the auto-arm tab, Status and Codes, each with its
+  state (not read, waiting, reading, read with the time, failed). A click
+  on a menu name opens it.
+- **Read from panel** (top bar) still reads every menu already read.
+- **Save snapshot** still reads every area first (shown in the strip). The
+  page sends `since`, the time it started that run. The backend counts
+  every read from then on as fresh, however long the run took, so no area
+  is read twice and the snapshot call itself stays short. A `since` in the
+  future, without a time zone, or older than 30 minutes falls back to the
+  5-minute window. A second snapshot request while one runs in the same
+  session is refused (`snapshot_busy`).

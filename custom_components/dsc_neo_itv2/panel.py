@@ -45,8 +45,9 @@ from .maintenance_catalog import (
     reads_for,
     settings_for,
 )
-from .probe import probe_steps, reply_record
+from .probe import probe_steps, reply_record, status_detail_requests
 from .secure_box import WrongCodes, open_box, seal
+from .user_menus import schedule_answers, schedule_requests
 from .users import (
     DEFAULT_MAX_USERS,
     UserScan,
@@ -78,10 +79,13 @@ SNAPSHOT_FORMAT = "dsc_neo_itv2.snapshot/1"
 # 60-second window made every snapshot read its first areas twice (seen
 # 2026-12-12); 5 minutes still means "read right before saving".
 SNAPSHOT_MAX_AGE = _dt.timedelta(minutes=5)
+# A page-sent ``since`` older than this is not trusted (stale tab, wrong clock).
+SNAPSHOT_SINCE_LIMIT = _dt.timedelta(minutes=30)
 # Pause before retrying a user menu read the panel refused with code 16.
 USERS_RETRY_PAUSE = 2.0
 # Areas read only with the master code: never re-read for a snapshot.
-MASTER_CODE_AREAS = ("users",)
+# Read in a user menu with the master code (own tab form, not in snapshot re-reads).
+MASTER_CODE_AREAS = ("users", "user_schedules")
 # Wrong master codes before the Codes tab locks for the session.
 REVEAL_MAX_FAILURES = 3
 _SNAPSHOT_NAME = re.compile(r"^snapshot-\d{8}-\d{6}\.json$")
@@ -389,7 +393,20 @@ async def _read_area(
     titles = {i["item"]: i["title"] for i in _items(coordinator, area)}
     items = [i for i in (wanted if wanted is not None else titles) if i in titles]
     item_list: list[dict[str, Any]] | None = None
-    if AREA_BY_KEY[area].items == "users":
+    if area == "user_schedules":
+        # [*][6] user functions with the master code (user_menus.py).
+        if not master_code:
+            raise RuntimeError("master_code_for_users")
+        planned = schedule_requests(items)
+        replies = await coordinator.async_read_config(
+            master_code, [(req, reply) for _read, req, reply in planned],
+            mode=ProgrammingMode.UserFunctionProgramming)
+        answers, refused = schedule_answers(planned, replies)
+        if not answers:
+            _LOGGER.warning("User functions menu refused by the panel (codes %s)",
+                            sorted(set(refused)))
+            raise RuntimeError("users_refused")
+    elif AREA_BY_KEY[area].items == "users":
         # Users are not sections: their own read-only requests (users.py),
         # in the panel's user menu, which needs the master code.
         if not master_code:
@@ -479,6 +496,9 @@ def _list_snapshots(folder: Path) -> list[dict[str, Any]]:
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/panel/snapshot",
     vol.Required("session_id"): str,
+    # When the page started its fresh read of every area (ISO time): reads
+    # from then on count as fresh however long the run took.
+    vol.Optional("since"): str,
     vol.Optional("secure", default=False): bool,
     vol.Optional("code", default=""): str,
     vol.Optional("master_code", default=""): str,
@@ -508,16 +528,55 @@ async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConne
     if coordinator is None:
         _error(connection, msg["id"], "not_found")
         return
+    # One snapshot at a time per session: a second request while one runs
+    # (a double click, a retry after a long run) is refused, not queued.
+    if session.get("snapshot_busy"):
+        _error(connection, msg["id"], "snapshot_busy")
+        return
+    session["snapshot_busy"] = True
+    try:
+        await _snapshot(hass, connection, msg, session, coordinator)
+    finally:
+        session["snapshot_busy"] = False
+
+
+def _fresh_since(msg: dict[str, Any], now_utc: _dt.datetime) -> _dt.datetime:
+    """Oldest read time that counts as fresh for this snapshot.
+
+    The page reads every area right before asking and sends when it began
+    (``since``): with many areas that run can take minutes, and a fixed
+    window would make its first reads look stale and read them twice. A
+    ``since`` in the future or older than ``SNAPSHOT_SINCE_LIMIT`` is not
+    trusted; without it the window is ``SNAPSHOT_MAX_AGE`` from the request.
+    """
+    try:
+        since = _dt.datetime.fromisoformat(msg["since"]) if msg.get("since") else None
+    except ValueError:
+        since = None
+    if since is not None and since.tzinfo is None:
+        since = None
+    if since is None or since > now_utc or now_utc - since > SNAPSHOT_SINCE_LIMIT:
+        return now_utc - SNAPSHOT_MAX_AGE
+    return since
+
+
+async def _snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+                    msg: dict[str, Any], session: dict[str, Any], coordinator: Any) -> None:
     # The freshness window counts from the request: the secure reads below
     # take a while and must not make the page's fresh reads look stale
     # (2026-12-12: they did, and every area was read a second time).
     now_utc = _dt.datetime.now(_dt.UTC)
+    fresh_from = _fresh_since(msg, now_utc)
     sealed: dict[str, Any] | None = None
     if msg["secure"]:
         code, master = msg["code"].strip(), msg["master_code"].strip()
         try:
             _check_codes(session, code, master)
             await _read_area(coordinator, session, "users", None, master)
+            try:   # [*][6] schedules too, while the master code is at hand
+                await _read_area(coordinator, session, "user_schedules", None, master)
+            except RuntimeError as err:
+                _LOGGER.info("Secure snapshot without auto-arm/late to open: %s", err)
             codes, _users_known = await _read_codes(coordinator, session, code, master)
         except CodesError as err:
             _error(connection, msg["id"], err.code)
@@ -532,7 +591,7 @@ async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConne
             if area in MASTER_CODE_AREAS:   # needs the master code: as last read
                 continue
             read = session.get("reads", {}).get(area)
-            if read is None or now_utc - _dt.datetime.fromisoformat(read["read_at"]) > SNAPSHOT_MAX_AGE:
+            if read is None or _dt.datetime.fromisoformat(read["read_at"]) < fresh_from:
                 await _read_area(coordinator, session, area, None)
     except RuntimeError as err:
         _error(connection, msg["id"], _runtime_code(err))
@@ -692,6 +751,8 @@ async def ws_snapshot_delete(hass: HomeAssistant, connection: websocket_api.Acti
     vol.Required("type"): f"{DOMAIN}/panel/read_users",
     vol.Required("session_id"): str,
     vol.Required("master_code"): str,
+    # Which master-code area: Users ([*][5]) or auto-arm/late to open ([*][6]).
+    vol.Optional("area", default="users"): vol.In(MASTER_CODE_AREAS),
 })
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -716,7 +777,7 @@ async def ws_read_users(hass: HomeAssistant, connection: websocket_api.ActiveCon
         _error(connection, msg["id"], "not_found")
         return
     try:
-        result = await _read_area(coordinator, session, "users", None, master)
+        result = await _read_area(coordinator, session, msg["area"], None, master)
     except RuntimeError as err:
         _error(connection, msg["id"], _runtime_code(err))
         return
@@ -773,6 +834,53 @@ async def ws_status(hass: HomeAssistant, connection: websocket_api.ActiveConnect
         _error(connection, msg["id"], "not_found")
         return
     connection.send_result(msg["id"], _status_view(coordinator))
+
+
+def _status_details(replies: list[Any], partitions: list[int]) -> dict[str, Any]:
+    """Door chime and alarm memory from the status requests (probe round 3:
+    door chime answers one byte, 00 = off; alarm memory per partition
+    answers [partition][count] and 17 bytes, all zero with no alarms)."""
+    chime, *memory = replies
+    out: dict[str, Any] = {
+        "door_chime": (chime.raw_body.hex(" ") if hasattr(chime, "raw_body") else None),
+        "door_chime_on": (any(chime.raw_body) if hasattr(chime, "raw_body") else None),
+        "alarm_memory": [],
+    }
+    for p, reply in zip(partitions, memory, strict=False):
+        body = getattr(reply, "raw_body", None)
+        data = body[2:] if isinstance(body, bytes) and len(body) > 2 else b""
+        out["alarm_memory"].append({
+            "partition": p,
+            "raw": body.hex(" ") if isinstance(body, bytes) else None,
+            # ⚠️ Assumed zone bitmap (bit 0 = zone 1) until an alarm is seen.
+            "zones": [i * 8 + b + 1 for i, byte in enumerate(data[:16]) for b in range(8)
+                      if byte & (1 << b)],
+            "refused": reply if isinstance(reply, int) else None,
+        })
+    return out
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/panel/status_details",
+    vol.Optional("entry_id"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_status_details(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+                            msg: dict[str, Any]) -> None:
+    """Ask the panel for door chime and alarm memory (status requests, no code)."""
+    _entry, coordinator = _coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        _error(connection, msg["id"], "not_found")
+        return
+    enabled = getattr(coordinator, "partition_enabled", {}) or {}
+    partitions = sorted(p for p, on in enabled.items() if on is True) or [1]
+    try:
+        replies = await coordinator.async_status_requests(status_detail_requests(partitions))
+    except RuntimeError as err:
+        _error(connection, msg["id"], _runtime_code(err))
+        return
+    connection.send_result(msg["id"], _status_details(replies, partitions))
 
 
 def _write_probe(folder: Path, name: str, content: dict[str, Any]) -> None:
@@ -968,7 +1076,8 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         return
     for command in (ws_info, ws_start, ws_read, ws_snapshot, ws_snapshots,
                     ws_snapshot_get, ws_snapshot_unlock, ws_snapshot_delete,
-                    ws_read_users, ws_reveal_codes, ws_status, ws_probe, ws_end):
+                    ws_read_users, ws_reveal_codes, ws_status, ws_status_details, ws_probe,
+                    ws_end):
         websocket_api.async_register_command(hass, command)
     hass.data[_DATA_WS] = True
 

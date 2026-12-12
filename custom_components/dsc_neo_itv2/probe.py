@@ -133,6 +133,20 @@ def probe_steps() -> list[ProbeStep]:
     return steps
 
 
+def status_detail_requests(partitions: list[int]) -> list[tuple[Any, type]]:
+    """Door chime and alarm memory per partition (shapes from probe round 3)."""
+    out: list[tuple[Any, type]] = [(
+        m.CommandRequestMessage(command_sequence=0,
+                                request=m.ModuleStatusDoorChimeStatus(raw_body=b"")),
+        m.ModuleStatusDoorChimeStatus)]
+    for p in partitions:
+        out.append((m.CommandRequestMessage(
+            command_sequence=0,
+            request=m.ModuleStatusAlarmMemoryInformation(raw_body=bytes([p, 1]))),
+            m.ModuleStatusAlarmMemoryInformation))
+    return out
+
+
 def is_allowed(request: Any) -> bool:
     """Only reads and the listed status requests may be sent."""
     command = int(request.COMMAND)

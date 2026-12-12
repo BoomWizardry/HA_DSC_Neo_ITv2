@@ -697,19 +697,8 @@ class DscNeoCoordinator:
 
         plain = [s for s in steps if s.where == NO_SESSION]
         if plain:
-            async with self._bypass_lock:
-                conn = self._require_connected()
-                loop = asyncio.get_running_loop()
-                for step in plain:
-                    future: asyncio.Future[Any] = loop.create_future()
-                    self._msg_waiters[step.reply] = future
-                    await conn.send_message(step.request)
-                    try:
-                        results[step.key] = await asyncio.wait_for(future, timeout)
-                    except TimeoutError:
-                        results[step.key] = None
-                    finally:
-                        self._msg_waiters.pop(step.reply, None)
+            replies = await self._plain_requests([(s.request, s.reply) for s in plain], timeout)
+            results.update({s.key: r for s, r in zip(plain, replies, strict=True)})
         for where, mode in MODES.items():
             group = [s for s in steps if s.where == where]
             if not group:
@@ -721,6 +710,37 @@ class DscNeoCoordinator:
             except RuntimeError as err:
                 replies = [f"session failed: {err}"] * len(group)
             results.update({s.key: r for s, r in zip(group, replies, strict=False)})
+
+    async def async_status_requests(
+        self, requests: list[tuple[Any, type]], *, timeout: float = 3.0,
+    ) -> list[Any]:
+        """Status requests without a programming session (allow-listed reads
+        only, ``probe.is_allowed``): door chime, alarm memory. One reply per
+        request: the message, a refusal code, or ``None``."""
+        from .probe import is_allowed
+
+        for request, _reply in requests:
+            if not is_allowed(request):
+                raise ValueError(f"status request not allowed: {type(request).__name__}")
+        return await self._plain_requests(requests, timeout)
+
+    async def _plain_requests(self, requests: list[tuple[Any, type]],
+                              timeout: float) -> list[Any]:
+        results: list[Any] = []
+        async with self._bypass_lock:
+            conn = self._require_connected()
+            loop = asyncio.get_running_loop()
+            for request, reply_type in requests:
+                future: asyncio.Future[Any] = loop.create_future()
+                self._msg_waiters[reply_type] = future
+                await conn.send_message(request)
+                try:
+                    results.append(await asyncio.wait_for(future, timeout))
+                except TimeoutError:
+                    results.append(None)
+                finally:
+                    self._msg_waiters.pop(reply_type, None)
+        return results
 
     async def async_read_sections(
         self,
@@ -1977,7 +1997,9 @@ class DscNeoCoordinator:
                     if not pending.done():
                         pending.set_result(msg.response_code)
             # A non-zero code is the panel rejecting a command: surface it.
-            (_LOGGER.warning if msg.response_code else _LOGGER.debug)(
+            # Refusals are the point of the probe: not warnings there.
+            (_LOGGER.warning if msg.response_code and self._probe_capture is None
+             else _LOGGER.debug)(
                 "CommandResponse cmd_seq=%d code=%d",
                 msg.command_sequence, msg.response_code,
             )

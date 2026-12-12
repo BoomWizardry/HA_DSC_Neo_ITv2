@@ -346,7 +346,7 @@ async def test_there_is_no_write_command():
     assert sorted(commands) == [
         "ws_end", "ws_info", "ws_probe", "ws_read", "ws_read_users", "ws_reveal_codes",
         "ws_snapshot", "ws_snapshot_delete", "ws_snapshot_get", "ws_snapshot_unlock",
-        "ws_snapshots", "ws_start", "ws_status",
+        "ws_snapshots", "ws_start", "ws_status", "ws_status_details",
     ]
 
 
@@ -381,10 +381,12 @@ async def test_snapshot_saves_every_area_without_codes(hass, hass_ws_client, pan
     assert re.match(r"snapshot-\d{8}-\d{6}\.json$", name)
     # Zones came from the session; every other area with items was read now
     # (wireless sirens and keys have none: no panel session for them).
-    assert panel.async_read_sections.await_count == reads_before + len(PAGE_AREAS) - 4  # sirens, keys: none; users: master
+    # sirens, keys: none; users and auto-arm/late to open: master code
+    assert panel.async_read_sections.await_count == reads_before + len(PAGE_AREAS) - 5
     content = json.loads((snap_dir / name).read_text(encoding="utf-8"))
     assert content["format"] == "dsc_neo_itv2.snapshot/1"
-    assert list(content["areas"]) == [a for a in PAGE_AREAS if a != "users"]  # master code
+    assert list(content["areas"]) == [  # master-code areas only when read with it
+        a for a in PAGE_AREAS if a not in ("users", "user_schedules")]
     zone6 = content["areas"]["zones"]["items"]["6"]
     assert zone6["title"] == "Zone 6 Alice Slaapkamer 6"
     assert zone6["settings"]["zone_attributes"]["value"] == [1, 3, 4, 6, 8]
@@ -1063,3 +1065,102 @@ async def test_probe_needs_both_codes(hass, hass_ws_client, panel):
     session = await _session(client)
     res = await _call(client, "probe", session_id=session, code="9999", master_code=" ")
     assert res["error"]["code"] == "master_code_needed"
+
+
+
+SCHEDULE_REPLY = bytes([1, 1]) + bytes([7, 30]) + bytes([0x63, 0x63]) * 6
+
+
+async def test_auto_arm_and_late_to_open_read_with_the_master_code(hass, hass_ws_client, panel):
+    from custom_components.dsc_neo_itv2.dsc_itv2 import messages as m
+    from custom_components.dsc_neo_itv2.dsc_itv2.enums import ProgrammingMode
+
+    async def read_config(code, requests, **kwargs):
+        assert code == "2468"
+        assert kwargs["mode"] == ProgrammingMode.UserFunctionProgramming
+        out = []
+        for req, reply in requests:
+            if isinstance(req, m.ConfigurationReadLateToOpen):
+                out.append(reply(raw_body=b"\x00"))
+            elif isinstance(req, m.ConfigurationReadAutoArmTime):
+                assert req.raw_body == b"\x01\x01"     # partition 1, count 1
+                out.append(reply(raw_body=SCHEDULE_REPLY))
+            else:
+                out.append(16)                         # late-to-open times refused
+        return out
+
+    panel.async_read_config = AsyncMock(side_effect=read_config)
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    res = await _call(client, "read_users", session_id=session, master_code="2468",
+                      area="user_schedules")
+
+    assert res["success"], res
+    values = res["result"]["items"]["1"]
+    assert values["auto_arm_1"]["text"] == "07:30"          # Sunday
+    assert values["auto_arm_2"]["text"] == "not used (99:99)"
+    assert values["late_open_enabled"]["text"] == "none"
+    assert values["late_open_1"]["value"] is None            # refused: no answer
+
+
+async def test_a_refused_user_functions_menu_says_so(hass, hass_ws_client, panel):
+    panel.async_read_config = AsyncMock(side_effect=lambda _c, reqs, **_k: [16] * len(reqs))
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    res = await _call(client, "read_users", session_id=session, master_code="2468",
+                      area="user_schedules")
+    assert res["error"]["code"] == "users_refused"
+
+
+async def test_status_details_ask_for_chime_and_alarm_memory(hass, hass_ws_client, panel):
+    from custom_components.dsc_neo_itv2 import probe
+    from custom_components.dsc_neo_itv2.dsc_itv2 import messages as m
+
+    async def status_requests(requests):
+        assert all(probe.is_allowed(r) for r, _t in requests)
+        return [m.ModuleStatusDoorChimeStatus(raw_body=b"\x00"),
+                m.ModuleStatusAlarmMemoryInformation(raw_body=b"\x01\x01" + b"\x04" + bytes(16))]
+
+    panel.async_status_requests = AsyncMock(side_effect=status_requests)
+    client = await hass_ws_client(hass)
+
+    res = (await _call(client, "status_details"))["result"]
+
+    assert res["door_chime_on"] is False
+    assert res["alarm_memory"] == [{"partition": 1, "raw": "01 01 04" + " 00" * 16,
+                                    "zones": [3], "refused": None}]
+
+
+async def test_a_second_snapshot_while_one_runs_is_refused(hass, hass_ws_client, panel,
+                                                          snap_dir):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    hass.data[panel_mod._DATA_SESSIONS][session]["snapshot_busy"] = True
+    res = await _call(client, "snapshot", session_id=session)
+    assert res["error"]["code"] == "snapshot_busy"
+
+
+async def test_a_long_page_run_is_not_read_again(hass, hass_ws_client, panel, snap_dir):
+    """Reads after the page's `since` are fresh, however long its run took."""
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    since = panel_mod._dt.datetime.now(panel_mod._dt.UTC) - panel_mod._dt.timedelta(minutes=9)
+    for area in PAGE_AREAS:
+        await _call(client, "read", session_id=session, area=area)
+    stored = hass.data[panel_mod._DATA_SESSIONS][session]["reads"]
+    stored["zones"]["read_at"] = (since + panel_mod._dt.timedelta(minutes=1)).isoformat()
+    before = panel.async_read_sections.await_count
+
+    res = await _call(client, "snapshot", session_id=session, since=since.isoformat())
+
+    assert res["success"], res
+    assert panel.async_read_sections.await_count == before
+
+
+@pytest.mark.parametrize("since", [None, "nonsense", "2026-01-01T00:00:00+00:00",
+                                   "2099-01-01T00:00:00+00:00", "2026-12-12T10:00:00"])
+def test_an_untrusted_since_falls_back_to_five_minutes(since):
+    now = panel_mod._dt.datetime(2026, 12, 12, 20, 0, tzinfo=panel_mod._dt.UTC)
+    msg = {"since": since} if since else {}
+    assert panel_mod._fresh_since(msg, now) == now - panel_mod.SNAPSHOT_MAX_AGE

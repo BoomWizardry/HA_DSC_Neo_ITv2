@@ -6,6 +6,8 @@
 const WS = "dsc_neo_itv2/panel/";
 // Revealed codes clear themselves after this long (never stored anywhere).
 const CODES_SHOW_MS = 120000;
+// Read in a user menu with the master code: own form on their tab, never queued.
+const MASTER_AREAS = ["users", "user_schedules"];
 
 const TAB_ICONS = {
   codes: "mdi:key-variant",
@@ -138,7 +140,8 @@ select.chg,input.chg{border-color:var(--warning-color,#ffa600)}
 @keyframes shim{to{background-position:-200% 0}}
 .progress{margin:16px 24px 0;padding:14px 16px;border-radius:12px;background:var(--card-background-color);border:1px solid var(--divider-color);display:flex;flex-direction:column;gap:10px}
 .steps{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px}
-.step{display:inline-flex;align-items:center;gap:6px;color:var(--secondary-text-color)}
+.step{display:inline-flex;align-items:center;gap:6px;color:var(--secondary-text-color);background:none;border:0;padding:2px 0;font:inherit;cursor:pointer}
+.step:hover{text-decoration:underline}
 .step.now{color:var(--primary-text-color);font-weight:500}.step.done{color:var(--primary-text-color)}
 .track{height:4px;border-radius:2px;background:var(--secondary-background-color);overflow:hidden}
 .track span{display:block;height:100%;background:var(--primary-color);transition:width .4s}
@@ -151,7 +154,7 @@ class DscNeoPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this.s = {
       info: null, session: null, code: "", reads: {}, readAt: null, loading: {},
-      run: 0, plan: [], done: [],
+      run: 0, plan: [], done: [], queue: [], readTimes: {}, failed: [],
       snapshots: null, snapFolder: "", saving: false, saved: "",
       cmpA: "", cmpB: "", cmp: null, cmpBusy: false,
       tab: "zones", sel: null, edits: {}, review: false, busy: false, error: "",
@@ -238,7 +241,8 @@ class DscNeoPanel extends HTMLElement {
       this.s.busy = false;
       this.s.reads = {};
       this._loadSnapshots();
-      await this._readRun(this._areaOrder());
+      // Menus are read when opened (user, 2026-12-12): no full read here.
+      this._openTab(this.s.tab);
     } catch (err) {
       this.s.busy = false; this.s.error = err.message || String(err); this._render();
     }
@@ -249,7 +253,7 @@ class DscNeoPanel extends HTMLElement {
   // or the session ended are thrown away (no stale values from an old run).
   async _readRun(areas) {
     const run = ++this.s.run;
-    Object.assign(this.s, { plan: areas, done: [], loading: {}, failed: [] });
+    Object.assign(this.s, { plan: areas, done: [], loading: {}, failed: [], queue: [] });
     this._render();
     for (const area of areas) {
       if (!this.s.session || run !== this.s.run) return;
@@ -266,6 +270,8 @@ class DscNeoPanel extends HTMLElement {
       const res = await this._ws("read", { session_id: session, area });
       if (run !== this.s.run || session !== this.s.session) return;
       this.s.reads[area] = res.items;
+      this.s.readTimes[area] = new Date(res.read_at);
+      this.s.failed = this.s.failed.filter((a) => a !== area);
       // Users / Modules: the panel tells which items exist (item list).
       if (res.item_list) {
         const a = this._area(area);
@@ -298,47 +304,136 @@ class DscNeoPanel extends HTMLElement {
   // Areas without items (nothing enrolled) are skipped.
   // Users need the master code: read from their own tab, not in the run.
   _areaOrder() {
-    return (this.s.info?.areas || []).filter((a) => a.items.length && a.area !== "users").map((a) => a.area);
+    return (this.s.info?.areas || []).filter((a) => a.items.length && !MASTER_AREAS.includes(a.area)).map((a) => a.area);
   }
 
-  async _readUsers() {
+  // ------------------------------------------------------------- on demand
+  // A menu is read when it is opened (or with Read again); clicks queue up
+  // and the queue is read one area after the other (one panel session at a
+  // time). A full read (snapshot, Read from panel) replaces the queue.
+
+  _parts(tab) {
+    return [tab, ...(this.s.info?.areas || []).filter((a) => a.merged_into === tab).map((a) => a.area)]
+      .filter((a) => this._area(a)?.items.length);
+  }
+
+  _openTab(tab) {
+    this.s.tab = tab; this._render();
+    if (tab === "status") { this._loadStatus(); return; }
+    if (this._area(tab) && !MASTER_AREAS.includes(tab)) this._enqueue(this._parts(tab), false);
+  }
+
+  _enqueue(areas, force) {
+    const s = this.s;
+    if (!s.session || s.info?.armed) return;
+    for (const a of areas) {
+      if (s.queue.includes(a) || s.loading[a] || s.plan.includes(a)) continue;
+      if (!force && s.reads[a]) continue;
+      s.queue.push(a);
+    }
+    this._render();
+    if (!this._pumping) this._pump();
+  }
+
+  async _pump() {
+    this._pumping = true;
+    const run = this.s.run;
+    while (this.s.queue.length && this.s.session && run === this.s.run && !this.s.plan.length) {
+      const area = this.s.queue.shift();
+      await this._readArea(area, run);
+    }
+    this._pumping = false;
+    this._render();
+  }
+
+  async _readUsers(area = "users") {
     const master = (this._usersMaster || "").trim();
     this._usersMaster = "";
     if (!master) { this.s.usersError = "Type the master code."; this._render(); return; }
     const session = this.s.session;
-    this.s.usersError = ""; this.s.loading.users = true; this._render();
+    this.s.usersError = ""; this.s.loading[area] = true; this._render();
     try {
-      const res = await this._ws("read_users", { session_id: session, master_code: master });
+      const res = await this._ws("read_users", { session_id: session, master_code: master, area });
       if (session !== this.s.session) return;
-      this.s.reads.users = res.items;
-      this.s.hidden = { ...(this.s.hidden || {}), users: res.hidden || {} };
-      const a = this._area("users");
+      this.s.reads[area] = res.items;
+      this.s.readTimes[area] = new Date(res.read_at);
+      this.s.hidden = { ...(this.s.hidden || {}), [area]: res.hidden || {} };
+      const a = this._area(area);
       if (a && res.item_list) a.items = res.item_list;
       for (const key of Object.keys(this.s.edits)) {
-        if (key.startsWith("users|")) delete this.s.edits[key];
+        if (key.startsWith(area + "|")) delete this.s.edits[key];
       }
     } catch (err) {
       this.s.usersError = err.message || String(err);
     }
-    delete this.s.loading.users;
+    delete this.s.loading[area];
     this._render();
   }
 
-  _usersTab() {
+  _usersTab(area = "users") {
     const s = this.s;
-    const read = !!s.reads.users;
+    const read = !!s.reads[area];
+    const users = area === "users";
+    const title = this._area(area)?.title || "Users";
+    const note = users
+      ? "The panel shows its user menu only with the master code, like the keypad's [*][5]. Used for this read only: not stored, not logged. No user codes are read here (they are on the Codes tab)."
+      : "Auto-arm and late-to-open times are in the keypad's [*][6] user functions, which need the master code. Used for this read only: not stored, not logged.";
     const form = `<div class="card" style="max-width:440px;min-height:0;margin-bottom:16px">
-      <span class="muted" style="line-height:1.5">The panel shows its user menu only with the master code, like the keypad's [*][5]. Used for this read only: not stored, not logged. No user codes are read here (they are on the Codes tab).</span>
+      <span class="muted" style="line-height:1.5">${note}</span>
       <label class="field">Master code<input id="usersMaster" type="password" autocomplete="off" placeholder="Type the master code" value="${esc(this._usersMaster || "")}"></label>
       ${s.usersError ? `<div class="banner err" style="margin:0">${esc(s.usersError)}</div>` : ""}
-      <button class="btn pri" data-action="readusers" style="align-self:flex-start" ${s.info?.armed || s.plan.length || s.loading.users ? "disabled" : ""}>${s.loading.users ? "Reading…" : read ? "Read users again" : "Read users"}</button></div>`;
+      <button class="btn pri" data-action="readusers" data-area="${area}" style="align-self:flex-start" ${s.info?.armed || s.plan.length || s.loading[area] ? "disabled" : ""}>${s.loading[area] ? "Reading…" : read ? "Read again" : "Read with the master code"}</button></div>`;
     if (!read) {
-      return `<div class="head"><h2>Users</h2></div>${form}`;
+      return `<div class="head"><h2>${esc(title)}</h2></div>${form}`;
     }
-    if (!this._area("users").items.length) {
-      return `<div class="head"><h2>Users</h2></div>${form}<p class="muted">No programmed users found.</p>`;
+    if (!this._area(area).items.length) {
+      return `<div class="head"><h2>${esc(title)}</h2></div>${form}<p class="muted">No programmed users found.</p>`;
     }
-    return form + this._itemsTab("users");
+    return form + this._itemsTab(area, true);
+  }
+
+  // Always visible: every menu with its read state; a click opens (and
+  // reads) it. During a full read (snapshot, Read from panel) it shows the
+  // step of the run.
+  _progress(tabNames) {
+    const s = this.s;
+    const menus = tabNames.filter((t) => t !== "snapshots");
+    const state = (t) => {
+      if (t === "status") return { done: !!s.status, at: s.statusAt };
+      if (t === "codes") return { done: !!this._codes };
+      const parts = MASTER_AREAS.includes(t) ? [t] : this._parts(t);
+      const times = parts.map((a) => s.readTimes[a]).filter(Boolean);
+      return {
+        busy: parts.some((a) => s.loading[a]),
+        queued: parts.some((a) => s.queue.includes(a) || (s.plan.includes(a) && !s.done.includes(a))),
+        failed: parts.some((a) => s.failed.includes(a)),
+        done: parts.length > 0 && parts.every((a) => s.reads[a]),
+        at: times.length ? new Date(Math.min(...times)) : null,
+      };
+    };
+    const title = (t) => t === "status" ? "Status" : t === "codes" ? "Codes" : this._area(t)?.title || t;
+    const rows = menus.map((t) => ({ t, ...state(t) }));
+    const read = rows.filter((r) => r.done).length;
+    const now = rows.find((r) => r.busy);
+    const waiting = rows.filter((r) => r.queued && !r.busy).length;
+    let head;
+    if (s.plan.length) {
+      head = `<b>Reading every menu${s.saving ? " for the snapshot" : ""}</b>, step ${Math.min(s.done.length + 1, s.plan.length)} of ${s.plan.length}${now ? `: ${esc(title(now.t))}` : ""}. The keypad stays silent.`;
+    } else if (now) {
+      head = `<b>Reading from the panel</b>: ${esc(title(now.t))}${waiting ? `, ${waiting} more waiting` : ""}.`;
+    } else {
+      head = `<b>Reading from the panel</b>: ${read} of ${menus.length} menus read. Open a menu to read it.`;
+    }
+    const mark = (r) => r.busy ? '<span class="spin sm"></span>'
+      : r.failed ? '<ha-icon icon="mdi:alert-circle" style="--mdc-icon-size:16px;color:var(--error-color,#db4437)"></ha-icon>'
+        : r.queued ? '<ha-icon icon="mdi:clock-outline" style="--mdc-icon-size:16px"></ha-icon>'
+          : r.done ? '<ha-icon icon="mdi:check-circle" style="--mdc-icon-size:16px;color:var(--success-color,#43a047)"></ha-icon>'
+            : '<ha-icon icon="mdi:circle-outline" style="--mdc-icon-size:16px"></ha-icon>';
+    const pct = s.plan.length ? s.done.length / s.plan.length : read / Math.max(menus.length, 1);
+    return `<div class="progress" role="status" aria-live="polite">
+      <span style="font-size:14px">${head}</span>
+      <div class="track"><span style="width:${Math.round(pct * 100)}%"></span></div>
+      <div class="steps">${rows.map((r) => `<button class="step${r.busy ? " now" : r.done ? " done" : ""}" data-action="tab" data-tab="${r.t}" title="${r.at ? "Read " + r.at.toLocaleTimeString() : r.failed ? "Reading failed" : "Not read yet"}">${mark(r)}${esc(title(r.t))}${r.at ? `<span class="muted" style="font-size:11px">${r.at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>` : ""}</button>`).join("")}</div></div>`;
   }
 
   // ------------------------------------------------------------- status
@@ -349,11 +444,24 @@ class DscNeoPanel extends HTMLElement {
   async _loadStatus() {
     try {
       this.s.status = await this._ws("status", { entry_id: this.s.info.entry_id });
+      this.s.statusAt = new Date();
       this.s.statusError = "";
     } catch (err) {
       this.s.statusError = err.message || String(err);
     }
     this._render();
+  }
+
+  // Door chime and alarm memory: status requests to the panel (no code).
+  async _loadDetails() {
+    this.s.detailsBusy = true; this._render();
+    try {
+      this.s.details = await this._ws("status_details", { entry_id: this.s.info.entry_id });
+      this.s.detailsError = "";
+    } catch (err) {
+      this.s.detailsError = err.message || String(err);
+    }
+    this.s.detailsBusy = false; this._render();
   }
 
   async _runProbe() {
@@ -393,10 +501,18 @@ class DscNeoPanel extends HTMLElement {
       <div class="field"><span class="t">Zones with tamper, fault or low battery</span><span>${st.zones_trouble.join(", ") || "none"}</span></div></div>` : "";
     const rows = s.probe ? s.probe.rows.map((r) => `<tr><td>${esc(r.title)}</td><td class="muted">${esc(r.where === "none" ? "status" : r.where === "user_functions" ? "[*][6]" : "[*][8]")}</td><td>${esc(r.result)}</td><td class="raw" style="word-break:break-all">${esc(r.reply || "")}</td></tr>`).join("") : "";
     const busy = s.probing || s.info?.armed || s.plan.length;
+    const d = s.details;
+    const details = `<div class="card" style="max-width:640px;min-height:0;margin-top:16px">
+        <span style="font-size:15px;font-weight:500">Ask the panel</span>
+        <span class="muted" style="line-height:1.5">Door chime ([*][4]) and alarm memory ([*][3]) asked from the panel with status requests: no code, no programming session, nothing written.</span>
+        ${s.detailsError ? `<div class="banner err" style="margin:0">${esc(s.detailsError)}</div>` : ""}
+        ${d ? `<div class="field"><span class="t">Door chime ⚠️</span><span>${d.door_chime_on === null ? "no answer" : d.door_chime_on ? "On" : "Off"}</span><span class="raw">raw ${esc(d.door_chime || "-")}</span></div>
+          ${d.alarm_memory.map((m) => `<div class="field"><span class="t">Alarm memory, partition ${m.partition} ⚠️</span><span>${m.refused ? `refused (code ${m.refused})` : m.raw === null ? "no answer" : m.zones.length ? "Zones " + m.zones.join(", ") : "No alarms in memory"}</span><span class="raw">raw ${esc(m.raw || "-")}</span></div>`).join("")}` : ""}
+        <button class="btn" data-action="details" style="align-self:flex-start" ${s.detailsBusy || s.info?.armed ? "disabled" : ""}>${s.detailsBusy ? "Asking…" : "Ask the panel"}</button></div>`;
     return `<div class="head"><h2>Status</h2><button class="btn" data-action="status">Refresh</button></div>
       ${s.statusError ? `<div class="banner err">${esc(s.statusError)}</div>` : ""}
       <p class="muted">What the integration receives from the panel all the time: no installer session, nothing sent.</p>
-      <div class="grid wide">${sys}${parts}</div>
+      <div class="grid wide">${sys}${parts}</div>${details}
       <div class="card" style="max-width:640px;min-height:0;margin-top:16px">
         <span style="font-size:15px;font-weight:500">Read-only probe</span>
         <span class="muted" style="line-height:1.5">The event log, auto-arm and late-to-open schedules, trouble detail, alarm memory and door chime use replies whose layout is not public. The probe sends only read and status requests (nothing that writes), in the keypad's [*][6] menu (master code) and in installer programming (installer code), and saves the raw replies so they can be decoded. Codes are used for this run only.</span>
@@ -426,6 +542,9 @@ class DscNeoPanel extends HTMLElement {
   async _saveSnapshot() {
     const session = this.s.session;
     this.s.saving = true; this.s.saved = ""; this.s.error = ""; this._render();
+    // Reads from this moment count as fresh for the backend, however long
+    // the run takes (no second read of the first areas, no timeout).
+    const since = new Date().toISOString();
     try {
       await this._readRun(this._areaOrder());
       if (session !== this.s.session) return;
@@ -438,8 +557,8 @@ class DscNeoPanel extends HTMLElement {
       this._snapInstaller = ""; this._snapMaster = "";
       if (secure && (!code || !master)) throw new Error("Type the installer code and the master code for a secure snapshot.");
       const res = await this._ws("snapshot", secure
-        ? { session_id: session, secure: true, code, master_code: master }
-        : { session_id: session });
+        ? { session_id: session, secure: true, code, master_code: master, since }
+        : { session_id: session, since });
       if (session !== this.s.session) return;
       Object.assign(this.s, { snapshots: res.snapshots, snapFolder: res.folder, saved: res.name });
     } catch (err) {
@@ -565,7 +684,7 @@ class DscNeoPanel extends HTMLElement {
     this.s.run++;
     Object.assign(this.s, {
       session: null, reads: {}, edits: {}, review: false, readAt: null, error: "",
-      loading: {}, plan: [], done: [], saving: false, saved: "",
+      loading: {}, plan: [], done: [], queue: [], readTimes: {}, failed: [], saving: false, saved: "",
     });
     this._render();
     if (session) await this._ws("end", { session_id: session }).catch(() => {});
@@ -657,17 +776,16 @@ class DscNeoPanel extends HTMLElement {
     if (a === "start") this._start();
     else if (a === "end") this._end();
     else if (a === "reread") this._rereadAll();
-    else if (a === "tab") {
-      this.s.tab = el.dataset.tab; this._render();
-      if (this.s.tab === "status") this._loadStatus();
-    }
+    else if (a === "tab") this._openTab(el.dataset.tab);
     else if (a === "sel") { this.s.sel = Number(el.dataset.item); this._render(); }
     else if (a === "close") { this.s.sel = null; this._render(); }
     else if (a === "review") { this.s.review = !this.s.review; this._render(); }
     else if (a === "discard") { this.s.edits = {}; this._render(); }
     else if (a === "snapshot") this._saveSnapshot();
     else if (a === "reveal") this._revealCodes();
-    else if (a === "readusers") this._readUsers();
+    else if (a === "readusers") this._readUsers(el.dataset.area || "users");
+    else if (a === "rereadtab") this._enqueue(this._parts(el.dataset.tab), true);
+    else if (a === "details") this._loadDetails();
     else if (a === "status") this._loadStatus();
     else if (a === "probe") this._runProbe();
     else if (a === "unlockform") { this.s.unlockName = el.dataset.name; this.s.unlockError = ""; this._render(); }
@@ -812,7 +930,7 @@ class DscNeoPanel extends HTMLElement {
 
   // One tab: the area plus the areas merged into it (same items), each as
   // a titled part of every item card. Locked parts are shown read-only.
-  _itemsTab(areaName) {
+  _itemsTab(areaName, noReread = false) {
     const area = this._area(areaName);
     const parts = [area, ...this.s.info.areas.filter((a) => a.merged_into === areaName)];
     const loading = parts.some((p) => this.s.loading[p.area]);
@@ -825,7 +943,7 @@ class DscNeoPanel extends HTMLElement {
           : "";
         if (!this.s.reads[p.area]) {
           const busy = this.s.loading[p.area];
-          const queued = this.s.plan.includes(p.area);
+          const queued = this.s.plan.includes(p.area) || this.s.queue.includes(p.area);
           return `${head}<div class="row" style="gap:12px">${busy || queued ? '<span class="spin sm"></span>' : ""}<span class="muted">${busy ? "Reading from the panel…" : queued ? "Waiting its turn: the areas are read one after the other." : "Not read yet."}</span></div>`;
         }
         return head + p.settings.map((st) => this._field(p.area, it.item, st, p.locked)).join("");
@@ -833,7 +951,8 @@ class DscNeoPanel extends HTMLElement {
       return `<div class="card"><span style="font-size:15px;font-weight:500">${esc(it.title)}</span>${body}</div>`;
     }).join("");
     const many = area.items.length > 1;
-    return `<div class="head"><h2>${esc(area.title)}</h2><span class="muted">${loading ? "Reading from the panel…" : ""}</span></div>
+    const again = noReread ? "" : `<button class="btn" data-action="rereadtab" data-tab="${areaName}" ${loading || this.s.plan.length || this.s.info?.armed ? "disabled" : ""}><ha-icon icon="mdi:refresh"></ha-icon>Read again</button>`;
+    return `<div class="head"><h2>${esc(area.title)}</h2><span class="muted grow">${loading ? "Reading from the panel…" : ""}</span>${again}</div>
       ${notes}<div class="${many ? "grid wide" : ""}">${cards}</div>`;
   }
 
@@ -1001,7 +1120,7 @@ class DscNeoPanel extends HTMLElement {
         const area = this._area(t);
         const count = t === "zones" ? area.items.length : "";
         const busy = s.loading[t] || (t === "zones" && s.loading.wireless);
-        const queued = !busy && s.plan.includes(t) && !s.done.includes(t);
+        const queued = !busy && ((s.plan.includes(t) && !s.done.includes(t)) || s.queue.includes(t));
         const status = busy ? '<span class="spin sm" aria-label="reading"></span>'
           : queued ? '<span class="muted" aria-label="waiting">…</span>'
             : area.locked ? '<ha-icon icon="mdi:lock" style="--mdc-icon-size:16px;color:var(--secondary-text-color)"></ha-icon>'
@@ -1012,23 +1131,12 @@ class DscNeoPanel extends HTMLElement {
         : s.tab === "snapshots" ? this._snapshotsTab()
           : s.tab === "codes" ? this._codesTab()
           : s.tab === "status" ? this._statusTab()
-            : s.tab === "users" ? this._usersTab() : this._itemsTab(s.tab);
+            : MASTER_AREAS.includes(s.tab) ? this._usersTab(s.tab) : this._itemsTab(s.tab);
       const detail = s.tab === "zones" && s.sel !== null ? this._detail() : "";
       const changes = this._changes();
       const review = s.review ? `<div class="review"><h2 style="margin:0;font-size:16px;font-weight:500">Review changes</h2>
         ${changes.length ? changes.map((c) => `<div class="change"><span style="flex:1 1 160px">${esc(c.where)}</span><span style="flex:2 1 260px" class="muted">${esc(c.what)}: ${esc(c.from)} → <span class="was" style="font-size:14px">${esc(c.to)}</span></span><button class="btn ghost" data-action="undo" data-k="${esc(c.k)}"><ha-icon icon="mdi:undo"></ha-icon>Undo</button></div>`).join("") : '<p class="muted" style="margin:0">No changes: everything matches the panel.</p>'}</div>` : "";
-      const STEP_TITLES = Object.fromEntries(info.areas.map((a) => [a.area, a.title]));
-      const now = s.plan.find((a) => !s.done.includes(a));
-      const progress = s.plan.length ? `<div class="progress" role="status" aria-live="polite">
-        <span style="font-size:14px"><b>Reading from the panel</b>, step ${s.done.length + 1} of ${s.plan.length}: ${esc(STEP_TITLES[now] || "")}. This takes a minute or two; the keypad stays silent.</span>
-        <div class="track"><span style="width:${Math.round((s.done.length / s.plan.length) * 100)}%"></span></div>
-        <div class="steps">${s.plan.map((a) => {
-          const done = s.done.includes(a);
-          const cls = done ? "step done" : a === now ? "step now" : "step";
-          const mark = done ? '<ha-icon icon="mdi:check-circle" style="--mdc-icon-size:16px;color:var(--success-color,#43a047)"></ha-icon>'
-            : a === now ? '<span class="spin sm"></span>' : '<ha-icon icon="mdi:circle-outline" style="--mdc-icon-size:16px"></ha-icon>';
-          return `<span class="${cls}">${mark}${esc(STEP_TITLES[a])}</span>`;
-        }).join("")}</div></div>` : "";
+      const progress = this._progress(tabNames);
       main = `${waitNote ? `<div style="margin:16px 24px 0">${waitNote}</div>` : ""}${progress}${info.armed ? '<div class="banner warn">The system is armed. Values are shown as last read; reading and changes are blocked until it is disarmed.</div>' : '<div class="banner info">Read-only session. Changes show in the bar below; saving to the panel comes in phase 2.</div>'}
         <div class="body grow"><div class="tabs" role="tablist" aria-label="Installer sections">${tabs}</div>
         <section class="content">${content}</section>${detail}</div>

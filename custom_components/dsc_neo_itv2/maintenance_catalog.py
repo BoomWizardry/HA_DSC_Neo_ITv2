@@ -32,6 +32,7 @@ from .catalog_pgm import PGM_SETTINGS
 from .catalog_system import SYSTEM_SETTINGS
 from .catalog_types import Area, Setting
 from .maintenance import FUNCTION_KEY_NAMES, zone_type_label
+from .user_menus import SCHEDULE_SETTINGS
 from .users import USER_SETTINGS
 from .zone_definitions import ZoneDefinition
 
@@ -51,6 +52,9 @@ AREA_LIST: tuple[Area, ...] = (
          lock_note="Call directions are shown only, never writable from HA: they decide "
                    "how alarms reach the monitoring station."),
     Area("users", "Users", "mdi:account-multiple", "users"),
+    # [*][6] auto-arm and late-to-open times: user functions menu, master code.
+    Area("user_schedules", "Auto-arm and late to open", "mdi:calendar-clock-outline",
+         "partitions"),
     Area("system", "System", "mdi:cog-outline", "single", item_title="System"),
     Area("system_times", "System times", "mdi:timer-cog-outline", "single",
          item_title="System", merged_into="system"),
@@ -333,7 +337,7 @@ _NOT_READ_KEYS = {n.key for n in NOT_READ_SETTINGS}
 
 ALL_SETTINGS: tuple[Setting, ...] = (
     *_BASE_CATALOG, *PARTITION_SETTINGS, *SYSTEM_SETTINGS, *PGM_SETTINGS, *DEVICE_SETTINGS,
-    *COMMS_SETTINGS, *USER_SETTINGS, *MORE_SETTINGS,
+    *COMMS_SETTINGS, *USER_SETTINGS, *SCHEDULE_SETTINGS, *MORE_SETTINGS,
 )
 CATALOG: tuple[Setting, ...] = tuple(s for s in ALL_SETTINGS if s.key not in _NOT_READ_KEYS)
 
