@@ -63,7 +63,11 @@ E7 phase 1) reads installer settings from the panel and shows them in an editabl
 * Reads: zone types `[001][zone]` of the enabled zones, keypad 1 function keys
   `[861][001]-[005]`, partition 1 times `[005][001]` (decoded as entry delay 1, entry delay 2,
   exit delay, settle delay: ⚠️ layout from the Neo reference manual, unverified; raw bytes are
-  shown). A section that gets no answer is shown as "no answer".
+  shown). `[005][001]` is read twice: one item (answers on a HS2032 with TL280 V05.03: one byte)
+  and four items (`count=4`, kept only if the panel returns more than one byte). A section that
+  gets no answer is shown as "no answer".
+* First real read (2026-12-12): zone types and function keys match the keypad; function keys are
+  plain binary (key 4 "22" = raw `16`); the keypad does not beep or light up during the read.
 * The view shows a table (named value + raw bytes) and dropdowns with named values (zone types
   from `zone_definitions.py`, function keys from the HS2LCD installation sheet). *Review changes*
   lists "before -> after"; *Save to the panel* is present but disabled in this version;

@@ -24,6 +24,7 @@ from custom_components.dsc_neo_itv2.maintenance import (
     MaintenanceSnapshot,
     function_key_label,
     function_key_options,
+    zone_title,
     zone_type_label,
     zone_type_options,
 )
@@ -51,6 +52,17 @@ PANEL = {
 ])
 def test_zone_type_labels(value, label):
     assert zone_type_label(value) == label
+
+
+@pytest.mark.parametrize("zone,label,title", [
+    (1, "Zone 1 Agter Deur", "Zone 1 Agter Deur"),
+    (6, "Alice Slaapkamer 6", "Zone 6 Alice Slaapkamer 6"),
+    (9, "zone 09 Sitkamer", "zone 09 Sitkamer"),
+    (1, "Zone 12 Study", "Zone 1 Zone 12 Study"),
+    (3, "", "Zone 3"),
+])
+def test_zone_titles_do_not_double_the_zone_number(zone, label, title):
+    assert zone_title(zone, label) == title
 
 
 def test_function_key_labels():
@@ -85,9 +97,11 @@ def coordinator(hass, mock_config_entry):
 
     async def send_message(message):
         if isinstance(message, SectionRead) and message.section_address in answers:
+            if message.count > 1 and not connection.count_supported:
+                return  # this panel ignores multi-item reads
+            data = answers[message.section_address][:message.count]
             response = SectionReadResponse(
-                section_address=message.section_address,
-                section_data=answers[message.section_address],
+                section_address=message.section_address, section_data=data,
             )
             asyncio.get_running_loop().call_soon(
                 coordinator._handle_section_read_response, response,
@@ -95,6 +109,7 @@ def coordinator(hass, mock_config_entry):
 
     connection.send_message = AsyncMock(side_effect=send_message)
     connection.answers = answers
+    connection.count_supported = True
     coordinator._active_conn = connection
     return coordinator, connection
 
@@ -132,7 +147,27 @@ async def test_read_is_read_only_and_always_exits(coordinator):
         "entry_delay_1": 30, "entry_delay_2": 45, "exit_delay": 120, "settle_delay": 10,
     }
     assert snap.raw["[861][004]"] == "16"
-    assert snap.raw["[005][001]"] == "1e 2d 78 0a"
+    assert snap.raw["[005][001]"] == "1e"
+    assert snap.raw["[005][001] x4"] == "1e 2d 78 0a"
+
+
+async def test_a_panel_without_multi_item_reads_keeps_the_single_byte(coordinator):
+    coord, connection = coordinator
+    connection.count_supported = False
+
+    snap = await coord.async_read_maintenance("5555", timeout=0.05)
+
+    assert snap.time_values == {"entry_delay_1": 30}
+    assert snap.raw["[005][001] x4"] == "no answer"
+
+
+async def test_a_one_byte_answer_to_the_multi_item_read_is_ignored(coordinator):
+    coord, connection = coordinator
+    connection.answers[(5, 1)] = b"\x0f"
+
+    snap = await coord.async_read_maintenance("5555", timeout=0.2)
+
+    assert snap.time_values == {"entry_delay_1": 15}
 
 
 async def test_only_enabled_zones_are_read(coordinator):
@@ -228,7 +263,7 @@ def _snapshot() -> MaintenanceSnapshot:
 @pytest.fixture
 def panel(hass: HomeAssistant, mock_config_entry):
     coordinator = MagicMock()
-    coordinator.zone_labels = {1: "Kitchen door", 6: "Bedroom PIR"}
+    coordinator.zone_labels = {1: "Zone 1 Agter Deur", 6: "Bedroom PIR"}
     coordinator.async_read_maintenance = AsyncMock(return_value=_snapshot())
     with patch("custom_components.dsc_neo_itv2.async_setup_entry", return_value=True):
         mock_config_entry.add_to_hass(hass)
@@ -274,6 +309,7 @@ async def test_the_view_shows_the_panel_values(hass, mock_config_entry, panel):
     assert "zone_7" not in defaults and "fkey_3" not in defaults
     table = result["description_placeholders"]["table"]
     assert "| Zone 6 Bedroom PIR | 003 Instant | 03 |" in table
+    assert "| Zone 1 Agter Deur | 001 Delay 1 | 01 |" in table
     assert "no answer" in table
 
 

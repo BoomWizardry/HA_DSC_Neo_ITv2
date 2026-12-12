@@ -69,6 +69,14 @@ def zone_type_label(value: int) -> str:
     return f"{value:03d} {name}"
 
 
+def zone_title(zone: int, label: str) -> str:
+    """"Zone 1 Agter Deur": no doubled "Zone 1" when the label has it."""
+    label = (label or "").strip()
+    if re.match(rf"zone\s*0*{zone}\b", label, re.IGNORECASE):
+        return label
+    return f"Zone {zone} {label}".rstrip()
+
+
 def function_key_label(value: int) -> str:
     name = FUNCTION_KEY_NAMES.get(value)
     return f"{value:02d} {name}" if name else f"{value:02d} (not in the keypad sheet)"

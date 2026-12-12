@@ -61,6 +61,7 @@ from .maintenance import (
     MaintenanceSnapshot,
     function_key_label,
     function_key_options,
+    zone_title,
     zone_type_label,
     zone_type_options,
 )
@@ -638,17 +639,20 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
         for zone, value in sorted(snap.zone_types.items()):
             key = f"[001][{zone:03d}]"
             shown = zone_type_label(value) if value is not None else "no answer"
-            rows.append(f"| Zone {zone} {labels.get(zone, '')} | {shown} | {snap.raw.get(key, '')} |")
+            rows.append(f"| {zone_title(zone, labels.get(zone, ''))} | {shown} | {snap.raw.get(key, '')} |")
         for key, value in sorted(snap.function_keys.items()):
             raw_key = f"[861][{key:03d}]"
             shown = function_key_label(value) if value is not None else "no answer"
             rows.append(f"| Keypad 1 function key {key} | {shown} | {snap.raw.get(raw_key, '')} |")
         times = snap.time_values
+        raw_times = " / ".join(
+            f"{k}: {v}" for k, v in snap.raw.items() if k.startswith("[005][001]")
+        )
         if times:
             shown = ", ".join(f"{n.replace('_', ' ')} {v} s" for n, v in times.items())
-            rows.append(f"| Partition 1 times ⚠️ | {shown} | {snap.raw.get('[005][001]', '')} |")
+            rows.append(f"| Partition 1 times ⚠️ | {shown} | {raw_times} |")
         else:
-            rows.append(f"| Partition 1 times | no answer | {snap.raw.get('[005][001]', '')} |")
+            rows.append(f"| Partition 1 times | no answer | {raw_times} |")
         return "\n".join(rows)
 
     async def async_step_maintenance_view(

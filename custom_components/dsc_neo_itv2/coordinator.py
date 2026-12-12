@@ -98,6 +98,7 @@ from .dsc_itv2.session import (
 from .maintenance import (
     FUNCTION_KEYS,
     KEYPAD_SECTION,
+    TIME_FIELDS,
     TIMES_SECTION,
     MaintenanceSnapshot,
 )
@@ -470,9 +471,13 @@ class DscNeoCoordinator:
         zones = sorted(z for z, d in self.zone_definitions.items() if d) or list(
             range(1, (self.max_zones or 16) + 1)
         )
-        addresses: list[tuple[int, ...]] = [(1, z) for z in zones]
-        addresses += [(KEYPAD_SECTION, k) for k in FUNCTION_KEYS]
-        addresses.append(TIMES_SECTION)
+        # (address, count). The times section is read twice: count 1 is
+        # known to answer (one byte); count 4 asks for all four values,
+        # which the panel may or may not support (kept only if it returns
+        # more than one byte).
+        reads: list[tuple[tuple[int, ...], int]] = [((1, z), 1) for z in zones]
+        reads += [((KEYPAD_SECTION, k), 1) for k in FUNCTION_KEYS]
+        reads += [(TIMES_SECTION, 1), (TIMES_SECTION, len(TIME_FIELDS))]
 
         snapshot = MaintenanceSnapshot(read_at=_dt.datetime.now(_dt.UTC))
         before = dict(self.zone_definitions)
@@ -487,13 +492,13 @@ class DscNeoCoordinator:
             ))
             try:
                 await asyncio.sleep(0.5)
-                for n, address in enumerate(addresses):
+                for n, (address, count) in enumerate(reads):
                     if not conn.is_open:
                         break
                     future: asyncio.Future[bytes] = loop.create_future()
                     self._section_waiters[address] = future
                     await conn.send_message(SectionRead(
-                        command_sequence=0, section_address=address,
+                        command_sequence=0, section_address=address, count=count,
                     ))
                     try:
                         data: bytes | None = await asyncio.wait_for(future, timeout)
@@ -504,13 +509,16 @@ class DscNeoCoordinator:
                     if data is None and n == 0:
                         raise RuntimeError("no_answer")
                     key = "[" + "][".join(f"{a:03d}" for a in address) + "]"
+                    if count > 1:
+                        key += f" x{count}"
                     snapshot.raw[key] = data.hex(" ") if data else "no answer"
                     if address[0] == 1:
                         snapshot.zone_types[address[1]] = data[0] if data else None
                     elif address[0] == KEYPAD_SECTION:
                         snapshot.function_keys[address[1]] = data[0] if data else None
-                    elif address == TIMES_SECTION:
-                        snapshot.times = data
+                    elif address == TIMES_SECTION and data:
+                        if count == 1 or len(data) > 1:
+                            snapshot.times = data
             finally:
                 if conn.is_open:
                     await conn.send_message(ConfigurationExit(
