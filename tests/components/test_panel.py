@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from unittest.mock import AsyncMock, MagicMock
 
 from homeassistant.core import HomeAssistant
@@ -239,10 +241,108 @@ async def test_non_admins_are_refused(hass, hass_ws_client, panel, hass_read_onl
 
 async def test_there_is_no_write_command():
     commands = [c for c in vars(panel_mod) if c.startswith("ws_")]
-    assert sorted(commands) == ["ws_end", "ws_info", "ws_read", "ws_start"]
+    assert sorted(commands) == [
+        "ws_end", "ws_info", "ws_read", "ws_snapshot", "ws_snapshot_get",
+        "ws_snapshots", "ws_start",
+    ]
 
 
 async def test_the_panel_is_skipped_without_the_frontend(hass):
     await panel_mod.async_register_panel(hass)
 
     assert not hass.data.get(panel_mod._DATA_PANEL)
+
+
+# --------------------------------------------------------------------------
+# Snapshots
+# --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def snap_dir(tmp_path, monkeypatch):
+    folder = tmp_path / "dsc_neo_itv2" / "snapshots"
+    monkeypatch.setattr(panel_mod, "_snapshot_dir", lambda _hass: folder)
+    return folder
+
+
+async def test_snapshot_saves_every_area_without_codes(hass, hass_ws_client, panel, snap_dir):
+    client = await hass_ws_client(hass)
+    session = await _session(client, code="4321")
+    await _call(client, "read", session_id=session, area="zones")
+    reads_before = panel.async_read_sections.await_count
+
+    msg = await _call(client, "snapshot", session_id=session)
+
+    assert msg["success"], msg
+    name = msg["result"]["name"]
+    assert re.match(r"snapshot-\d{8}-\d{6}\.json$", name)
+    # Zones came from the session; the four other areas were read now.
+    assert panel.async_read_sections.await_count == reads_before + 4
+    content = json.loads((snap_dir / name).read_text(encoding="utf-8"))
+    assert content["format"] == "dsc_neo_itv2.snapshot/1"
+    assert list(content["areas"]) == list(PAGE_AREAS)
+    zone6 = content["areas"]["zones"]["items"]["6"]
+    assert zone6["title"] == "Zone 6 Alice Slaapkamer 6"
+    assert zone6["settings"]["zone_attributes"]["value"] == [1, 3, 4, 6, 8]
+    assert zone6["settings"]["zone_type"]["source"] == "RM [001]"
+    wl6 = content["areas"]["wireless"]["items"]["6"]["settings"]
+    assert wl6["wl_disarm_activity"]["text"] == "03 Yes - 5s Delay"
+    comm = content["areas"]["communicator"]["items"]["1"]["settings"]
+    assert comm["comm_port"]["value"] == 3072
+    text = (snap_dir / name).read_text(encoding="utf-8")
+    assert "4321" not in text and "5555" not in text
+    assert msg["result"]["snapshots"] == [{"name": name, "size": len(text.encode())}]
+
+
+async def test_snapshot_needs_a_session(hass, hass_ws_client, panel, snap_dir):
+    client = await hass_ws_client(hass)
+
+    msg = await _call(client, "snapshot", session_id="nope")
+
+    assert msg["error"]["code"] == "no_session"
+    assert not snap_dir.exists()
+
+
+async def test_snapshot_refused_while_armed_when_a_read_is_needed(
+    hass, hass_ws_client, panel, snap_dir,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    panel.async_read_sections.side_effect = RuntimeError("armed")
+
+    msg = await _call(client, "snapshot", session_id=session)
+
+    assert msg["error"]["code"] == "armed"
+    assert not snap_dir.exists()
+
+
+async def test_snapshot_list_and_download(hass, hass_ws_client, panel, snap_dir):
+    snap_dir.mkdir(parents=True)
+    (snap_dir / "snapshot-20261212-150000.json").write_text("{}", encoding="utf-8")
+    (snap_dir / "snapshot-20261212-160000.json").write_text('{"a": 1}', encoding="utf-8")
+    (snap_dir / "notes.txt").write_text("x", encoding="utf-8")
+    client = await hass_ws_client(hass)
+
+    listing = (await _call(client, "snapshots"))["result"]
+    got = await _call(client, "snapshot_get", name="snapshot-20261212-160000.json")
+
+    assert [f["name"] for f in listing["snapshots"]] == [
+        "snapshot-20261212-160000.json", "snapshot-20261212-150000.json",
+    ]
+    assert listing["folder"] == "dsc_neo_itv2/snapshots"
+    assert got["result"]["content"] == '{"a": 1}'
+
+
+@pytest.mark.parametrize("name", [
+    "../secrets.yaml", "notes.txt", "snapshot-20261212-170000.json", "snapshot-x.json",
+])
+async def test_download_only_existing_snapshot_names(
+    hass, hass_ws_client, panel, snap_dir, name,
+):
+    snap_dir.mkdir(parents=True)
+    (snap_dir / "notes.txt").write_text("x", encoding="utf-8")
+    client = await hass_ws_client(hass)
+
+    msg = await _call(client, "snapshot_get", name=name)
+
+    assert msg["error"]["code"] == "bad_name"

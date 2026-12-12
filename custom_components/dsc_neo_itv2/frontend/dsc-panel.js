@@ -9,6 +9,7 @@ const TAB_ICONS = {
   keypads: "mdi:dialpad",
   times: "mdi:timer-outline",
   communicator: "mdi:access-point-network",
+  snapshots: "mdi:content-save-outline",
 };
 
 // Wireless door contact: MDI "door" moved left, plus the exact wave arcs of
@@ -105,6 +106,7 @@ class DscNeoPanel extends HTMLElement {
     this.s = {
       info: null, session: null, code: "", reads: {}, readAt: null, loading: {},
       run: 0, plan: [], done: [],
+      snapshots: null, snapFolder: "", saving: false, saved: "",
       tab: "zones", sel: null, edits: {}, review: false, busy: false, error: "",
     };
     this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
@@ -176,6 +178,7 @@ class DscNeoPanel extends HTMLElement {
       this.s.code = "";
       this.s.busy = false;
       this.s.reads = {};
+      this._loadSnapshots();
       await this._readRun(["zones", "wireless", "keypads", "times", "communicator"]);
     } catch (err) {
       this.s.busy = false; this.s.error = err.message || String(err); this._render();
@@ -223,12 +226,44 @@ class DscNeoPanel extends HTMLElement {
     await this._readRun(order.filter((a) => a in this.s.reads));
   }
 
+  async _loadSnapshots() {
+    try {
+      const res = await this._ws("snapshots");
+      this.s.snapshots = res.snapshots; this.s.snapFolder = res.folder;
+    } catch (err) { this.s.snapshots = []; }
+    this._render();
+  }
+
+  async _saveSnapshot() {
+    const session = this.s.session;
+    this.s.saving = true; this.s.saved = ""; this.s.error = ""; this._render();
+    try {
+      const res = await this._ws("snapshot", { session_id: session });
+      if (session !== this.s.session) return;
+      Object.assign(this.s, { snapshots: res.snapshots, snapFolder: res.folder, saved: res.name });
+    } catch (err) {
+      if (session === this.s.session) this.s.error = err.message || String(err);
+    }
+    this.s.saving = false; this._render();
+  }
+
+  async _download(name) {
+    try {
+      const res = await this._ws("snapshot_get", { name });
+      const url = URL.createObjectURL(new Blob([res.content], { type: "application/json" }));
+      const a = document.createElement("a");
+      a.href = url; a.download = res.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (err) { this.s.error = err.message || String(err); this._render(); }
+  }
+
   async _end() {
     const session = this.s.session;
     this.s.run++;
     Object.assign(this.s, {
       session: null, reads: {}, edits: {}, review: false, readAt: null, error: "",
-      loading: {}, plan: [], done: [],
+      loading: {}, plan: [], done: [], saving: false, saved: "",
     });
     this._render();
     if (session) await this._ws("end", { session_id: session }).catch(() => {});
@@ -323,6 +358,8 @@ class DscNeoPanel extends HTMLElement {
     else if (a === "close") { this.s.sel = null; this._render(); }
     else if (a === "review") { this.s.review = !this.s.review; this._render(); }
     else if (a === "discard") { this.s.edits = {}; this._render(); }
+    else if (a === "snapshot") this._saveSnapshot();
+    else if (a === "download") this._download(el.dataset.name);
     else if (a === "undo") { delete this.s.edits[el.dataset.k]; this._render(); }
     else if (a === "bit") {
       const [area, item, key] = el.dataset.k.split("|");
@@ -455,6 +492,28 @@ class DscNeoPanel extends HTMLElement {
       ${lockNote}<div class="${area.locked ? "" : "grid wide"}">${cards}</div>`;
   }
 
+  _snapshotsTab() {
+    const s = this.s;
+    const list = s.snapshots;
+    const fmt = (name) => {
+      const m = name.match(/snapshot-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+      return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` : name;
+    };
+    const rows = list === null ? '<div class="row"><span class="spin sm"></span><span class="muted">Loading the list…</span></div>'
+      : list.length === 0 ? '<div class="row muted">No snapshots yet.</div>'
+        : list.map((f) => `<div class="row" style="align-items:center"><span style="flex:1 1 200px">${esc(fmt(f.name))}${f.name === s.saved ? ' <span class="changed" style="color:var(--success-color,#43a047)">NEW</span>' : ""}</span><span class="muted" style="flex:1 1 220px">${esc(f.name)} · ${(f.size / 1024).toFixed(1)} kB</span><button class="btn ghost" data-action="download" data-name="${esc(f.name)}"><ha-icon icon="mdi:download"></ha-icon>Download</button></div>`).join("");
+    const busy = s.plan.length > 0 || s.saving;
+    return `<div class="head"><h2>Snapshots</h2><span class="muted">A read-only copy of every installer setting shown here, saved as a file.</span></div>
+      <div class="card" style="min-height:0;gap:12px">
+        <span style="line-height:1.5">Saves all tabs as last read in this session (areas not read yet are read first) to
+        <b>/config/${esc(s.snapFolder || "dsc_neo_itv2/snapshots")}</b>. Being in Home Assistant's config folder, the files are part of the
+        daily backups. Access codes are never read, so they are never in a snapshot. Save one before and after keypad changes to compare.</span>
+        <button class="btn pri" data-action="snapshot" style="align-self:flex-start" ${busy ? "disabled" : ""}>${s.saving ? '<span class="spin sm"></span>Saving…' : '<ha-icon icon="mdi:content-save-outline"></ha-icon>Save snapshot'}</button>
+        ${s.saved ? `<span style="color:var(--success-color,#43a047)">Saved ${esc(s.saved)}.</span>` : ""}
+      </div>
+      <div class="rows">${rows}</div>`;
+  }
+
   _render() {
     const s = this.s;
     const info = s.info;
@@ -484,7 +543,11 @@ class DscNeoPanel extends HTMLElement {
         <button class="btn pri" data-action="start" style="align-self:flex-start" ${info.armed || !connected || s.busy ? "disabled" : ""}>${s.busy ? "Checking…" : connected ? "Start read-only session" : "Waiting for the panel…"}</button>
       </div></div>`;
     } else {
-      const tabs = ["zones", "keypads", "times", "communicator"].map((t) => {
+      const tabs = ["zones", "keypads", "times", "communicator", "snapshots"].map((t) => {
+        if (t === "snapshots") {
+          const n = s.snapshots ? s.snapshots.length : "";
+          return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}" style="margin-top:12px"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">Snapshots</span>${s.saving ? '<span class="spin sm"></span>' : `<span class="muted">${n}</span>`}</button>`;
+        }
         const area = this._area(t);
         const count = t === "zones" ? area.items.length : "";
         const busy = s.loading[t] || (t === "zones" && s.loading.wireless);
@@ -495,7 +558,8 @@ class DscNeoPanel extends HTMLElement {
               : `<span class="muted">${count}</span>`;
         return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">${esc(area.title)}</span>${status}</button>`;
       }).join("");
-      const content = s.tab === "zones" ? this._zonesTab() : this._itemsTab(s.tab);
+      const content = s.tab === "zones" ? this._zonesTab()
+        : s.tab === "snapshots" ? this._snapshotsTab() : this._itemsTab(s.tab);
       const detail = s.tab === "zones" && s.sel !== null ? this._detail() : "";
       const changes = this._changes();
       const review = s.review ? `<div class="review"><h2 style="margin:0;font-size:16px;font-weight:500">Review changes</h2>

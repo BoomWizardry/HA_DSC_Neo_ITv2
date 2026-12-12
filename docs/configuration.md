@@ -44,45 +44,15 @@ Bind errors from step 1 use `port_in_use`, `host_unavailable`, `bind_denied`,
 
 Described in [installation.md](installation.md#4-add-the-integration-in-home-assistant).
 
-### Options: `init` menu -> `settings` or `maintenance`
+### Options: `init`
 
-**Settings > Devices & Services > DSC PowerSeries Neo > Configure** opens a menu (1.0.7+).
+**Settings > Devices & Services > DSC PowerSeries Neo > Configure** re-collects the code fields,
+**PIN use** and **Stay arming**. Host and port are not editable here. Use Reconfigure for those.
+Saving triggers a reload of the config entry via the entry update listener.
 
-**Settings** (`settings`) re-collects the code fields, **PIN use** and **Stay arming**. Host
-and port are not editable here. Use Reconfigure for those. Saving triggers a reload of the
-config entry via the entry update listener.
-
-**Panel maintenance (read-only)** (`maintenance` -> `maintenance_view` -> `maintenance_review`,
-E7 phase 1) reads installer settings from the panel and shows them in an editable form, but
-**never writes**:
-
-* The installer code is typed in the form (or the stored one is used when the field is left
-  empty). It is kept only for this form session and never saved.
-* The panel must be disarmed and nobody may be in installer programming at the keypad.
-  Installer programming is entered in **read-only** mode (`read_write=0`) and always exited.
-* Reads: zone types `[001][zone]` of the enabled zones, keypad 1 function keys
-  `[861][001]-[005]`, partition 1 times `[005][001]` (decoded as entry delay 1, entry delay 2,
-  exit delay, settle delay: ⚠️ layout from the Neo reference manual, unverified; raw bytes are
-  shown). `[005][001]` is read twice: one item (answers on a HS2064 E with TL280 V05.03: one byte)
-  and four items (`count=4`, kept only if the panel returns more than one byte). A section that
-  gets no answer is shown as "no answer".
-* First real read (2026-12-12): zone types and function keys match the keypad; function keys are
-  plain binary (key 4 "22" = raw `16`); the keypad does not beep or light up during the read.
-* The view shows a table (named value + raw bytes) and dropdowns with named values (zone types
-  from `zone_definitions.py`, function keys from the HS2LCD installation sheet). *Review changes*
-  lists "before -> after"; *Save to the panel* is present but disabled in this version;
-  *Read again* re-reads with the same code (to follow a change made at the keypad).
-* Fresh zone types also refresh HA's cached zone details (no stored installer code needed).
-* **Menu (phase 1b):** after the code, a keypad-like menu: *Overview* (the table above), *Zones*
-  (`[001]` type, `[002]` attributes), *Wireless devices* (`[804][zone]` `[001]` options, `[003]`
-  active while disarmed, `[016]` event counter), *Keypads* (`[861]` function keys), *System times*
-  (`[005][partition]`, one 4-byte block read), *Probe*, *Review changes*, *Close*. Areas with more
-  than one item (zones, partitions) ask which one first; each item is read in its own short
-  read-only session (with a zone-1 control read first, so an unanswered section, e.g. wireless
-  options of a wired zone, shows as "no answer"). The screens come from `maintenance_catalog.py`
-  (one `Setting` per installer setting: address, kind, names, source, `verified`); settings not
-  yet confirmed at the keypad carry ⚠️. Edits from all screens are listed in *Review changes*;
-  Save stays disabled.
+Panel maintenance moved to the **DSC Panel** sidebar page (see the last section). The earlier
+read-only maintenance menu under Configure (1.0.7 test builds) was removed once the page worked
+on the panel.
 
 ### Reconfigure: `async_step_reconfigure`
 
@@ -169,3 +139,15 @@ type `[001]`, attributes `[002]` and, for wireless zones, `[804]` settings), **K
 writable). Changes are kept in the page and listed under *Review changes* (undo per change);
 **Save stays disabled** (phase 2). Reading is refused while armed or in exit delay. Access-code
 sections are never read (checked in the backend as well).
+
+Reading uses one short read-only installer session per area (zone 1 type first as a control
+read); the keypad stays silent. On the reference system a full read takes about 20 s (zones 7 s,
+wireless 9 s, the rest 6 s); a progress strip shows the steps. Fresh zone types also refresh
+HA's cached zone details (no stored installer code needed).
+
+**Snapshots** tab: *Save snapshot* writes every area, as last read in this session (areas not
+read yet are read first), to `/config/dsc_neo_itv2/snapshots/snapshot-YYYYMMDD-HHMMSS.json`
+(format `dsc_neo_itv2.snapshot/1`: per area the read time, per item the title, per setting the
+value, text, raw bytes, source and `verified`). The folder is in HA's config, so snapshots are
+part of HA backups. No access codes are read, so none are in a snapshot. The tab lists the saved
+files (newest first) with a download button.

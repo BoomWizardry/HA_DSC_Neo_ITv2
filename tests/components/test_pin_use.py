@@ -185,9 +185,6 @@ async def test_the_options_form_defaults_to_both(
 ):
     mock_config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"next_step_id": "settings"},
-    )
 
     assert _default(result, CONF_PIN_USE) == PIN_USE_BOTH
 
@@ -200,9 +197,6 @@ async def test_options_store_each_pin_use(
 ):
     mock_config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"next_step_id": "settings"},
-    )
 
     result = await hass.config_entries.options.async_configure(result["flow_id"], {
         CONF_TYPE2_KEY: mock_config_entry.data[CONF_TYPE2_KEY],
@@ -216,12 +210,6 @@ async def test_options_store_each_pin_use(
     assert mock_config_entry.data[CONF_USER_PIN] == STORED
 
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
-
-    result = await hass.config_entries.options.async_configure(
-
-        result["flow_id"], {"next_step_id": "settings"},
-
-    )
     assert _default(result, CONF_PIN_USE) == pin_use
 
 
@@ -231,9 +219,6 @@ async def test_a_limited_pin_use_without_a_stored_pin_is_refused(
 ):
     mock_config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"next_step_id": "settings"},
-    )
 
     result = await hass.config_entries.options.async_configure(result["flow_id"], {
         CONF_TYPE2_KEY: mock_config_entry.data[CONF_TYPE2_KEY],

@@ -95,16 +95,6 @@ from .dsc_itv2.session import (
     Failed,
     Notification,
 )
-from .maintenance import (
-    FUNCTION_KEYS,
-    KEYPAD_SECTION,
-    PROBE_READS,
-    TIME_FIELDS,
-    TIMES_SECTION,
-    MaintenanceSnapshot,
-    ProbeResult,
-    section_key,
-)
 from .repairs import (
     clear_all_trouble_issues,
     clear_auth_failed_issue,
@@ -513,58 +503,6 @@ class DscNeoCoordinator:
             self._section_capture = None
             self._response_capture = None
 
-    async def async_read_maintenance(
-        self, installer_code: str, *, timeout: float = 2.0,
-    ) -> MaintenanceSnapshot:
-        """Read the panel maintenance settings (E7 phase 1, read-only).
-
-        Reads the fixed list of sections (zone definitions of the enabled
-        zones, keypad 1 function keys, partition 1 system times) in one
-        read-only installer session. Refused while a partition is armed
-        or arming. Raises ``RuntimeError("not_connected")``,
-        ``RuntimeError("armed")`` or ``RuntimeError("no_answer")`` (the
-        first section got no answer: wrong installer code, or the panel
-        is busy, e.g. someone is in installer programming at the keypad).
-
-        Fresh zone definitions also refresh HA's cached zone types, so a
-        change made at the keypad shows up in HA without storing the
-        installer code.
-        """
-        self._check_maintenance_allowed()
-        zones = sorted(z for z, d in self.zone_definitions.items() if d) or list(
-            range(1, (self.max_zones or 16) + 1)
-        )
-        # (address, count). The times section is read twice: count 1 is
-        # known to answer (one byte); count 4 asks for all four values
-        # (kept only if it returns more than one byte).
-        reads: list[tuple[tuple[int, ...], int]] = [((1, z), 1) for z in zones]
-        reads += [((KEYPAD_SECTION, k), 1) for k in FUNCTION_KEYS]
-        reads += [(TIMES_SECTION, 1), (TIMES_SECTION, len(TIME_FIELDS))]
-
-        snapshot = MaintenanceSnapshot(read_at=_dt.datetime.now(_dt.UTC))
-        before = dict(self.zone_definitions)
-        results, _extra, _codes = await self._read_sections_session(
-            installer_code, reads, timeout,
-        )
-        for (address, count), data in zip(reads, results, strict=False):
-            key = section_key(address) + (f" x{count}" if count > 1 else "")
-            snapshot.raw[key] = data.hex(" ") if data else "no answer"
-            if address[0] == 1:
-                snapshot.zone_types[address[1]] = data[0] if data else None
-            elif address[0] == KEYPAD_SECTION:
-                snapshot.function_keys[address[1]] = data[0] if data else None
-            elif address == TIMES_SECTION and data and (count == 1 or len(data) > 1):
-                snapshot.times = data
-
-        if self.zone_definitions != before and self.has_panel_config:
-            _LOGGER.info("Maintenance read changed zone definitions; updating the cache")
-            await self._save_cache_now()
-            for zone_no in self.zone_definitions:
-                async_dispatcher_send(
-                    self.hass, f"{SIGNAL_ZONE_UPDATE}_{self.entry_id}_{zone_no}",
-                )
-        return snapshot
-
     async def async_read_sections(
         self,
         installer_code: str,
@@ -577,38 +515,30 @@ class DscNeoCoordinator:
         A known-good control read (zone 1 type) goes first, so a section
         the panel does not answer (e.g. wireless options of a wired zone)
         shows as ``None`` instead of looking like a wrong installer code.
-        Same rules as :meth:`async_read_maintenance`; never writes.
+        Refused while a partition is armed or arming. Raises
+        ``RuntimeError("not_connected")``, ``RuntimeError("armed")`` or
+        ``RuntimeError("no_answer")`` (the control read got no answer:
+        wrong installer code, or someone is in installer programming at
+        the keypad). Never writes.
+
+        Fresh zone definitions (``[001]``) also refresh HA's cached zone
+        types, so a change made at the keypad shows up in HA without
+        storing the installer code.
         """
         self._check_maintenance_allowed()
+        before = dict(self.zone_definitions)
         results, _extra, _codes = await self._read_sections_session(
             installer_code, [((1, 1), 1), *reads], timeout,
         )
+        if self.zone_definitions != before and self.has_panel_config:
+            _LOGGER.info("Panel read changed zone definitions; updating the cache")
+            await self._save_cache_now()
+            for zone_no in self.zone_definitions:
+                async_dispatcher_send(
+                    self.hass, f"{SIGNAL_ZONE_UPDATE}_{self.entry_id}_{zone_no}",
+                )
         results = results[1:]
         return results + [None] * (len(reads) - len(results))
-
-    async def async_probe_sections(
-        self, installer_code: str, *, timeout: float = 2.0,
-    ) -> ProbeResult:
-        """Read-only probe of wireless-device and communicator sections.
-
-        Finds out which of :data:`PROBE_READS` the panel answers (E7
-        design input). Same session rules as :meth:`async_read_maintenance`.
-        """
-        self._check_maintenance_allowed()
-        reads = [(address, count) for _label, address, count in PROBE_READS]
-        results, extra, codes = await self._read_sections_session(
-            installer_code, reads, timeout,
-        )
-        result = ProbeResult(read_at=_dt.datetime.now(_dt.UTC), response_codes=codes)
-        asked = {address for _label, address, _count in PROBE_READS}
-        for (label, address, _count), data in zip(PROBE_READS, results, strict=False):
-            result.rows.append(
-                (label, section_key(address), data.hex(" ") if data else "no answer"),
-            )
-        result.unmatched = [
-            (section_key(addr), data.hex(" ")) for addr, data in extra if addr not in asked
-        ]
-        return result
 
     @callback
     def _schedule_zone_status_refresh(self, reason: str) -> None:

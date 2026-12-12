@@ -98,9 +98,6 @@ async def test_the_options_form_defaults_to_normal_stay(
 ):
     mock_config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"next_step_id": "settings"},
-    )
 
     assert _default(result, CONF_STAY_ARMING) == STAY_ARMING_NORMAL
 
@@ -110,9 +107,6 @@ async def test_options_store_stay_without_entry_delay(
 ):
     mock_config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"next_step_id": "settings"},
-    )
 
     result = await hass.config_entries.options.async_configure(result["flow_id"], {
         CONF_TYPE2_KEY: mock_config_entry.data[CONF_TYPE2_KEY],
@@ -124,9 +118,6 @@ async def test_options_store_stay_without_entry_delay(
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert mock_config_entry.data[CONF_STAY_ARMING] == STAY_ARMING_NO_ENTRY_DELAY
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {"next_step_id": "settings"},
-    )
     assert _default(result, CONF_STAY_ARMING) == STAY_ARMING_NO_ENTRY_DELAY
 
 

@@ -1,6 +1,7 @@
 """DSC Panel sidebar page (E7 phase 1c): websocket API and panel registration.
 
-Read-only: there is no write command. All commands are admin only. The
+Read-only towards the panel: there is no write command. The only file
+written is a snapshot (JSON of the values read, no codes) in HA's config. All commands are admin only. The
 installer code is kept in memory for the websocket connection that started
 the session (removed when the page closes or the connection drops); it is
 never stored, logged or sent back.
@@ -8,13 +9,17 @@ never stored, logged or sent back.
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import logging
 from pathlib import Path
+import re
 import secrets
 from typing import Any
 
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.loader import async_get_integration
+from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
 from .const import CONF_INSTALLER_CODE, DOMAIN
@@ -43,6 +48,10 @@ _DATA_WS = f"{DOMAIN}_panel_ws"
 _DATA_STATIC = f"{DOMAIN}_panel_static"
 _DATA_PANEL = f"{DOMAIN}_panel_registered"
 
+SNAPSHOT_DIR = (DOMAIN, "snapshots")  # under HA's config folder (in HA backups)
+SNAPSHOT_FORMAT = "dsc_neo_itv2.snapshot/1"
+_SNAPSHOT_NAME = re.compile(r"^snapshot-\d{8}-\d{6}\.json$")
+
 AREA_TITLES = {
     "zones": "Zones",
     "wireless": "Wireless devices",
@@ -58,6 +67,7 @@ ERRORS = {
     "installer_code_needed": "Type the installer code (none is stored).",
     "no_session": "The session has ended. Start a new one.",
     "not_found": "The DSC integration is not loaded.",
+    "bad_name": "Unknown snapshot.",
 }
 
 
@@ -237,9 +247,20 @@ async def ws_read(hass: HomeAssistant, connection: websocket_api.ActiveConnectio
     if coordinator is None:
         _error(connection, msg["id"], "not_found")
         return
-    area = msg["area"]
-    known = [i["item"] for i in _items(coordinator, area)]
-    items = [i for i in msg.get("items", known) if i in known]
+    try:
+        result = await _read_area(coordinator, session, msg["area"], msg.get("items"))
+    except RuntimeError as err:
+        _error(connection, msg["id"], _runtime_code(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+async def _read_area(
+    coordinator: Any, session: dict[str, Any], area: str, wanted: list[int] | None,
+) -> dict[str, Any]:
+    """Read one area, remember it in the session (for snapshots), return it."""
+    titles = {i["item"]: i["title"] for i in _items(coordinator, area)}
+    items = [i for i in (wanted if wanted is not None else titles) if i in titles]
     reads: list[tuple[tuple[int, ...], int]] = []
     for item in items:
         for read in reads_for(area, item):
@@ -247,11 +268,7 @@ async def ws_read(hass: HomeAssistant, connection: websocket_api.ActiveConnectio
                 continue
             if read not in reads:
                 reads.append(read)
-    try:
-        data = await coordinator.async_read_sections(session["code"], reads)
-    except RuntimeError as err:
-        _error(connection, msg["id"], _runtime_code(err))
-        return
+    data = await coordinator.async_read_sections(session["code"], reads)
     answers = dict(zip(reads, data, strict=False))
     result: dict[str, Any] = {}
     for item in items:
@@ -265,11 +282,133 @@ async def ws_read(hass: HomeAssistant, connection: websocket_api.ActiveConnectio
                 "raw": raw.hex(" ") if raw else None,
             }
         result[str(item)] = values
+    read = {"area": area, "read_at": _dt.datetime.now(_dt.UTC).isoformat(), "items": result}
+    if wanted is None:  # a full area read is what a snapshot stores
+        session.setdefault("reads", {})[area] = {**read, "titles": titles}
+    return read
+
+
+def _snapshot_dir(hass: HomeAssistant) -> Path:
+    return Path(hass.config.path(*SNAPSHOT_DIR))
+
+
+def _write_snapshot(folder: Path, name: str, content: dict[str, Any]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(json.dumps(content, indent=2, ensure_ascii=False) + "\n",
+                               encoding="utf-8")
+
+
+def _list_snapshots(folder: Path) -> list[dict[str, Any]]:
+    if not folder.is_dir():
+        return []
+    files = sorted(
+        (f for f in folder.iterdir() if _SNAPSHOT_NAME.match(f.name)),
+        key=lambda f: f.name, reverse=True,
+    )
+    return [{"name": f.name, "size": f.stat().st_size} for f in files]
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/panel/snapshot",
+    vol.Required("session_id"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+                      msg: dict[str, Any]) -> None:
+    """Save every area (as last read in this session) to a JSON file. No codes.
+
+    Areas not read yet in this session are read first. The file goes to
+    ``<config>/dsc_neo_itv2/snapshots/``, so it is part of HA backups.
+    """
+    session = _sessions(hass).get(msg["session_id"])
+    user_id = connection.user.id if connection.user else None
+    if session is None or session["user_id"] != user_id:
+        _error(connection, msg["id"], "no_session")
+        return
+    _entry, coordinator = _coordinator(hass, session["entry_id"])
+    if coordinator is None:
+        _error(connection, msg["id"], "not_found")
+        return
+    try:
+        for area in PAGE_AREAS:
+            if area not in session.get("reads", {}):
+                await _read_area(coordinator, session, area, None)
+    except RuntimeError as err:
+        _error(connection, msg["id"], _runtime_code(err))
+        return
+    integration = await async_get_integration(hass, DOMAIN)
+    now = dt_util.now()
+    areas: dict[str, Any] = {}
+    for area in PAGE_AREAS:
+        read = session["reads"][area]
+        by_key = {s.key: s for s in settings_for(area)}
+        areas[area] = {
+            "title": AREA_TITLES[area],
+            "read_at": read["read_at"],
+            "items": {
+                item: {
+                    "title": read["titles"].get(int(item), item),
+                    "settings": {
+                        key: {
+                            "title": by_key[key].title,
+                            "source": by_key[key].source,
+                            "verified": by_key[key].verified,
+                            **value,
+                        }
+                        for key, value in values.items()
+                    },
+                }
+                for item, values in read["items"].items()
+            },
+        }
+    content = {
+        "format": SNAPSHOT_FORMAT,
+        "created_at": now.isoformat(),
+        "integration_version": str(integration.version),
+        "note": "Read-only copy of the panel's installer settings. Access codes are never read.",
+        "areas": areas,
+    }
+    name = f"snapshot-{now:%Y%m%d-%H%M%S}.json"
+    folder = _snapshot_dir(hass)
+    await hass.async_add_executor_job(_write_snapshot, folder, name, content)
+    _LOGGER.info("DSC panel snapshot saved: %s", name)
     connection.send_result(msg["id"], {
-        "area": area,
-        "read_at": _dt.datetime.now(_dt.UTC).isoformat(),
-        "items": result,
+        "name": name, "folder": "/".join(SNAPSHOT_DIR),
+        "snapshots": await hass.async_add_executor_job(_list_snapshots, folder),
     })
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/panel/snapshots",
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_snapshots(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+                       msg: dict[str, Any]) -> None:
+    """List saved snapshots, newest first (no panel traffic)."""
+    connection.send_result(msg["id"], {
+        "folder": "/".join(SNAPSHOT_DIR),
+        "snapshots": await hass.async_add_executor_job(_list_snapshots, _snapshot_dir(hass)),
+    })
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/panel/snapshot_get",
+    vol.Required("name"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_snapshot_get(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+                          msg: dict[str, Any]) -> None:
+    """Return one snapshot file's text (for download). Only snapshot names."""
+    name = msg["name"]
+    path = _snapshot_dir(hass) / name
+    if not _SNAPSHOT_NAME.match(name) or not await hass.async_add_executor_job(path.is_file):
+        _error(connection, msg["id"], "bad_name")
+        return
+    text = await hass.async_add_executor_job(path.read_text, "utf-8")
+    connection.send_result(msg["id"], {"name": name, "content": text})
 
 
 @websocket_api.websocket_command({
@@ -289,7 +428,8 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the commands once per Home Assistant run."""
     if hass.data.get(_DATA_WS):
         return
-    for command in (ws_info, ws_start, ws_read, ws_end):
+    for command in (ws_info, ws_start, ws_read, ws_snapshot, ws_snapshots,
+                    ws_snapshot_get, ws_end):
         websocket_api.async_register_command(hass, command)
     hass.data[_DATA_WS] = True
 
