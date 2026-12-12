@@ -1,0 +1,248 @@
+"""E7 phase 1c: the DSC Panel sidebar page's websocket API (read-only)."""
+
+from __future__ import annotations
+
+from unittest.mock import AsyncMock, MagicMock
+
+from homeassistant.core import HomeAssistant
+import pytest
+
+from custom_components.dsc_neo_itv2 import panel as panel_mod
+from custom_components.dsc_neo_itv2.maintenance_catalog import CATALOG, PAGE_AREAS
+
+ANSWERS = {
+    ((1, 1), 1): b"\x01", ((2, 1), 1): bytes([0xAD, 0x00]),
+    ((1, 6), 1): b"\x03", ((2, 6), 1): bytes([0xAD, 0x00]),
+    ((804, 6, 1), 1): bytes([0x09, 0x24]), ((804, 6, 3), 1): b"\x03",
+    ((804, 6, 16), 1): b"\x01",
+    ((861, 1), 1): b"\x03", ((861, 2), 1): b"\x04", ((861, 3), 1): b"\x06",
+    ((861, 4), 1): b"\x16", ((861, 5), 1): b"\x10",
+    ((5, 1), 4): bytes([15, 20, 20, 10]),
+    ((851, 452), 1): b"\x14", ((851, 453), 1): b"\x04",
+    ((851, 455), 4): bytes([10, 0, 0, 5]), ((851, 456), 2): bytes([0x0C, 0x00]),
+}
+
+
+class _Partition:
+    is_armed = False
+    is_exit_delay = False
+
+
+@pytest.fixture
+def panel(hass: HomeAssistant, mock_config_entry):
+    coordinator = MagicMock()
+    coordinator.connection_state = "connected"
+    coordinator.partitions = {1: _Partition()}
+    coordinator.zone_definitions = {1: 1, 6: 3, 20: 0}
+    coordinator.zone_labels = {1: "Zone 1 Agter Deur", 6: "Alice Slaapkamer 6"}
+    coordinator.partition_enabled = {1: True, 2: False}
+
+    async def read_sections(_code, reads, **_kwargs):
+        return [ANSWERS.get(r) for r in reads]
+
+    coordinator.async_read_sections = AsyncMock(side_effect=read_sections)
+    mock_config_entry.add_to_hass(hass)
+    mock_config_entry.runtime_data = coordinator
+    panel_mod.async_register_websocket(hass)
+    return coordinator
+
+
+async def _call(client, msg_type, **data):
+    await client.send_json_auto_id({"type": f"dsc_neo_itv2/panel/{msg_type}", **data})
+    return await client.receive_json()
+
+
+async def _session(client, code="4321"):
+    msg = await _call(client, "start", code=code)
+    assert msg["success"], msg
+    return msg["result"]["session_id"]
+
+
+def test_the_communicator_decodes_ip_and_port():
+    by_key = {s.key: s for s in CATALOG}
+    assert by_key["comm_server"].decode(bytes([10, 0, 0, 5, 0, 1])) == "10.0.0.5"
+    assert by_key["comm_port"].decode(bytes([0x0C, 0x00])) == 3072
+    assert by_key["comm_port"].decode(bytes([0x0C])) is None
+    assert by_key["comm_options"].describe(by_key["comm_options"].decode(b"\x14")) == (
+        "Option 3, Option 5"
+    )
+
+
+async def test_info_lists_areas_items_and_state(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+
+    msg = await _call(client, "info")
+
+    result = msg["result"]
+    assert result["connection_state"] == "connected"
+    assert result["armed"] is False
+    assert result["has_stored_code"] is True
+    assert [a["area"] for a in result["areas"]] == list(PAGE_AREAS)
+    zones = result["areas"][0]
+    assert zones["items"] == [
+        {"item": 1, "title": "Zone 1 Agter Deur"},
+        {"item": 6, "title": "Zone 6 Alice Slaapkamer 6"},
+    ]
+    zone_type = zones["settings"][0]
+    assert zone_type["key"] == "zone_type"
+    assert {"value": 5, "label": "005 Interior Stay/Away"} in zone_type["choices"]
+    comm = result["areas"][-1]
+    assert comm["locked"] is True
+    assert all(s["locked"] for s in comm["settings"])
+    assert result["areas"][3]["items"] == [{"item": 1, "title": "Partition 1"}]
+    panel.async_read_sections.assert_not_called()
+
+
+async def test_info_never_contains_a_code(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+
+    msg = await _call(client, "info")
+
+    assert "5555" not in str(msg)
+
+
+async def test_start_checks_the_code_with_one_read(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+
+    msg = await _call(client, "start", code="4321")
+
+    assert msg["success"]
+    assert "4321" not in str(msg)
+    panel.async_read_sections.assert_awaited_once_with("4321", [])
+
+
+async def test_start_falls_back_to_the_stored_code(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+
+    await _session(client, code="")
+
+    assert panel.async_read_sections.await_args.args[0] == "5555"
+
+
+@pytest.mark.parametrize(("error", "code"), [
+    ("armed", "armed"), ("not_connected", "not_connected"), ("no_answer", "no_answer"),
+    ("something else", "no_answer"),
+])
+async def test_start_errors_are_mapped(hass, hass_ws_client, panel, error, code):
+    panel.async_read_sections.side_effect = RuntimeError(error)
+    client = await hass_ws_client(hass)
+
+    msg = await _call(client, "start", code="4321")
+
+    assert not msg["success"]
+    assert msg["error"]["code"] == code
+
+
+async def test_read_wireless_decodes_zone_6(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    msg = await _call(client, "read", session_id=session, area="wireless")
+
+    items = msg["result"]["items"]
+    assert items["6"]["wl_disarm_activity"] == {
+        "value": 3, "text": "03 Yes - 5s Delay", "raw": "03",
+    }
+    assert items["6"]["wl_device_options"]["value"] == [1, 4]
+    assert items["6"]["wl_device_options"]["raw"] == "09 24"
+    # A wired zone has no wireless answer.
+    assert items["1"]["wl_event_counter"] == {"value": None, "text": "no answer", "raw": None}
+
+
+async def test_read_zones_times_keypads_and_communicator(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    zones = (await _call(client, "read", session_id=session, area="zones"))["result"]
+    times = (await _call(client, "read", session_id=session, area="times"))["result"]
+    keys = (await _call(client, "read", session_id=session, area="keypads"))["result"]
+    comm = (await _call(client, "read", session_id=session, area="communicator"))["result"]
+
+    assert zones["items"]["6"]["zone_attributes"]["value"] == [1, 3, 4, 6, 8]
+    assert {k: v["value"] for k, v in times["items"]["1"].items()} == {
+        "entry_delay_1": 15, "entry_delay_2": 20, "exit_delay": 20, "settle_delay": 10,
+    }
+    # The four delays come from one block read.
+    assert ((5, 1), 4) in panel.async_read_sections.await_args_list[2].args[1]
+    assert keys["items"]["1"]["fkey_4"]["text"] == "22 [*][7][2] Command Output 2"
+    assert comm["items"]["1"]["comm_server"]["value"] == "10.0.0.5"
+    assert comm["items"]["1"]["comm_port"]["value"] == 3072
+
+
+async def test_read_only_known_items(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    msg = await _call(client, "read", session_id=session, area="zones", items=[6, 20, 99])
+
+    assert list(msg["result"]["items"]) == ["6"]
+
+
+async def test_reads_never_touch_code_sections(hass, hass_ws_client, panel, monkeypatch):
+    def bad_reads(_area, _item):
+        return [((851, 450), 1), ((6, 1), 1), ((1, 6), 1)]
+
+    monkeypatch.setattr(panel_mod, "reads_for", bad_reads)
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    await _call(client, "read", session_id=session, area="zones", items=[6])
+
+    assert panel.async_read_sections.await_args.args[1] == [((1, 6), 1)]
+
+
+async def test_read_needs_a_session(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+
+    msg = await _call(client, "read", session_id="nope", area="zones")
+
+    assert msg["error"]["code"] == "no_session"
+    panel.async_read_sections.assert_not_called()
+
+
+async def test_end_closes_the_session(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    assert (await _call(client, "end", session_id=session))["success"]
+    msg = await _call(client, "read", session_id=session, area="zones")
+
+    assert msg["error"]["code"] == "no_session"
+
+
+async def test_closing_the_connection_ends_the_session(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    await client.close()
+    await hass.async_block_till_done()
+
+    assert session not in hass.data[panel_mod._DATA_SESSIONS]
+
+
+async def test_an_armed_read_is_refused(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    panel.async_read_sections.side_effect = RuntimeError("armed")
+
+    msg = await _call(client, "read", session_id=session, area="times")
+
+    assert msg["error"]["code"] == "armed"
+
+
+async def test_non_admins_are_refused(hass, hass_ws_client, panel, hass_read_only_access_token):
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+
+    msg = await _call(client, "info")
+
+    assert msg["error"]["code"] == "unauthorized"
+
+
+async def test_there_is_no_write_command():
+    commands = [c for c in vars(panel_mod) if c.startswith("ws_")]
+    assert sorted(commands) == ["ws_end", "ws_info", "ws_read", "ws_start"]
+
+
+async def test_the_panel_is_skipped_without_the_frontend(hass):
+    await panel_mod.async_register_panel(hass)
+
+    assert not hass.data.get(panel_mod._DATA_PANEL)

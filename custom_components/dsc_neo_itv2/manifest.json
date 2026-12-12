@@ -1,13 +1,23 @@
 {
   "domain": "dsc_neo_itv2",
   "name": "DSC PowerSeries Neo (ITv2)",
-  "codeowners": ["@LawPaul"],
+  "codeowners": [
+    "@LawPaul"
+  ],
   "config_flow": true,
   "dependencies": [],
+  "after_dependencies": [
+    "frontend",
+    "http",
+    "panel_custom",
+    "websocket_api"
+  ],
   "documentation": "https://github.com/lnikon84/HA_DSC_Neo_ITv2",
   "integration_type": "device",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/lnikon84/HA_DSC_Neo_ITv2/issues",
-  "requirements": ["pycryptodome>=3.20"],
+  "requirements": [
+    "pycryptodome>=3.20"
+  ],
   "version": "1.0.7"
 }

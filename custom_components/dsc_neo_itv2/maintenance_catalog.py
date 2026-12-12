@@ -27,6 +27,10 @@ from .maintenance import FUNCTION_KEY_NAMES, zone_type_label
 from .zone_definitions import ZoneDefinition
 
 AREAS: tuple[str, ...] = ("zones", "wireless", "keypads", "times")
+# The sidebar page (phase 1c) also shows the communicator, read-only.
+PAGE_AREAS: tuple[str, ...] = (*AREAS, "communicator")
+# Areas that are shown only, never offered for change (now or in phase 2).
+LOCKED_AREAS: frozenset[str] = frozenset({"communicator"})
 
 # Never read, never shown: TL280 access codes, installer/master codes,
 # user codes (sections [006], [851][450]/[451] and their session copies).
@@ -99,7 +103,7 @@ class Setting:
     title: str
     area: str
     section: Callable[[int], tuple[int, ...]]
-    kind: str                   # "choice" | "number" | "bits"
+    kind: str                   # "choice" | "number" | "bits" | "ip"
     size: int = 1               # bytes this setting occupies
     read_count: int = 1         # count to request (block reads)
     offset: int = 0             # position inside the returned block
@@ -111,6 +115,7 @@ class Setting:
     digits: int = 2             # value prefix width for choices; 0 = name only
     verified: bool = False
     source: str = ""
+    help: str = ""
 
     def read(self, item: int) -> tuple[tuple[int, ...], int]:
         """The (section address, count) to request for ``item``."""
@@ -129,6 +134,12 @@ class Setting:
                 n for n in self.bits
                 if (n - 1) // 8 < len(chunk) and chunk[(n - 1) // 8] & (1 << ((n - 1) % 8))
             )
+        if self.kind == "ip":
+            if len(chunk) < 4:
+                return None
+            return ".".join(str(b) for b in chunk[:4])
+        if len(chunk) < self.size:
+            return None
         if self.size == 1:
             return chunk[0]
         return int.from_bytes(chunk, "big")
@@ -148,6 +159,9 @@ class Setting:
             prefix = f"{value:0{self.digits}d}"
             return f"{prefix} {name}" if name else f"{prefix} (unknown)"
         return f"{value} {self.unit}" if self.unit else str(value)
+
+
+_OPTION_BITS: dict[int, str] = {n: f"Option {n}" for n in range(1, 9)}
 
 
 CATALOG: tuple[Setting, ...] = (
@@ -177,14 +191,27 @@ CATALOG: tuple[Setting, ...] = (
     *(
         Setting(name, title, "times", lambda p: (5, p), "number",
                 read_count=4, offset=i, minimum=0, maximum=255, unit="s",
-                verified=True, source="RM [005][001]-[008]")
-        for i, (name, title) in enumerate((
-            ("entry_delay_1", "Entry delay 1"),
-            ("entry_delay_2", "Entry delay 2"),
-            ("exit_delay", "Exit delay"),
-            ("settle_delay", "Settle delay"),
+                verified=True, source="RM [005][001]-[008]", help=help_text)
+        for i, (name, title, help_text) in enumerate((
+            ("entry_delay_1", "Entry delay 1", "Time to disarm after a Delay 1 zone opens."),
+            ("entry_delay_2", "Entry delay 2", "Time to disarm after a Delay 2 zone opens."),
+            ("exit_delay", "Exit delay", "Time to leave after arming."),
+            ("settle_delay", "Settle delay", "Zones settle after arming before they can trigger."),
         ))
     ),
+    # --- Communicator (TL280, item 1): shown only, never writable ---------
+    Setting("comm_options", "Integration options", "communicator",
+            lambda _i: (851, 452), "bits", bits=_OPTION_BITS,
+            source="TL280 [851][452]"),
+    Setting("comm_notifications", "Integration notifications", "communicator",
+            lambda _i: (851, 453), "bits", bits=_OPTION_BITS,
+            source="TL280 [851][453]"),
+    Setting("comm_server", "Integration server (HA)", "communicator",
+            lambda _i: (851, 455), "ip", size=4, read_count=4, verified=True,
+            source="TL280 [851][455]"),
+    Setting("comm_port", "Integration port", "communicator",
+            lambda _i: (851, 456), "number", size=2, read_count=2, maximum=65535,
+            verified=True, source="TL280 [851][456]"),
 )
 
 

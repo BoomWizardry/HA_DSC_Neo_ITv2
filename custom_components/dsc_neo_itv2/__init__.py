@@ -29,6 +29,7 @@ from .coordinator import DscNeoConfigEntry, DscNeoCoordinator
 from .dsc_itv2.enums import ArmingMode
 from .dsc_itv2.messages import ModuleControlActivateFAP
 from .dsc_itv2.session import ConnectionSettings
+from .panel import async_register_panel, async_register_websocket, async_remove_panel
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -147,6 +148,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> bo
     # Register services once (idempotent across multiple config entries;
     # service handlers route via the ``entry_id`` parameter).
     _async_register_services(hass)
+
+    # DSC Panel sidebar page (E7 phase 1c): never blocks the alarm setup.
+    async_register_websocket(hass)
+    try:
+        await async_register_panel(hass)
+    except Exception:
+        _LOGGER.warning("DSC Panel sidebar page could not be registered", exc_info=True)
     return True
 
 
@@ -171,6 +179,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> b
     ]
     if not remaining:
         _async_unregister_services(hass)
+        async_remove_panel(hass)
     return unload_ok
 
 

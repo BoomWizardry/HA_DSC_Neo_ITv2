@@ -158,3 +158,14 @@ logger:
 The protocol logger is very chatty on a live panel. Enable it only while
 diagnosing, and remember packet dumps may contain key material. Scrub before
 sharing.
+
+## DSC Panel sidebar page (read-only)
+
+An admin-only **DSC Panel** entry in HA's sidebar (shield icon), added when the integration
+loads. Start a read-only session with the installer code (empty = the stored code; the code is
+kept only for that page visit and never stored or logged). Tabs: **Zones** (cards; a click opens
+type `[001]`, attributes `[002]` and, for wireless zones, `[804]` settings), **Keypads**
+(`[861]`), **System times** (`[005]`), **Communicator** (TL280 `[851]`, shown only, never
+writable). Changes are kept in the page and listed under *Review changes* (undo per change);
+**Save stays disabled** (phase 2). Reading is refused while armed or in exit delay. Access-code
+sections are never read (checked in the backend as well).

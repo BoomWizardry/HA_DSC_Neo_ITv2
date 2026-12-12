@@ -1,0 +1,440 @@
+// DSC Panel sidebar page (E7 phase 1c). Read-only: nothing is written to the panel.
+// Plain web component (no build step); talks to the integration over the
+// websocket commands in panel.py. The installer code is sent once to start a
+// session and is not kept in the page.
+
+const WS = "dsc_neo_itv2/panel/";
+const TAB_ICONS = {
+  zones: "mdi:door",
+  keypads: "mdi:dialpad",
+  times: "mdi:timer-outline",
+  communicator: "mdi:access-point-network",
+};
+
+const esc = (v) =>
+  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const sameValue = (a, b) =>
+  Array.isArray(a) && Array.isArray(b)
+    ? [...a].sort((x, y) => x - y).join() === [...b].sort((x, y) => x - y).join()
+    : a === b;
+
+const STYLE = `
+:host{display:block;min-height:100vh;background:var(--primary-background-color);color:var(--primary-text-color);font-family:var(--paper-font-body1_-_font-family,Roboto,sans-serif)}
+.top{display:flex;flex-wrap:wrap;align-items:center;gap:12px;min-height:56px;padding:4px 16px;box-sizing:border-box;background:var(--app-header-background-color,var(--sidebar-background-color));color:var(--app-header-text-color,var(--primary-text-color));border-bottom:1px solid var(--divider-color)}
+.top h1{margin:0;font-size:20px;font-weight:400;flex-grow:1}
+.dot{display:inline-block;width:10px;height:10px;border-radius:5px;margin-right:6px}
+.pill{padding:4px 12px;border-radius:14px;font-size:13px;font-weight:500}
+.muted{color:var(--secondary-text-color);font-size:13px}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:20px;border:1px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color);font:inherit;font-size:14px;font-weight:500;cursor:pointer}
+.btn.pri{background:var(--primary-color);border-color:var(--primary-color);color:var(--text-primary-color,#fff)}
+.btn.ghost{background:none;border-color:transparent;color:var(--primary-color)}
+.btn:disabled,.chip:disabled,select:disabled,input:disabled{opacity:.5;cursor:not-allowed}
+.banner{margin:16px 24px 0;padding:12px 16px;border-radius:10px;font-size:14px}
+.info{background:rgba(var(--rgb-primary-color,3,169,244),.12)}
+.warn{background:rgba(255,152,0,.15);color:var(--primary-text-color)}
+.err{background:rgba(219,68,55,.15)}
+.body{display:flex;flex-wrap:wrap;gap:24px;padding:20px 24px 24px;align-items:flex-start}
+.tabs{flex:1 1 200px;max-width:230px;display:flex;flex-direction:column;gap:4px}
+.tab{display:flex;align-items:center;gap:14px;width:100%;min-height:44px;padding:0 14px;box-sizing:border-box;border:0;border-radius:8px;background:none;color:var(--primary-text-color);font:inherit;font-size:14px;text-align:left;cursor:pointer}
+.tab:hover{background:var(--secondary-background-color)}
+.tab.on{background:rgba(var(--rgb-primary-color,3,169,244),.16);color:var(--primary-color)}
+.tab span.grow{flex-grow:1}
+.content{flex:999 1 420px;min-width:0;display:flex;flex-direction:column;gap:16px}
+.head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.head h2{margin:0;font-size:18px;font-weight:500}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.grid.wide{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}
+.card{display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:12px;border:2px solid var(--divider-color);background:var(--card-background-color);color:var(--primary-text-color);font:inherit;text-align:left;min-height:120px;box-sizing:border-box}
+button.card{cursor:pointer}
+.card.sel{border-color:var(--primary-color)}
+.card.chg{border-color:var(--warning-color,#ffa600)}
+.card.sel.chg{border-color:var(--primary-color);box-shadow:0 0 0 2px var(--warning-color,#ffa600)}
+.ico{width:40px;height:40px;border-radius:20px;background:var(--secondary-background-color);color:var(--primary-color);display:flex;align-items:center;justify-content:center}
+.tag{font-size:12px;padding:3px 8px;border-radius:10px;background:var(--secondary-background-color);color:var(--secondary-text-color)}
+.changed{font-size:11px;font-weight:700;color:var(--warning-color,#ffa600)}
+.detail{flex:1 1 320px;max-width:400px;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:16px;padding:20px;box-sizing:border-box;display:flex;flex-direction:column;gap:18px}
+.field{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--secondary-text-color)}
+.field .t{color:var(--primary-text-color);font-size:14px}
+.was{color:var(--warning-color,#ffa600);font-size:12px}
+.raw{font-size:11px;color:var(--secondary-text-color);font-family:monospace}
+select,input{min-height:44px;padding:8px 12px;box-sizing:border-box;border-radius:8px;border:1px solid var(--divider-color);background:var(--secondary-background-color);color:var(--primary-text-color);font:inherit;font-size:14px;width:100%}
+select.chg,input.chg{border-color:var(--warning-color,#ffa600)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{display:inline-flex;align-items:center;min-height:36px;padding:0 12px;border-radius:18px;border:1px solid var(--divider-color);background:var(--secondary-background-color);color:var(--secondary-text-color);font:inherit;font-size:13px;cursor:pointer}
+.chip.on{background:rgba(var(--rgb-primary-color,3,169,244),.18);border-color:var(--primary-color);color:var(--primary-text-color)}
+.chip.chg{box-shadow:0 0 0 2px var(--warning-color,#ffa600)}
+.sep{padding-top:14px;border-top:1px solid var(--divider-color);display:flex;flex-direction:column;gap:14px}
+.rows{display:flex;flex-direction:column;border-radius:12px;background:var(--card-background-color);border:1px solid var(--divider-color)}
+.row{display:flex;flex-wrap:wrap;gap:4px 16px;padding:14px 16px;border-bottom:1px solid var(--divider-color);font-size:14px}
+.row:last-child{border-bottom:0}
+.bar{position:sticky;bottom:0;background:var(--card-background-color);border-top:1px solid var(--divider-color)}
+.bar .line{display:flex;flex-wrap:wrap;align-items:center;gap:12px;padding:12px 24px;min-height:64px;box-sizing:border-box}
+.review{padding:16px 24px 4px;display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto}
+.change{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:10px 12px;border-radius:10px;background:var(--secondary-background-color);font-size:14px}
+.start{display:flex;justify-content:center;padding:48px 24px}
+.start .card{max-width:440px;width:100%;gap:18px;padding:32px;min-height:0}
+.wrap{min-height:100vh;display:flex;flex-direction:column}
+.grow{flex-grow:1}
+`;
+
+class DscNeoPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this.s = {
+      info: null, session: null, code: "", reads: {}, readAt: null, loading: {},
+      tab: "zones", sel: null, edits: {}, review: false, busy: false, error: "",
+    };
+    this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
+    this.shadowRoot.addEventListener("change", (e) => this._onChange(e));
+    this.shadowRoot.addEventListener("input", (e) => {
+      if (e.target.id === "code") this.s.code = e.target.value;
+    });
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    if (first) this._loadInfo();
+    this._menu();
+  }
+
+  set narrow(narrow) {
+    this._narrow = narrow;
+    this._menu();
+  }
+
+  set panel(panel) {
+    this._panel = panel;
+  }
+
+  connectedCallback() {
+    this._timer = setInterval(() => this._loadInfo(true), 10000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._timer);
+    if (this.s.session) this._ws("end", { session_id: this.s.session }).catch(() => {});
+    this.s.session = null;
+  }
+
+  _ws(cmd, data = {}) {
+    return this._hass.callWS({ type: WS + cmd, ...data });
+  }
+
+  _menu() {
+    const button = this.shadowRoot.querySelector("ha-menu-button");
+    if (button && this._hass) {
+      button.hass = this._hass;
+      button.narrow = this._narrow;
+    }
+  }
+
+  // ---------------------------------------------------------------- data
+
+  async _loadInfo(poll = false) {
+    if (!this._hass) return;
+    try {
+      const info = await this._ws("info");
+      const before = this.s.info;
+      this.s.info = info;
+      const changed = !before || before.armed !== info.armed
+        || before.connection_state !== info.connection_state;
+      if (!poll || changed) this._render();
+    } catch (err) {
+      if (!poll) { this.s.error = err.message || String(err); this._render(); }
+    }
+  }
+
+  async _start() {
+    this.s.busy = true; this.s.error = ""; this._render();
+    try {
+      const res = await this._ws("start", { entry_id: this.s.info.entry_id, code: this.s.code });
+      this.s.session = res.session_id;
+      this.s.code = "";
+      this.s.busy = false;
+      this._render();
+      for (const area of ["zones", "wireless", "keypads", "times", "communicator"]) {
+        if (!this.s.session) break;
+        await this._readArea(area);
+      }
+    } catch (err) {
+      this.s.busy = false; this.s.error = err.message || String(err); this._render();
+    }
+  }
+
+  async _readArea(area) {
+    this.s.loading[area] = true; this._render();
+    try {
+      const res = await this._ws("read", { session_id: this.s.session, area });
+      this.s.reads[area] = res.items;
+      this.s.readAt = new Date(res.read_at);
+      for (const key of Object.keys(this.s.edits)) {
+        if (key.startsWith(area + "|")) delete this.s.edits[key];
+      }
+      this.s.error = "";
+    } catch (err) {
+      this.s.error = err.message || String(err);
+      if (err.code === "no_session") this.s.session = null;
+    }
+    delete this.s.loading[area];
+    this._render();
+  }
+
+  async _rereadAll() {
+    for (const area of Object.keys(this.s.reads)) {
+      if (!this.s.session) break;
+      await this._readArea(area);
+    }
+  }
+
+  async _end() {
+    const session = this.s.session;
+    Object.assign(this.s, { session: null, reads: {}, edits: {}, review: false, readAt: null, error: "" });
+    this._render();
+    if (session) await this._ws("end", { session_id: session }).catch(() => {});
+  }
+
+  // ------------------------------------------------------------- helpers
+
+  _area(area) { return this.s.info?.areas.find((a) => a.area === area); }
+
+  _read(area, item, key) { return this.s.reads[area]?.[String(item)]?.[key]; }
+
+  _value(area, item, key) {
+    const k = `${area}|${item}|${key}`;
+    return k in this.s.edits ? this.s.edits[k] : this._read(area, item, key)?.value;
+  }
+
+  _describe(setting, value) {
+    if (value === null || value === undefined) return "no answer";
+    if (setting.kind === "bits") {
+      const names = setting.bits.filter((b) => value.includes(b.value)).map((b) => b.label);
+      return names.join(", ") || "none";
+    }
+    if (setting.kind === "choice") {
+      const c = setting.choices.find((x) => x.value === value);
+      return c ? c.label : `${value} (unknown)`;
+    }
+    return setting.unit ? `${value} ${setting.unit}` : String(value);
+  }
+
+  _setEdit(area, item, key, value) {
+    const k = `${area}|${item}|${key}`;
+    const panel = this._read(area, item, key)?.value;
+    if (sameValue(value, panel)) delete this.s.edits[k];
+    else this.s.edits[k] = value;
+    this._render();
+  }
+
+  _itemTitle(area, item) {
+    return this._area(area)?.items.find((i) => String(i.item) === String(item))?.title ?? `${item}`;
+  }
+
+  _changes() {
+    return Object.entries(this.s.edits).map(([k, value]) => {
+      const [area, item, key] = k.split("|");
+      const setting = this._area(area).settings.find((x) => x.key === key);
+      const panel = this._read(area, item, key)?.value;
+      return {
+        k, where: this._itemTitle(area, item), what: setting.title,
+        from: this._describe(setting, panel), to: this._describe(setting, value),
+      };
+    });
+  }
+
+  _isWireless(zone) {
+    const values = this.s.reads.wireless?.[String(zone)];
+    return !!values && Object.values(values).some((v) => v.value !== null);
+  }
+
+  _zoneChanged(zone) {
+    return Object.keys(this.s.edits).some((k) => {
+      const [area, item] = k.split("|");
+      return (area === "zones" || area === "wireless") && item === String(zone);
+    });
+  }
+
+  // ------------------------------------------------------------- events
+
+  _onClick(e) {
+    const el = e.target.closest("[data-action]");
+    if (!el || el.disabled) return;
+    const a = el.dataset.action;
+    if (a === "start") this._start();
+    else if (a === "end") this._end();
+    else if (a === "reread") this._rereadAll();
+    else if (a === "tab") { this.s.tab = el.dataset.tab; this._render(); }
+    else if (a === "sel") { this.s.sel = Number(el.dataset.item); this._render(); }
+    else if (a === "close") { this.s.sel = null; this._render(); }
+    else if (a === "review") { this.s.review = !this.s.review; this._render(); }
+    else if (a === "discard") { this.s.edits = {}; this._render(); }
+    else if (a === "undo") { delete this.s.edits[el.dataset.k]; this._render(); }
+    else if (a === "bit") {
+      const [area, item, key] = el.dataset.k.split("|");
+      const bit = Number(el.dataset.bit);
+      const cur = this._value(area, item, key) || [];
+      this._setEdit(area, item, key, cur.includes(bit) ? cur.filter((x) => x !== bit) : [...cur, bit]);
+    }
+  }
+
+  _onChange(e) {
+    const el = e.target;
+    if (!el.dataset.k) return;
+    const [area, item, key] = el.dataset.k.split("|");
+    let value = parseInt(el.value, 10);
+    if (Number.isNaN(value)) { this._render(); return; }
+    if (el.type === "number") value = Math.max(Number(el.min || 0), Math.min(Number(el.max || 255), value));
+    this._setEdit(area, item, key, value);
+  }
+
+  // ------------------------------------------------------------- render
+
+  _field(area, item, setting, readOnly) {
+    const k = `${area}|${item}|${setting.key}`;
+    const read = this._read(area, item, setting.key);
+    const value = this._value(area, item, setting.key);
+    const changed = k in this.s.edits;
+    const title = esc(setting.title) + (setting.verified || setting.title.includes("⚠️") ? "" : " ⚠️");
+    const raw = read?.raw ? `<span class="raw">${esc(setting.source)} · raw ${esc(read.raw)}</span>` : "";
+    const help = setting.help ? `<span>${esc(setting.help)}</span>` : "";
+    const was = changed ? `<span class="was">On the panel: ${esc(this._describe(setting, read?.value))}</span>` : "";
+    if (value === null || value === undefined) {
+      return `<div class="field"><span class="t">${title}</span><span>no answer</span></div>`;
+    }
+    if (readOnly || setting.locked) {
+      return `<div class="field"><span class="t">${title}</span><span>${esc(this._describe(setting, value))}</span>${raw}</div>`;
+    }
+    const dis = this.s.info.armed ? "disabled" : "";
+    const cls = changed ? "chg" : "";
+    let control = "";
+    if (setting.kind === "choice") {
+      const choices = setting.choices.some((c) => c.value === value)
+        ? setting.choices : [...setting.choices, { value, label: `${value} (unknown)` }];
+      control = `<select class="${cls}" data-k="${esc(k)}" ${dis}>${choices.map((c) =>
+        `<option value="${c.value}" ${c.value === value ? "selected" : ""}>${esc(c.label)}</option>`).join("")}</select>`;
+    } else if (setting.kind === "number") {
+      control = `<span style="display:flex;align-items:center;gap:8px"><input type="number" class="${cls}" data-k="${esc(k)}" value="${value}" min="${setting.minimum}" max="${setting.maximum}" style="max-width:120px" ${dis}>${setting.unit ? `<span>${esc(setting.unit === "s" ? "seconds" : setting.unit)}</span>` : ""}</span>`;
+    } else if (setting.kind === "bits") {
+      const panel = read?.value || [];
+      control = `<div class="chips">${setting.bits.map((b) => {
+        const on = value.includes(b.value);
+        const c = "chip" + (on ? " on" : "") + (on !== panel.includes(b.value) ? " chg" : "");
+        return `<button class="${c}" data-action="bit" data-k="${esc(k)}" data-bit="${b.value}" aria-pressed="${on}" ${dis}>${esc(b.label)}</button>`;
+      }).join("")}</div>`;
+    } else {
+      control = `<span>${esc(this._describe(setting, value))}</span>`;
+    }
+    return `<div class="field"><span class="t">${title}</span>${help}${control}${was}${raw}</div>`;
+  }
+
+  _zonesTab() {
+    const zones = this._area("zones");
+    const loading = this.s.loading.zones || this.s.loading.wireless;
+    const cards = zones.items.map((z) => {
+      const wireless = this._isWireless(z.item);
+      const type = this._read("zones", z.item, "zone_type");
+      const typeText = type ? this._describe(zones.settings[0], this._value("zones", z.item, "zone_type")) : "…";
+      const changed = this._zoneChanged(z.item);
+      const cls = "card" + (this.s.sel === z.item ? " sel" : "") + (changed ? " chg" : "");
+      return `<button class="${cls}" data-action="sel" data-item="${z.item}" aria-pressed="${this.s.sel === z.item}">
+        <div style="display:flex;align-items:center;gap:10px"><span class="ico"><ha-icon icon="${wireless ? "mdi:motion-sensor" : "mdi:door"}"></ha-icon></span>
+        <span class="muted grow">Zone ${z.item}</span>${changed ? '<span class="changed">CHANGED</span>' : ""}</div>
+        <span style="font-size:15px;font-weight:500">${esc(z.title)}</span>
+        <div style="display:flex;flex-wrap:wrap;gap:6px"><span class="tag">${esc(typeText)}</span>${wireless ? '<span class="tag">Wireless</span>' : ""}</div>
+      </button>`;
+    }).join("");
+    return `<div class="head"><h2>Zones</h2><span class="muted">${loading ? "Reading from the panel…" : "[001] type · [002] attributes · [804] wireless. Choose a zone."}</span></div>
+      <div class="grid">${cards}</div>`;
+  }
+
+  _detail() {
+    const zone = this.s.sel;
+    const zones = this._area("zones");
+    const item = zones.items.find((z) => z.item === zone);
+    if (!item) return "";
+    const wireless = this._isWireless(zone);
+    const wl = this._area("wireless");
+    const wlPart = !this.s.reads.wireless
+      ? `<div class="sep muted">Reading wireless settings…</div>`
+      : wireless
+        ? `<div class="sep"><span style="display:flex;align-items:center;gap:8px;font-weight:500"><ha-icon icon="mdi:motion-sensor"></ha-icon>Wireless device</span>${wl.settings.map((s) => this._field("wireless", zone, s)).join("")}</div>`
+        : `<div class="sep muted">Wired zone: no wireless settings.</div>`;
+    return `<aside class="detail" aria-label="Zone details">
+      <div style="display:flex;align-items:center;gap:10px"><div class="grow"><div class="muted">Zone ${zone} · ${wireless ? "wireless" : "wired"}</div>
+      <h2 style="margin:2px 0 0;font-size:19px;font-weight:500">${esc(item.title)}</h2></div>
+      <button class="btn ghost" data-action="close" aria-label="Close zone details"><ha-icon icon="mdi:close"></ha-icon></button></div>
+      ${zones.settings.map((s) => this._field("zones", zone, s)).join("")}
+      ${wlPart}
+    </aside>`;
+  }
+
+  _itemsTab(areaName) {
+    const area = this._area(areaName);
+    const loading = this.s.loading[areaName];
+    const lockNote = area.locked
+      ? `<div class="banner warn" style="margin:0"><ha-icon icon="mdi:lock"></ha-icon> Shown only, never writable from HA: a wrong value here cuts HA off from the panel. Access codes are never read.</div>`
+      : "";
+    const cards = area.items.map((it) => {
+      if (!this.s.reads[areaName]) return `<div class="card"><span class="muted">${loading ? "Reading…" : "Not read yet."}</span></div>`;
+      if (area.locked) {
+        return `<div class="rows">${area.settings.map((s) => {
+          const read = this._read(areaName, it.item, s.key);
+          return `<div class="row"><span style="flex:1 1 220px">${esc(s.title)}</span><span class="muted" style="flex:0 0 140px">${esc(s.source)}</span><span style="flex:1 1 160px">${esc(read ? read.text : "no answer")}</span></div>`;
+        }).join("")}</div>`;
+      }
+      return `<div class="card"><span style="font-size:15px;font-weight:500">${esc(it.title)}</span>
+        ${area.settings.map((s) => this._field(areaName, it.item, s)).join("")}</div>`;
+    }).join("");
+    return `<div class="head"><h2>${esc(area.title)}</h2><span class="muted">${loading ? "Reading from the panel…" : ""}</span></div>
+      ${lockNote}<div class="${area.locked ? "" : "grid wide"}">${cards}</div>`;
+  }
+
+  _render() {
+    const s = this.s;
+    const info = s.info;
+    const connected = info?.connection_state === "connected";
+    const top = `<div class="top"><ha-menu-button></ha-menu-button><h1>DSC Panel</h1>
+      ${info ? `<span class="muted"><span class="dot" style="background:${connected ? "var(--success-color,#43a047)" : "var(--error-color,#db4437)"}"></span>Panel ${connected ? "connected" : esc(info.connection_state)}</span>
+      <span class="pill" style="background:${info.armed ? "rgba(255,152,0,.18)" : "rgba(67,160,71,.16)"}">${info.armed ? "Armed" : "Disarmed"}</span>` : ""}
+      ${s.session ? `<span class="muted">${s.readAt ? "Read " + s.readAt.toLocaleTimeString() : ""}</span>
+      <button class="btn" data-action="reread" ${info?.armed || Object.keys(s.loading).length ? "disabled" : ""}><ha-icon icon="mdi:refresh"></ha-icon>Read from panel</button>
+      <button class="btn ghost" data-action="end">End session</button>` : ""}</div>`;
+    const error = s.error ? `<div class="banner err">${esc(s.error)}</div>` : "";
+    let main = "";
+    if (!info) {
+      main = `<div class="start"><span class="muted">Loading…</span></div>`;
+    } else if (!s.session) {
+      main = `<div class="start"><div class="card">
+        <span class="ico" style="width:56px;height:56px;border-radius:28px"><ha-icon icon="mdi:shield-home"></ha-icon></span>
+        <h2 style="margin:0;font-size:22px;font-weight:500">Panel maintenance</h2>
+        <p style="margin:0;line-height:1.5" class="muted">Reads installer settings from the panel and shows them like the keypad's installer menu. The panel must be disarmed. Nothing is written to the panel.</p>
+        <label class="field">Installer code<input id="code" type="password" autocomplete="off" placeholder="${info.has_stored_code ? "Leave empty to use the stored code" : "Type the installer code"}" value="${esc(s.code)}"></label>
+        <span class="muted" style="font-size:12px">Held in memory for this visit only. Never stored, never logged.</span>
+        <button class="btn pri" data-action="start" style="align-self:flex-start" ${info.armed || !connected || s.busy ? "disabled" : ""}>${s.busy ? "Checking…" : "Start read-only session"}</button>
+      </div></div>`;
+    } else {
+      const tabs = ["zones", "keypads", "times", "communicator"].map((t) => {
+        const area = this._area(t);
+        const count = t === "zones" ? area.items.length : "";
+        return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">${esc(area.title)}</span>${area.locked ? '<ha-icon icon="mdi:lock" style="--mdc-icon-size:16px;color:var(--secondary-text-color)"></ha-icon>' : `<span class="muted">${count}</span>`}</button>`;
+      }).join("");
+      const content = s.tab === "zones" ? this._zonesTab() : this._itemsTab(s.tab);
+      const detail = s.tab === "zones" && s.sel !== null ? this._detail() : "";
+      const changes = this._changes();
+      const review = s.review ? `<div class="review"><h2 style="margin:0;font-size:16px;font-weight:500">Review changes</h2>
+        ${changes.length ? changes.map((c) => `<div class="change"><span style="flex:1 1 160px">${esc(c.where)}</span><span style="flex:2 1 260px" class="muted">${esc(c.what)}: ${esc(c.from)} → <span class="was" style="font-size:14px">${esc(c.to)}</span></span><button class="btn ghost" data-action="undo" data-k="${esc(c.k)}"><ha-icon icon="mdi:undo"></ha-icon>Undo</button></div>`).join("") : '<p class="muted" style="margin:0">No changes: everything matches the panel.</p>'}</div>` : "";
+      main = `${info.armed ? '<div class="banner warn">The system is armed. Values are shown as last read; reading and changes are blocked until it is disarmed.</div>' : '<div class="banner info">Read-only session. Changes show in the bar below; saving to the panel comes in phase 2.</div>'}
+        <div class="body grow"><div class="tabs" role="tablist" aria-label="Installer sections">${tabs}</div>
+        <section class="content">${content}</section>${detail}</div>
+        <div class="bar">${review}<div class="line"><span class="grow"><span class="was" style="font-size:14px;font-weight:700">${changes.length}</span> ${changes.length === 1 ? "change" : "changes"} not on the panel</span>
+        <button class="btn" data-action="review">${s.review ? "Hide review" : "Review changes"}</button>
+        <button class="btn ghost" data-action="discard" ${changes.length ? "" : "disabled"}>Discard all</button>
+        <button class="btn pri" disabled title="Saving comes in phase 2">Save to panel (phase 2)</button></div></div>`;
+    }
+    this.shadowRoot.innerHTML = `<style>${STYLE}</style><div class="wrap">${top}${error}${main}</div>`;
+    this._menu();
+  }
+}
+
+if (!customElements.get("dsc-neo-panel")) customElements.define("dsc-neo-panel", DscNeoPanel);
