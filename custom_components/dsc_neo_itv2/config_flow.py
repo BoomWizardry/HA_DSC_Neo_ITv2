@@ -55,6 +55,15 @@ from .const import (
 )
 from .dsc_itv2 import itv2_framing, packet, tlink_framing
 from .dsc_itv2.messages import decode_open_session
+from .maintenance import (
+    FUNCTION_KEYS,
+    TIME_FIELDS,
+    MaintenanceSnapshot,
+    function_key_label,
+    function_key_options,
+    zone_type_label,
+    zone_type_options,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -509,7 +518,17 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
     would raise, because Home Assistant made it a read-only property.
     """
 
+    _maint_code: str = ""
+    _maint_snapshot: MaintenanceSnapshot | None = None
+    _maint_edit: dict[str, Any] | None = None
+
     async def async_step_init(self, user_input: dict | None = None) -> FlowResult:
+        """Menu: the settings form, or the read-only panel maintenance."""
+        return self.async_show_menu(
+            step_id="init", menu_options=["settings", "maintenance"],
+        )
+
+    async def async_step_settings(self, user_input: dict | None = None) -> FlowResult:
         errors: dict[str, str] = {}
         current = {**self.config_entry.data}
         encryption_type = _known_encryption_type(self.config_entry)
@@ -548,7 +567,207 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
             vol.Required(CONF_STAY_ARMING, default=stay_now): _STAY_ARMING_SELECTOR,
         })
         return self.async_show_form(
-            step_id="init",
+            step_id="settings",
             data_schema=schema,
             errors=errors,
         )
+
+    # ---- Panel maintenance (E7 phase 1: read-only, nothing is written) ----
+
+    async def _maint_read(self) -> str | None:
+        """Read the maintenance sections; return an error key or None."""
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        if coordinator is None:
+            return "not_connected"
+        try:
+            self._maint_snapshot = await coordinator.async_read_maintenance(
+                self._maint_code,
+            )
+        except RuntimeError as err:
+            return str(err) if str(err) in ("not_connected", "armed", "no_answer") \
+                else "no_answer"
+        self._maint_edit = None
+        return None
+
+    async def async_step_maintenance(self, user_input: dict | None = None) -> FlowResult:
+        errors: dict[str, str] = {}
+        stored = (self.config_entry.data.get(CONF_INSTALLER_CODE) or "").strip()
+        if user_input is not None:
+            self._maint_code = (user_input.get(CONF_INSTALLER_CODE) or stored).strip()
+            if not self._maint_code:
+                errors[CONF_INSTALLER_CODE] = "installer_code_needed"
+            elif error := await self._maint_read():
+                errors["base"] = error
+            else:
+                return await self.async_step_maintenance_view()
+        schema = vol.Schema({
+            vol.Optional(CONF_INSTALLER_CODE): _PIN_SELECTOR,
+        })
+        return self.async_show_form(
+            step_id="maintenance", data_schema=schema, errors=errors,
+            description_placeholders={
+                "stored": "stored in Configure: it is used if you leave the field empty"
+                if stored else "not stored: type it here, it is used for this read only",
+            },
+        )
+
+    def _maint_current(self) -> dict[str, Any]:
+        """Field values as read from the panel."""
+        snap = self._maint_snapshot
+        assert snap is not None
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        labels = getattr(coordinator, "zone_labels", {}) or {}
+        values: dict[str, Any] = {}
+        for zone, value in sorted(snap.zone_types.items()):
+            if value is not None:
+                values[f"zone_{zone}"] = str(value)
+                values[f"label_{zone}"] = labels.get(zone, "")
+        for key, value in sorted(snap.function_keys.items()):
+            if value is not None:
+                values[f"fkey_{key}"] = str(value)
+        for name, value in snap.time_values.items():
+            values[name] = value
+        return values
+
+    def _maint_table(self) -> str:
+        snap = self._maint_snapshot
+        assert snap is not None
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        labels = getattr(coordinator, "zone_labels", {}) or {}
+        rows = ["| Setting | On the panel | Raw |", "|---|---|---|"]
+        for zone, value in sorted(snap.zone_types.items()):
+            key = f"[001][{zone:03d}]"
+            shown = zone_type_label(value) if value is not None else "no answer"
+            rows.append(f"| Zone {zone} {labels.get(zone, '')} | {shown} | {snap.raw.get(key, '')} |")
+        for key, value in sorted(snap.function_keys.items()):
+            raw_key = f"[861][{key:03d}]"
+            shown = function_key_label(value) if value is not None else "no answer"
+            rows.append(f"| Keypad 1 function key {key} | {shown} | {snap.raw.get(raw_key, '')} |")
+        times = snap.time_values
+        if times:
+            shown = ", ".join(f"{n.replace('_', ' ')} {v} s" for n, v in times.items())
+            rows.append(f"| Partition 1 times ⚠️ | {shown} | {snap.raw.get('[005][001]', '')} |")
+        else:
+            rows.append(f"| Partition 1 times | no answer | {snap.raw.get('[005][001]', '')} |")
+        return "\n".join(rows)
+
+    async def async_step_maintenance_view(
+        self, user_input: dict | None = None,
+    ) -> FlowResult:
+        snap = self._maint_snapshot
+        assert snap is not None
+        if user_input is not None:
+            action = user_input.pop("action", "review")
+            self._maint_edit = user_input
+            if action == "read_again":
+                return await self.async_step_maintenance_reread()
+            if action == "close":
+                return await self.async_step_maintenance_close()
+            return await self.async_step_maintenance_review()
+
+        values = {**self._maint_current(), **(self._maint_edit or {})}
+        fields: dict[Any, Any] = {}
+        for zone, value in sorted(snap.zone_types.items()):
+            if value is None:
+                continue
+            fields[vol.Required(f"zone_{zone}", default=values[f"zone_{zone}"])] = (
+                SelectSelector(SelectSelectorConfig(
+                    options=zone_type_options(value), mode=SelectSelectorMode.DROPDOWN,
+                ))
+            )
+            fields[vol.Optional(f"label_{zone}", default=values[f"label_{zone}"])] = (
+                TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT))
+            )
+        for key in FUNCTION_KEYS:
+            value = snap.function_keys.get(key)
+            if value is None:
+                continue
+            fields[vol.Required(f"fkey_{key}", default=values[f"fkey_{key}"])] = (
+                SelectSelector(SelectSelectorConfig(
+                    options=function_key_options(value), mode=SelectSelectorMode.DROPDOWN,
+                ))
+            )
+        for name in snap.time_values:
+            fields[vol.Required(name, default=values[name])] = NumberSelector(
+                NumberSelectorConfig(min=0, max=255, step=1, mode=NumberSelectorMode.BOX,
+                                     unit_of_measurement="s"),
+            )
+        fields[vol.Required("action", default="review")] = SelectSelector(
+            SelectSelectorConfig(
+                options=["review", "read_again", "close"],
+                mode=SelectSelectorMode.LIST, translation_key="maintenance_action",
+            ),
+        )
+        return self.async_show_form(
+            step_id="maintenance_view", data_schema=vol.Schema(fields),
+            description_placeholders={
+                "read_at": snap.read_at.astimezone().strftime("%H:%M:%S"),
+                "table": self._maint_table(),
+            },
+        )
+
+    def _maint_changes(self) -> list[str]:
+        current = self._maint_current()
+        edit = self._maint_edit or {}
+        changes: list[str] = []
+        for name, new in edit.items():
+            old = current.get(name)
+            if isinstance(new, float) and new.is_integer():
+                new = int(new)  # number fields come back as floats
+            if old is None or str(new) == str(old):
+                continue
+            if name.startswith("zone_"):
+                zone = name.removeprefix("zone_")
+                changes.append(
+                    f"Zone {zone} type: {zone_type_label(int(old))} → {zone_type_label(int(new))}"
+                )
+            elif name.startswith("label_"):
+                changes.append(f"Zone {name.removeprefix('label_')} label: \"{old}\" → \"{new}\"")
+            elif name.startswith("fkey_"):
+                changes.append(
+                    f"Keypad 1 function key {name.removeprefix('fkey_')}: "
+                    f"{function_key_label(int(old))} → {function_key_label(int(new))}"
+                )
+            elif name in TIME_FIELDS:
+                changes.append(f"{name.replace('_', ' ').capitalize()}: {old} s → {int(new)} s")
+        return changes
+
+    async def async_step_maintenance_review(
+        self, user_input: dict | None = None,
+    ) -> FlowResult:
+        changes = self._maint_changes()
+        return self.async_show_menu(
+            step_id="maintenance_review",
+            menu_options=[
+                "maintenance_view", "maintenance_save",
+                "maintenance_reread", "maintenance_close",
+            ],
+            description_placeholders={
+                "changes": "\n".join(f"* {c}" for c in changes)
+                or "* No changes: the values match the panel.",
+                "count": str(len(changes)),
+            },
+        )
+
+    async def async_step_maintenance_save(
+        self, user_input: dict | None = None,
+    ) -> FlowResult:
+        """Phase 1: saving is disabled; explain it and write nothing."""
+        if user_input is not None:
+            return await self.async_step_maintenance_review()
+        return self.async_show_form(
+            step_id="maintenance_save", data_schema=vol.Schema({}),
+            description_placeholders={"count": str(len(self._maint_changes()))},
+        )
+
+    async def async_step_maintenance_reread(
+        self, user_input: dict | None = None,
+    ) -> FlowResult:
+        if error := await self._maint_read():
+            return self.async_abort(reason=f"maintenance_{error}")
+        return await self.async_step_maintenance_view()
+
+    async def async_step_maintenance_close(
+        self, user_input: dict | None = None,
+    ) -> FlowResult:
+        return self.async_abort(reason="maintenance_closed")

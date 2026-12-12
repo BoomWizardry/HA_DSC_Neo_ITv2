@@ -441,6 +441,9 @@ async def test_the_options_form_suggests_the_current_codes(
 ):
     mock_config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "settings"},
+    )
 
     assert result["type"] is FlowResultType.FORM
     assert _suggested(result, CONF_USER_PIN) == "1234"
@@ -453,6 +456,9 @@ async def test_clearing_the_installer_code_in_options_removes_it(
     """The frontend leaves an emptied field out of the submission."""
     mock_config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "settings"},
+    )
 
     submitted = {
         CONF_TYPE2_KEY: mock_config_entry.data[CONF_TYPE2_KEY],
@@ -474,6 +480,9 @@ async def test_clearing_the_user_pin_in_options_removes_it(
 ):
     mock_config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "settings"},
+    )
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
@@ -490,6 +499,9 @@ async def test_options_still_rejects_a_malformed_code(
 ):
     mock_config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "settings"},
+    )
 
     result = await hass.config_entries.options.async_configure(
         result["flow_id"],
@@ -589,6 +601,9 @@ async def test_options_on_a_type1_entry_hide_the_type2_key(
     )
     entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "settings"},
+    )
     assert CONF_TYPE2_KEY not in _schema_keys(result)
 
     result = await hass.config_entries.options.async_configure(

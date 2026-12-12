@@ -95,6 +95,12 @@ from .dsc_itv2.session import (
     Failed,
     Notification,
 )
+from .maintenance import (
+    FUNCTION_KEYS,
+    KEYPAD_SECTION,
+    TIMES_SECTION,
+    MaintenanceSnapshot,
+)
 from .repairs import (
     clear_all_trouble_issues,
     clear_auth_failed_issue,
@@ -218,6 +224,9 @@ class DscNeoCoordinator:
         self.port = port
         self.installer_code = installer_code or None
         self._bypass_lock = asyncio.Lock()
+        # Panel maintenance (E7): futures waiting for a SectionReadResponse,
+        # keyed by section address.
+        self._section_waiters: dict[tuple[int, ...], asyncio.Future[bytes]] = {}
 
         self.zones: dict[int, ZoneState] = {}
         self.partitions: dict[int, PartitionState] = {}
@@ -434,6 +443,88 @@ class DscNeoCoordinator:
                     ))
         # The panel does not always push the zone's new bypass flag; read it.
         self._schedule_zone_status_refresh("bypass write")
+
+    async def async_read_maintenance(
+        self, installer_code: str, *, timeout: float = 2.0,
+    ) -> MaintenanceSnapshot:
+        """Read the panel maintenance settings (E7 phase 1, read-only).
+
+        Enters installer programming in **read-only** mode, reads the
+        fixed list of sections (zone definitions of the enabled zones,
+        keypad 1 function keys, partition 1 system times), and always
+        exits again. Never writes. Refused while a partition is armed or
+        arming. Raises ``RuntimeError("not_connected")``,
+        ``RuntimeError("armed")`` or ``RuntimeError("no_answer")`` (the
+        first section got no answer: wrong installer code, or the panel
+        is busy, e.g. someone is in installer programming at the keypad).
+
+        Fresh zone definitions also refresh HA's cached zone types, so a
+        change made at the keypad shows up in HA without storing the
+        installer code.
+        """
+        if self._active_conn is None or not self._active_conn.is_open:
+            raise RuntimeError("not_connected")
+        if any(p.is_armed or p.is_exit_delay for p in self.partitions.values()):
+            raise RuntimeError("armed")
+
+        zones = sorted(z for z, d in self.zone_definitions.items() if d) or list(
+            range(1, (self.max_zones or 16) + 1)
+        )
+        addresses: list[tuple[int, ...]] = [(1, z) for z in zones]
+        addresses += [(KEYPAD_SECTION, k) for k in FUNCTION_KEYS]
+        addresses.append(TIMES_SECTION)
+
+        snapshot = MaintenanceSnapshot(read_at=_dt.datetime.now(_dt.UTC))
+        before = dict(self.zone_definitions)
+        async with self._bypass_lock:
+            conn = self._require_connected()
+            loop = asyncio.get_running_loop()
+            await conn.send_message(ConfigurationEnter(
+                command_sequence=0, partition=1,
+                programming_mode=int(ProgrammingMode.InstallersProgramming),
+                access_code=installer_code,
+                read_write=0,   # ReadOnlyMode: phase 1 never writes
+            ))
+            try:
+                await asyncio.sleep(0.5)
+                for n, address in enumerate(addresses):
+                    if not conn.is_open:
+                        break
+                    future: asyncio.Future[bytes] = loop.create_future()
+                    self._section_waiters[address] = future
+                    await conn.send_message(SectionRead(
+                        command_sequence=0, section_address=address,
+                    ))
+                    try:
+                        data: bytes | None = await asyncio.wait_for(future, timeout)
+                    except TimeoutError:
+                        data = None
+                    finally:
+                        self._section_waiters.pop(address, None)
+                    if data is None and n == 0:
+                        raise RuntimeError("no_answer")
+                    key = "[" + "][".join(f"{a:03d}" for a in address) + "]"
+                    snapshot.raw[key] = data.hex(" ") if data else "no answer"
+                    if address[0] == 1:
+                        snapshot.zone_types[address[1]] = data[0] if data else None
+                    elif address[0] == KEYPAD_SECTION:
+                        snapshot.function_keys[address[1]] = data[0] if data else None
+                    elif address == TIMES_SECTION:
+                        snapshot.times = data
+            finally:
+                if conn.is_open:
+                    await conn.send_message(ConfigurationExit(
+                        command_sequence=0, partition=1,
+                    ))
+
+        if self.zone_definitions != before and self.has_panel_config:
+            _LOGGER.info("Maintenance read changed zone definitions; updating the cache")
+            await self._save_cache_now()
+            for zone_no in self.zone_definitions:
+                async_dispatcher_send(
+                    self.hass, f"{SIGNAL_ZONE_UPDATE}_{self.entry_id}_{zone_no}",
+                )
+        return snapshot
 
     @callback
     def _schedule_zone_status_refresh(self, reason: str) -> None:
@@ -1715,6 +1806,9 @@ class DscNeoCoordinator:
                                     (8 zones per byte, MSB-first; byteIdx is
                                     1-based).
         """
+        waiter = self._section_waiters.get(tuple(msg.section_address or ()))
+        if waiter is not None and not waiter.done():
+            waiter.set_result(bytes(msg.section_data or b""))
         if not msg.section_address or not msg.section_data:
             return
         primary = msg.section_address[0]

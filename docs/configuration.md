@@ -44,13 +44,31 @@ Bind errors from step 1 use `port_in_use`, `host_unavailable`, `bind_denied`,
 
 Described in [installation.md](installation.md#4-add-the-integration-in-home-assistant).
 
-### Options: `init`
+### Options: `init` menu -> `settings` or `maintenance`
 
-**Settings > Devices & Services > DSC PowerSeries Neo > Configure**
+**Settings > Devices & Services > DSC PowerSeries Neo > Configure** opens a menu (1.0.7+).
 
-Re-collects the code fields and **PIN use**. Host and port are not editable here. Use
-Reconfigure for those. Saving triggers a reload of the config entry via the
-entry update listener.
+**Settings** (`settings`) re-collects the code fields, **PIN use** and **Stay arming**. Host
+and port are not editable here. Use Reconfigure for those. Saving triggers a reload of the
+config entry via the entry update listener.
+
+**Panel maintenance (read-only)** (`maintenance` -> `maintenance_view` -> `maintenance_review`,
+E7 phase 1) reads installer settings from the panel and shows them in an editable form, but
+**never writes**:
+
+* The installer code is typed in the form (or the stored one is used when the field is left
+  empty). It is kept only for this form session and never saved.
+* The panel must be disarmed and nobody may be in installer programming at the keypad.
+  Installer programming is entered in **read-only** mode (`read_write=0`) and always exited.
+* Reads: zone types `[001][zone]` of the enabled zones, keypad 1 function keys
+  `[861][001]-[005]`, partition 1 times `[005][001]` (decoded as entry delay 1, entry delay 2,
+  exit delay, settle delay: ⚠️ layout from the Neo reference manual, unverified; raw bytes are
+  shown). A section that gets no answer is shown as "no answer".
+* The view shows a table (named value + raw bytes) and dropdowns with named values (zone types
+  from `zone_definitions.py`, function keys from the HS2LCD installation sheet). *Review changes*
+  lists "before -> after"; *Save to the panel* is present but disabled in this version;
+  *Read again* re-reads with the same code (to follow a change made at the keypad).
+* Fresh zone types also refresh HA's cached zone details (no stored installer code needed).
 
 ### Reconfigure: `async_step_reconfigure`
 
