@@ -31,6 +31,15 @@ PIN_USES = (PIN_USE_BOTH, PIN_USE_DISARM_ONLY, PIN_USE_ARM_ONLY, PIN_USE_NONE)
 PIN_USES_ARM = (PIN_USE_BOTH, PIN_USE_ARM_ONLY)
 PIN_USES_DISARM = (PIN_USE_BOTH, PIN_USE_DISARM_ONLY)
 
+# How "arm home" (Stay) arms: "normal" = Stay with the entry delay;
+# "no_entry_delay" = Stay where delay zones alarm at once (like the
+# keypad's [*][9] or an "Instant Stay" function key). Applies to the
+# alarm entity's arm_home and to arm_with_stored_pin mode "stay".
+CONF_STAY_ARMING = "stay_arming"
+STAY_ARMING_NORMAL = "normal"
+STAY_ARMING_NO_ENTRY_DELAY = "no_entry_delay"
+STAY_ARMINGS = (STAY_ARMING_NORMAL, STAY_ARMING_NO_ENTRY_DELAY)
+
 # Defaults
 DEFAULT_PORT = 3072
 DEFAULT_HOST = "0.0.0.0"

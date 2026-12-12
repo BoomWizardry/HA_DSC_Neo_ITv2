@@ -18,6 +18,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     CONF_PIN_USE,
+    CONF_STAY_ARMING,
     CONF_USER_PIN,
     CONN_STATE_CONNECTED,
     PIN_USE_BOTH,
@@ -26,6 +27,7 @@ from .const import (
     SIGNAL_CONNECTION_UPDATE,
     SIGNAL_PARTITION_UPDATE,
     SIGNAL_ZONES_CHANGED,
+    STAY_ARMING_NO_ENTRY_DELAY,
 )
 from .coordinator import DscNeoCoordinator
 from .dsc_itv2.enums import ArmingMode
@@ -114,6 +116,11 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
         # stored PIN covers then works with an empty code.
         needs_code = not (self._arm_pin and self._disarm_pin)
         self._attr_code_format = CodeFormat.NUMBER if needs_code else None
+        self._stay_mode = (
+            ArmingMode.StayArmWithNoEntryDelay
+            if entry.data.get(CONF_STAY_ARMING) == STAY_ARMING_NO_ENTRY_DELAY
+            else ArmingMode.StayArm
+        )
 
     @property
     def name(self) -> str:
@@ -241,7 +248,7 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
 
     async def async_alarm_arm_home(self, code: str | None = None) -> None:
         await self._coordinator.async_arm_partition(
-            self.partition_number, ArmingMode.StayArm, self._arm_code(code),
+            self.partition_number, self._stay_mode, self._arm_code(code),
         )
 
     async def async_alarm_arm_night(self, code: str | None = None) -> None:

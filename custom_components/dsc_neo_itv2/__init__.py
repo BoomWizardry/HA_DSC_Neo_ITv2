@@ -15,6 +15,7 @@ from .const import (
     CONF_INSTALLER_CODE,
     CONF_INTEGRATION_ID,
     CONF_PORT,
+    CONF_STAY_ARMING,
     CONF_TYPE1_KEY,
     CONF_TYPE2_KEY,
     CONF_USER_PIN,
@@ -22,6 +23,7 @@ from .const import (
     DEFAULT_PORT,
     DEFAULT_TYPE2_KEY,
     DOMAIN,
+    STAY_ARMING_NO_ENTRY_DELAY,
 )
 from .coordinator import DscNeoConfigEntry, DscNeoCoordinator
 from .dsc_itv2.enums import ArmingMode
@@ -273,10 +275,15 @@ async def _service_arm_with_stored_pin(call: ServiceCall) -> None:
     """
     coord = _get_coordinator(call.hass, call.data["entry_id"])
     stored_pin = _required_stored_pin(call)
+    mode = _ARM_MODES[call.data["mode"]]
+    entry = call.hass.config_entries.async_get_entry(call.data["entry_id"])
+    if (
+        mode is ArmingMode.StayArm and entry is not None
+        and entry.data.get(CONF_STAY_ARMING) == STAY_ARMING_NO_ENTRY_DELAY
+    ):
+        mode = ArmingMode.StayArmWithNoEntryDelay
     try:
-        await coord.async_arm_partition(
-            call.data["partition"], _ARM_MODES[call.data["mode"]], stored_pin,
-        )
+        await coord.async_arm_partition(call.data["partition"], mode, stored_pin)
     except RuntimeError as exc:
         raise HomeAssistantError(str(exc)) from exc
 

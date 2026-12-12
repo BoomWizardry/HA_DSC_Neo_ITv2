@@ -233,7 +233,7 @@ arm_with_stored_pin:
           mode: box
     mode:
       name: Mode
-      description: Arming mode.
+      description: Arming mode. Stay follows the "Stay arming" setting under Configure.
       required: true
       selector:
         select:

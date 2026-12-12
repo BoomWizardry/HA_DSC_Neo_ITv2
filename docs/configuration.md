@@ -15,6 +15,7 @@ integration is config-entry only.
 | `encryption_type` | `CONF_ENCRYPTION_TYPE` | int | *(learned)* | 1 or 2, as announced by the panel at setup; picks which key the forms ask for. Entries created before 1.0.6 lack it (the live session's type is used) |
 | `user_pin` | `CONF_USER_PIN` | str | *(empty)* | Stored arm/disarm code |
 | `pin_use` | `CONF_PIN_USE` | str | `both` | Which actions the stored PIN does without a code: `both` (arm and disarm), `disarm_only`, `arm_only`, `none`. An action it doesn't cover needs a typed code; the alarm entity keeps its keypad whenever one does, and an action the PIN covers works with an empty code. Bypass, command outputs and the `*_with_stored_pin` services always use the stored PIN. Set under Configure (1.0.7+) |
+| `stay_arming` | `CONF_STAY_ARMING` | str | `normal` | How "arm home" arms: `normal` = Stay with the entry delay; `no_entry_delay` = Stay arm with no entry delay (panel mode 7: delay zones alarm at once). Also used by `arm_with_stored_pin` mode `stay`. Set under Configure (1.0.7+) |
 | `installer_code` | `CONF_INSTALLER_CODE` | str | *(empty; `5555` suggested at setup)* | Enables installer-mode panel-config reads. Can be removed after the first read (the result is cached) |
 
 Optional codes are pre-filled as *suggested values*: emptying a field in

@@ -60,13 +60,14 @@
     "step": {
       "init": {
         "title": "DSC Neo - update access codes",
-        "description": "Edit the access codes for this panel. **Empty a field to remove that code.**\n\n* **Type 2 key**: 32-character hex from `[851][700]` (group 1) / `[701]` (group 2); communicator firmware 5.5+ only.\n* **Type 1 key**: 8-digit code from `[851][423]` (group 1) / `[450]` (group 2); required when the panel uses Type 1 encryption.\n* **User PIN**: if set, used automatically (see **PIN use**); if blank, HA prompts for a code each time.\n* **PIN use**: which actions the stored PIN does without a code. *Arm and disarm* = no code needed in HA at all. *Disarm only* = arming needs a typed code, so nothing arms by accident. *Arm only* = disarming needs a typed code. *Neither* = both need a typed code; the stored PIN is then only used for bypass, command outputs and the \"Arm/Disarm with stored PIN\" actions in automations.\n* **Installer code**: enables \"Reload panel config\" so HA can read which zones/partitions are enabled. The zone setup stays cached when you remove it.\n\nSaving will reload the integration.",
+        "description": "Edit the access codes for this panel. **Empty a field to remove that code.**\n\n* **Type 2 key**: 32-character hex from `[851][700]` (group 1) / `[701]` (group 2); communicator firmware 5.5+ only.\n* **Type 1 key**: 8-digit code from `[851][423]` (group 1) / `[450]` (group 2); required when the panel uses Type 1 encryption.\n* **User PIN**: if set, used automatically (see **PIN use**); if blank, HA prompts for a code each time.\n* **PIN use**: which actions the stored PIN does without a code. *Arm and disarm* = no code needed in HA at all. *Disarm only* = arming needs a typed code, so nothing arms by accident. *Arm only* = disarming needs a typed code. *Neither* = both need a typed code; the stored PIN is then only used for bypass, command outputs and the \"Arm/Disarm with stored PIN\" actions in automations.\n* **Stay arming**: how \"Arm home\" arms. *With entry delay* = normal Stay. *Without entry delay* = the entry door alarms at once in Stay (like the keypad's `[*][9]` or an Instant Stay key): use it when nobody comes home without disarming first.\n* **Installer code**: enables \"Reload panel config\" so HA can read which zones/partitions are enabled. The zone setup stays cached when you remove it.\n\nSaving will reload the integration.",
         "data": {
           "type2_key": "Type 2 access code (32 hex chars)",
           "type1_key": "Type 1 access code (optional, 8 digits)",
           "user_pin": "Stored user PIN (optional)",
           "installer_code": "Installer code (optional)",
-          "pin_use": "PIN use"
+          "pin_use": "PIN use",
+          "stay_arming": "Stay arming"
         }
       }
     },
@@ -203,7 +204,7 @@
         },
         "mode": {
           "name": "Mode",
-          "description": "Arming mode: away, stay or night."
+          "description": "Arming mode: away, stay or night. Stay follows the Stay arming setting under Configure."
         }
       }
     },
@@ -354,6 +355,12 @@
         "disarm_only": "Disarm only (arming needs a code)",
         "arm_only": "Arm only (disarming needs a code)",
         "none": "Neither (arming and disarming need a code)"
+      }
+    },
+    "stay_arming": {
+      "options": {
+        "normal": "With entry delay (normal Stay)",
+        "no_entry_delay": "Without entry delay (entry door alarms at once)"
       }
     }
   }

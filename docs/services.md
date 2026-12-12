@@ -138,7 +138,7 @@ Face ID. Anyone who can call actions can arm with it.
 |---|---|---|
 | `entry_id` | yes | Config entry of the DSC Neo integration |
 | `partition` | no (default `1`) | Partition 1-8 |
-| `mode` | yes | `away`, `stay` or `night` |
+| `mode` | yes | `away`, `stay` or `night`; `stay` follows the **Stay arming** setting (with or without entry delay) |
 
 Fails with a validation error when no user PIN is stored.
 

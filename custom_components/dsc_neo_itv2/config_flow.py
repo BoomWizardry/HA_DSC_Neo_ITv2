@@ -39,6 +39,7 @@ from .const import (
     CONF_INTEGRATION_ID,
     CONF_PIN_USE,
     CONF_PORT,
+    CONF_STAY_ARMING,
     CONF_TYPE1_KEY,
     CONF_TYPE2_KEY,
     CONF_USER_PIN,
@@ -49,6 +50,8 @@ from .const import (
     DOMAIN,
     PIN_USE_BOTH,
     PIN_USES,
+    STAY_ARMING_NORMAL,
+    STAY_ARMINGS,
 )
 from .dsc_itv2 import itv2_framing, packet, tlink_framing
 from .dsc_itv2.messages import decode_open_session
@@ -71,6 +74,11 @@ _PIN_USE_SELECTOR = SelectSelector(SelectSelectorConfig(
     options=list(PIN_USES),
     mode=SelectSelectorMode.LIST,
     translation_key=CONF_PIN_USE,
+))
+_STAY_ARMING_SELECTOR = SelectSelector(SelectSelectorConfig(
+    options=list(STAY_ARMINGS),
+    mode=SelectSelectorMode.LIST,
+    translation_key=CONF_STAY_ARMING,
 ))
 
 
@@ -510,6 +518,7 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
             secrets = _secrets_from_input(user_input, current)
             errors = _validate_secrets(*secrets.values(), encryption_type)
             pin_use = user_input.get(CONF_PIN_USE, PIN_USE_BOTH)
+            stay_arming = user_input.get(CONF_STAY_ARMING, STAY_ARMING_NORMAL)
             if pin_use != PIN_USE_BOTH and not secrets[CONF_USER_PIN]:
                 errors[CONF_PIN_USE] = "pin_use_needs_pin"
             if not errors:
@@ -524,14 +533,19 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
                 # stored code is really removed.
                 self.hass.config_entries.async_update_entry(
                     self.config_entry,
-                    data={**current, **secrets, CONF_PIN_USE: pin_use},
+                    data={
+                        **current, **secrets,
+                        CONF_PIN_USE: pin_use, CONF_STAY_ARMING: stay_arming,
+                    },
                 )
                 return self.async_create_entry(title="", data={})
 
         schema = _secrets_schema(user_input or current, encryption_type)
         pin_use_now = (user_input or current).get(CONF_PIN_USE) or PIN_USE_BOTH
+        stay_now = (user_input or current).get(CONF_STAY_ARMING) or STAY_ARMING_NORMAL
         schema = schema.extend({
             vol.Required(CONF_PIN_USE, default=pin_use_now): _PIN_USE_SELECTOR,
+            vol.Required(CONF_STAY_ARMING, default=stay_now): _STAY_ARMING_SELECTOR,
         })
         return self.async_show_form(
             step_id="init",
