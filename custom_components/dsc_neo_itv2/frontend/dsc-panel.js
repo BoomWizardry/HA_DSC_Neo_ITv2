@@ -194,10 +194,13 @@ class DscNeoPanel extends HTMLElement {
 
   connectedCallback() {
     this._timer = setInterval(() => this._loadInfo(true), 10000);
+    this._onStale = () => this._render();
+    window.addEventListener("dsc-neo-panel-stale", this._onStale);
   }
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    window.removeEventListener("dsc-neo-panel-stale", this._onStale);
     this._clearCodes(false);
     this._clearUnlocked(false);
     if (this.s.session) this._ws("end", { session_id: this.s.session }).catch(() => {});
@@ -1085,7 +1088,8 @@ class DscNeoPanel extends HTMLElement {
       ${s.session ? `<span class="muted">${s.readAt ? "Read " + s.readAt.toLocaleTimeString() : ""}</span>
       <button class="btn" data-action="reread" ${info?.armed || s.plan.length ? "disabled" : ""}><ha-icon icon="mdi:refresh"></ha-icon>Read from panel</button>
       <button class="btn ghost" data-action="end">End session</button>` : ""}</div>`;
-    const error = s.error ? `<div class="banner err">${esc(s.error)}</div>` : "";
+    const error = (window.__dscNeoPanelStale ? '<div class="banner warn">A new version of this page is installed. Reload the page (F5) to use it.</div>' : "")
+      + (s.error ? `<div class="banner err">${esc(s.error)}</div>` : "");
     const waitNote = info && !connected ? `<div class="wait" role="status"><span class="spin" aria-hidden="true"></span><span>
       <b>Waiting for the panel to connect${info.connection_state === "handshaking" ? " (handshake in progress)" : ""}.</b>
       The TL280 communicator dials in to Home Assistant by itself; after a restart of Home Assistant or the panel this can take a few minutes.
@@ -1151,3 +1155,10 @@ class DscNeoPanel extends HTMLElement {
 }
 
 if (!customElements.get("dsc-neo-panel")) customElements.define("dsc-neo-panel", DscNeoPanel);
+else {
+  // A newer copy of this script was loaded while the page was open (HA
+  // restarted after an update): the browser keeps the old element until the
+  // page is reloaded (seen 2026-12-12). The open page shows a banner.
+  window.__dscNeoPanelStale = true;
+  window.dispatchEvent(new Event("dsc-neo-panel-stale"));
+}

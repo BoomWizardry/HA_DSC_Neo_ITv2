@@ -110,6 +110,10 @@ ERRORS = {
     "with the master code (as the keypad's [*][5]).",
     "users_refused": "The panel did not open its user menu: check the master code. Nothing "
     "was read or changed.",
+    "user_functions_refused": "The panel did not open its user functions menu ([*][6]). "
+    "Nothing was read or changed.",
+    "master_code_rejected": "The panel rejected the master code (invalid access code). Check "
+    "it and try again; repeated wrong codes can lock the keypad. Nothing was read or changed.",
     "not_secure": "This snapshot has no secure values.",
     "debug_logging": "Debug logging is on for the DSC integration or the websocket API: "
     "it would write the codes to Home Assistant's log. Set it back to warning first.",
@@ -229,7 +233,7 @@ async def _user_answers(
     answers, refused = user_answers(replies)
     if not scan.types_answered:
         _LOGGER.warning("User menu refused by the panel (codes %s)", sorted(set(refused)))
-        raise RuntimeError("users_refused")
+        raise RuntimeError(_refusal(coordinator, "users_refused"))
     if refused:
         _LOGGER.info("Some user menu reads refused by the panel: codes %s",
                      sorted(set(refused)))
@@ -272,8 +276,16 @@ def _error(connection: websocket_api.ActiveConnection, msg_id: int, code: str) -
     connection.send_error(msg_id, code, ERRORS.get(code, ERRORS["no_answer"]))
 
 
+def _refusal(coordinator: Any, default: str) -> str:
+    """``master_code_rejected`` when the panel answered the session entry
+    with code 17 (InvalidAccessCode, seen 2026-12-12), else ``default``."""
+    codes = getattr(coordinator, "_last_session_codes", None)
+    return "master_code_rejected" if isinstance(codes, list) and 17 in codes else default
+
+
 def _runtime_code(err: RuntimeError) -> str:
-    known = ("not_connected", "armed", "users_refused", "master_code_for_users")
+    known = ("not_connected", "armed", "users_refused", "master_code_for_users",
+             "user_functions_refused", "master_code_rejected")
     return str(err) if str(err) in known else "no_answer"
 
 
@@ -405,7 +417,7 @@ async def _read_area(
         if not answers:
             _LOGGER.warning("User functions menu refused by the panel (codes %s)",
                             sorted(set(refused)))
-            raise RuntimeError("users_refused")
+            raise RuntimeError(_refusal(coordinator, "user_functions_refused"))
     elif AREA_BY_KEY[area].items == "users":
         # Users are not sections: their own read-only requests (users.py),
         # in the panel's user menu, which needs the master code.

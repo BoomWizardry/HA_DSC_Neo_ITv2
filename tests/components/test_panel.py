@@ -1110,7 +1110,21 @@ async def test_a_refused_user_functions_menu_says_so(hass, hass_ws_client, panel
     session = await _session(client)
     res = await _call(client, "read_users", session_id=session, master_code="2468",
                       area="user_schedules")
-    assert res["error"]["code"] == "users_refused"
+    assert res["error"]["code"] == "user_functions_refused"
+
+
+async def test_a_wrong_master_code_is_named_as_such(hass, hass_ws_client, panel):
+    """Code 17 (InvalidAccessCode) on entering the menu: say the code was wrong."""
+    async def read_config(_code, reqs, **_k):
+        panel._last_session_codes = [17, 16]
+        return [16] * len(reqs)
+
+    panel.async_read_config = AsyncMock(side_effect=read_config)
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    res = await _call(client, "read_users", session_id=session, master_code="2468",
+                      area="user_schedules")
+    assert res["error"]["code"] == "master_code_rejected"
 
 
 async def test_status_details_ask_for_chime_and_alarm_memory(hass, hass_ws_client, panel):
