@@ -119,7 +119,7 @@ def test_hidden_settings_point_at_real_settings_and_kinds():
 
 @pytest.mark.parametrize("options,hidden", [
     ([1, 2, 4], ["wl_event_counter"]),   # door contact (Reed Switch)
-    ([1, 4], []),                        # motion sensor
+    ([1, 4], ["wl_zone_eol"]),           # motion sensor: no external input
     (None, []),                          # no answer
 ])
 def test_hidden_keys_follow_the_device_kind(options, hidden):
@@ -154,9 +154,9 @@ def test_every_setting_is_safe_for_every_item():
 
 
 @pytest.mark.parametrize("raw,text", [
-    (bytes([0x09, 0x30]), "09:30"),     # BCD
-    (bytes([0x99, 0x99]), "not used (99:99)"),
-    (bytes([0x17, 0x2D]), "23:45"),     # binary (0x2D is not BCD)
+    (bytes([0x09, 0x1E]), "09:30"),     # binary hour, minute
+    (bytes([0x63, 0x63]), "not used (99:99)"),   # as read from [377][004]
+    (bytes([0x17, 0x2D]), "23:45"),
     (bytes([0x09]), "no answer"),
 ])
 def test_hhmm_kind(raw, text):
@@ -170,3 +170,24 @@ def test_pgm_attribute_names_follow_the_pgm_type():
     assert value == [1, 2]
     assert attrs.describe_in(value, {"pgm_type": 121}) == "True Output, Timed Output"
     assert attrs.describe_in(value, {"pgm_type": 999}) == attrs.describe(value)
+
+
+def test_not_read_settings_exist_and_are_left_out():
+    from custom_components.dsc_neo_itv2.maintenance_catalog import (
+        ALL_SETTINGS,
+        NOT_READ_SETTINGS,
+    )
+
+    all_keys = {s.key for s in ALL_SETTINGS}
+    catalog_keys = {s.key for s in CATALOG}
+    for entry in NOT_READ_SETTINGS:
+        assert entry.key in all_keys, entry.key
+        assert entry.key not in catalog_keys
+        assert entry.reason and entry.evidence and entry.since
+
+
+def test_pgm_011_is_three_two_byte_values():
+    by_key = {s.key: s for s in CATALOG}
+    raw = bytes([0x00, 0x01, 0x00, 0x02, 0x00, 0x03])
+    assert [by_key[k].decode(raw) for k in
+            ("pgm_follow_zone", "pgm_prox_user", "pgm_schedule")] == [1, 2, 3]

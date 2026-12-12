@@ -203,10 +203,43 @@ _BASE_CATALOG: tuple[Setting, ...] = (
             verified=True, source="TL280 [851][456]"),
 )
 
-CATALOG: tuple[Setting, ...] = (
+@dataclass(frozen=True)
+class NotRead:
+    """A setting from the manuals that is not read on this panel at all."""
+
+    key: str
+    reason: str
+    evidence: str
+    since: str
+
+
+_NO_V0503 = ("Not on TL280 firmware V05.03 (the manual describes V5.5).",
+             "2026-12-12 full read: no answer.")
+_NO_CAMERA = ("Only for PowerG cameras and shock sensors; none on this system.",
+              "2026-12-12 full read: every door contact and PIR answered 01.")
+
+# Settings left out of the catalog for this panel. Delete an entry to read
+# the setting again (design doc Section 10).
+NOT_READ_SETTINGS: tuple[NotRead, ...] = (
+    *(NotRead(key, *_NO_V0503, "2026-12-12") for key in (
+        "comm_dls_out_port", "comm_receiver_group_1", "comm_receiver_group_2",
+        "comm_eth_rx1_options", "comm_eth_rx1_supervision", "comm_eth_rx2_options",
+        "comm_eth_rx2_supervision", "comm_s1_notify_control", "comm_s2_notify_control",
+        "comm_retry_timeout", "comm_log_sync_timeout", "comm_inactivity_timeout",
+        "comm_lifestyle_reset", "comm_debug_port",
+    )),
+    *(NotRead(key, *_NO_CAMERA, "2026-12-12") for key in (
+        "wl_image_brightness", "wl_image_contrast", "wl_detection_range",
+        "wl_detection_sensitivity", "wl_camera_toggles", "wl_shock_sensitivity",
+    )),
+)
+_NOT_READ_KEYS = {n.key for n in NOT_READ_SETTINGS}
+
+ALL_SETTINGS: tuple[Setting, ...] = (
     *_BASE_CATALOG, *PARTITION_SETTINGS, *SYSTEM_SETTINGS, *PGM_SETTINGS, *DEVICE_SETTINGS,
     *COMMS_SETTINGS,
 )
+CATALOG: tuple[Setting, ...] = tuple(s for s in ALL_SETTINGS if s.key not in _NOT_READ_KEYS)
 
 
 def settings_for(area: str) -> list[Setting]:
@@ -227,9 +260,18 @@ def _is_wireless_door_contact(values: Mapping[str, Any]) -> bool:
     return 2 in options
 
 
+def _is_wireless_motion_sensor(values: Mapping[str, Any]) -> bool:
+    """A wireless device (options answered) without Reed Switch: the PG PIRs here."""
+    options = (values.get("wl_device_options") or {}).get("value")
+    return options is not None and 2 not in options
+
+
 DEVICE_KINDS: dict[str, tuple[str, Callable[[Mapping[str, Any]], bool]]] = {
     "wireless_door_contact": (
         "Wireless door/window contact (Reed Switch on)", _is_wireless_door_contact,
+    ),
+    "wireless_motion_sensor": (
+        "Wireless motion sensor (no Reed Switch)", _is_wireless_motion_sensor,
     ),
 }
 
@@ -253,6 +295,14 @@ HIDDEN_SETTINGS: tuple[HiddenSetting, ...] = (
                "[016] has no known meaning.",
         evidence="2026-12-12: zone 2 (door) stayed 02 through 5 opens/closes; "
                  "zone 3 (door) read 03, once 0c, then 03 again with no keypad change.",
+        since="2026-12-12",
+    ),
+    HiddenSetting(
+        key="wl_zone_eol",
+        applies_to="wireless_motion_sensor",
+        reason="External input wiring is for contacts with an external terminal; a PIR "
+               "has none.",
+        evidence="2026-12-12 full read: every PIR answered 01 (Single EOL).",
         since="2026-12-12",
     ),
 )

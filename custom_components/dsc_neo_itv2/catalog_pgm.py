@@ -129,10 +129,11 @@ PGM_SETTINGS: tuple[Setting, ...] = (
             bits_by=("pgm_type", PGM_ATTRIBUTE_BITS_BY_TYPE),
             source="RM [010][001]-[164]",
             help="Behaviour toggles; options 4-16 mean different things per type."),
-    # [011]: three values per PGM; layout unproven (see notes). Guess: one block.
+    # [011]: three 2-byte values per PGM, one read with count 3 (seen on the panel
+    # 2026-12-12: PGM 1 answered 00 01 00 01 00 01).
     *(
         Setting(name, title, "pgm", lambda p: (11, p), "number",
-                read_count=3, offset=i, minimum=0, maximum=maximum,
+                size=2, read_count=3, offset=2 * i, minimum=0, maximum=maximum,
                 source="RM [011][001]-[164]", help=help_text)
         for i, (name, title, maximum, help_text) in enumerate((
             ("pgm_follow_zone", "Follow zone (type 200) ⚠️", 128,

@@ -86,15 +86,11 @@ class Setting:
                 if (n - 1) // 8 < len(chunk) and chunk[(n - 1) // 8] & (1 << ((n - 1) % 8))
             )
         if self.kind == "hhmm":
-            # Keypad entry HHMM. ⚠️ Encoding unproven: BCD when every nibble
-            # is a digit (0x09 0x30 = 09:30), else binary (9, 30).
+            # Keypad entry HHMM: two binary bytes, hour then minute. Seen on
+            # the panel 2026-12-12: [377][004] = 63 63 = 99:99 ("not used").
             if len(chunk) < 2:
                 return None
-            if all((b >> 4) <= 9 and (b & 0xF) <= 9 for b in chunk[:2]):
-                hour, minute = (int(f"{b:02x}") for b in chunk[:2])
-            else:
-                hour, minute = chunk[0], chunk[1]
-            return f"{hour:02d}:{minute:02d}"
+            return f"{chunk[0]:02d}:{chunk[1]:02d}"
         if self.kind == "ip":
             if len(chunk) < 4:
                 return None

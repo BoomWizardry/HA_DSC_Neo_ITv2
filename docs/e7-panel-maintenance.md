@@ -212,6 +212,19 @@ difference.
 |---|---|---|---|---|
 | `wl_event_counter` (Event counter, `[804][zone][016]`) | Wireless door/window contacts (option 2 Reed Switch on) | 2026-12-12 | A motion-sensor (PIR) setting; on a door contact `[016]` has no known meaning | Zone 2 (door) stayed `02` through 5 opens/closes; zone 3 (door) read `03`, once `0c`, then `03` again with no keypad change |
 
+| `wl_zone_eol` (External input wiring, `[804][zone][002]`) | Wireless motion sensors (no Reed Switch) | 2026-12-12 | For contacts with an external terminal; a PIR has none | Full read 2026-12-12: every PIR answered `01` (Single EOL) |
+
+### Not read on this panel
+
+Settings from the manuals that this panel does not have (or that only apply to devices not
+installed). They are not read at all (`NOT_READ_SETTINGS` in `maintenance_catalog.py`, same
+fields as the hidden list); delete an entry to read the setting again.
+
+| Settings | Why | Evidence |
+|---|---|---|
+| TL280 `comm_dls_out_port`, `comm_receiver_group_1`/`_2`, `comm_eth_rx1`/`rx2` options and supervision, `comm_s1`/`s2_notify_control`, `comm_retry_timeout`, `comm_log_sync_timeout`, `comm_inactivity_timeout`, `comm_lifestyle_reset`, `comm_debug_port` (14) | Not on TL280 firmware V05.03 (the manual describes V5.5) | Full read 2026-12-12: no answer |
+| Wireless `wl_image_brightness`, `wl_image_contrast`, `wl_detection_range`, `wl_detection_sensitivity`, `wl_camera_toggles`, `wl_shock_sensitivity` (6) | Only for PowerG cameras and shock sensors; none on this system | Full read 2026-12-12: every door contact and PIR answered `01` |
+
 ### Never read (codes)
 
 Not to be confused with the hidden list above: these sections hold codes and are **never
@@ -285,3 +298,13 @@ Not included on purpose: actions (`[899]`, `[901]`-`[904]`, `[912]`, `[989]`-`[9
 enrolment), labels (need a `text` kind), `[900]` system information (needs a version kind), BCD,
 temperature and text kinds in `[851]`/`[804]`, cellular sections (no cellular communicator here),
 partition call directions `[311]`-`[318]`, module PGMs beyond 1-4.
+
+**First full read (2026-12-12, after the restart at 17:54):** every area answered; 229 of 243
+settings had a value, the 14 without are the TL280 sections above. Fixes from that read: HH:MM is
+two **binary** bytes (`[377][004]` = `63 63` = 99:99, not BCD); PGM `[011]` is three **2-byte**
+values (PGM 1: `00 01 00 01 00 01`); the camera/shock subsections answer `01` on every device (now
+not read) and a PIR's external-input wiring is hidden. Top-level (`[013]` → `(13,)`) and `000`
+(`[005][000]` → `(5, 0)`) addresses work; `[005][000]` is 6 values, `[012]` 4, `[042]` 3.
+Values to check first at the keypad: main bell partitions `[007][000]` read `fe` (partitions 2-8,
+not 1: suspicious), `[024]` option 1 (50 Hz) read off on a South African panel, PGM 2 attributes
+`f9 ff` (option 16 set, unnamed for type 156).

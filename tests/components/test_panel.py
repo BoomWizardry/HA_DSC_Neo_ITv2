@@ -397,7 +397,7 @@ async def test_event_counter_is_hidden_for_door_contacts_only(hass, hass_ws_clie
     res = (await _call(client, "read", session_id=session, area="wireless"))["result"]
 
     assert "wl_event_counter" not in res["items"]["1"]
-    assert res["hidden"] == {"1": ["wl_event_counter"]}
+    assert res["hidden"] == {"1": ["wl_event_counter"], "6": ["wl_zone_eol"]}
     assert res["items"]["6"]["wl_event_counter"]["value"] == 1  # motion sensor keeps it
 
 
@@ -411,7 +411,7 @@ async def test_snapshot_records_hidden_settings(hass, hass_ws_client, panel, sna
     door = content["areas"]["wireless"]["items"]["1"]
     assert door["hidden"] == ["wl_event_counter"]
     assert "wl_event_counter" not in door["settings"]
-    assert "hidden" not in content["areas"]["wireless"]["items"]["6"]
+    assert content["areas"]["wireless"]["items"]["6"]["hidden"] == ["wl_zone_eol"]
 
 
 async def test_info_lists_every_area_with_icon_and_items(hass, hass_ws_client, panel):
