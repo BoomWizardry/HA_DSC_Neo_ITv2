@@ -151,7 +151,9 @@ the progress strip, whatever tabs were opened), then writes them to `/config/dsc
 value, text, raw bytes, source and `verified`). The folder is in HA's config, so snapshots are
 part of HA backups. No access codes are read, so none are in a snapshot. The tab lists the saved
 files (newest first) with a download button. The backend also never stores a read older than 60 s: such an
-area is read again before the file is written. **Compare** picks a *Before* snapshot and an
+area is read again before the file is written. If any area fails during that fresh read, nothing is saved and
+the page says which area failed. Installer sessions are spaced 1 s apart (the panel refuses a
+session that starts right after the previous exit with code 16, which is retried once). **Compare** picks a *Before* snapshot and an
 *After* (another snapshot, or *Panel now* = this session's read) and lists only the settings
 whose value differs ("before → after"), plus items present on one side only; read times and
 other metadata are ignored. Typical use: snapshot, change settings at the keypad, *Read from

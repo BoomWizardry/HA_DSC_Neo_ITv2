@@ -10,6 +10,7 @@ import pytest
 from custom_components.dsc_neo_itv2.coordinator import DscNeoCoordinator
 from custom_components.dsc_neo_itv2.dsc_itv2.enums import ProgrammingMode
 from custom_components.dsc_neo_itv2.dsc_itv2.messages import (
+    CommandResponse,
     ConfigurationEnter,
     ConfigurationExit,
     SectionRead,
@@ -195,6 +196,58 @@ async def test_an_unchanged_panel_does_not_rewrite_the_cache(coordinator):
         await coord.async_read_sections("5555", [((1, 6), 1)], timeout=0.2)
 
     save.assert_not_awaited()
+
+
+def _refuse_first_session(coordinator, connection):
+    """The panel answers code 16 to the first session (still leaving the last one)."""
+    real = connection.send_message.side_effect
+    state = {"sessions": 0}
+
+    async def send_message(message):
+        if isinstance(message, ConfigurationEnter):
+            state["sessions"] += 1
+        if state["sessions"] == 1 and isinstance(message, SectionRead):
+            event = MagicMock(decoded=CommandResponse(command_sequence=0, response_code=16))
+            asyncio.get_running_loop().call_soon(coordinator._handle_notification, event)
+            return
+        await real(message)
+
+    connection.send_message.side_effect = send_message
+    return state
+
+
+async def test_a_code_16_refusal_is_retried_once(coordinator):
+    coord, connection = coordinator
+    state = _refuse_first_session(coord, connection)
+
+    data = await coord.async_read_sections("5555", [((1, 6), 1)], timeout=0.05)
+
+    assert state["sessions"] == 2
+    assert data == [b"\x03"]
+
+
+async def test_a_wrong_code_is_not_retried(coordinator):
+    coord, connection = coordinator
+    connection.answers.clear()
+
+    with pytest.raises(RuntimeError, match="no_answer"):
+        await coord.async_read_sections("0000", [((1, 6), 1)], timeout=0.05)
+
+    assert sum(isinstance(m, ConfigurationEnter) for m in _sent(connection)) == 1
+
+
+async def test_back_to_back_sessions_wait_for_the_panel(coordinator):
+    coord, _connection = coordinator
+    pauses = []
+
+    async def record(delay, *_args):
+        pauses.append(delay)
+
+    with patch("custom_components.dsc_neo_itv2.coordinator.asyncio.sleep", new=record):
+        coord._last_config_exit = __import__("time").monotonic()
+        await coord.async_read_sections("5555", [((1, 6), 1)], timeout=0.05)
+
+    assert pauses and 0.5 < pauses[0] <= 1.0
 
 
 async def test_read_sections_puts_a_control_read_first(coordinator):

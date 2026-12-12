@@ -228,7 +228,7 @@ class DscNeoPanel extends HTMLElement {
   // or the session ended are thrown away (no stale values from an old run).
   async _readRun(areas) {
     const run = ++this.s.run;
-    Object.assign(this.s, { plan: areas, done: [], loading: {} });
+    Object.assign(this.s, { plan: areas, done: [], loading: {}, failed: [] });
     this._render();
     for (const area of areas) {
       if (!this.s.session || run !== this.s.run) return;
@@ -249,10 +249,11 @@ class DscNeoPanel extends HTMLElement {
       for (const key of Object.keys(this.s.edits)) {
         if (key.startsWith(area + "|")) delete this.s.edits[key];
       }
-      this.s.error = "";
+      if (!this.s.failed.length) this.s.error = "";
     } catch (err) {
       if (run !== this.s.run || session !== this.s.session) return;
       this.s.error = err.message || String(err);
+      this.s.failed.push(area);
       if (err.code === "no_session") this.s.session = null;
     }
     delete this.s.loading[area];
@@ -280,7 +281,9 @@ class DscNeoPanel extends HTMLElement {
     try {
       await this._readRun(["zones", "wireless", "keypads", "times", "communicator"]);
       if (session !== this.s.session) return;
-      if (this.s.error) throw new Error(this.s.error);
+      if (this.s.failed.length) {
+        throw new Error(`Not saved: reading ${this.s.failed.map((a) => this._area(a)?.title || a).join(", ")} failed (${this.s.error}). Try again.`);
+      }
       const res = await this._ws("snapshot", { session_id: session });
       if (session !== this.s.session) return;
       Object.assign(this.s, { snapshots: res.snapshots, snapFolder: res.folder, saved: res.name });

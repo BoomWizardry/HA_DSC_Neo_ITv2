@@ -107,6 +107,11 @@ from .zone_definitions import is_fire_zone
 
 _LOGGER = logging.getLogger(__name__)
 
+# Seconds between one installer session's exit and the next one's enter,
+# and the pause before the single retry after a code-16 refusal.
+CONFIG_SESSION_GAP = 1.0
+CONFIG_RETRY_PAUSE = 2.0
+
 # Seconds to wait before re-reading zone status after a disarm, a partition
 # bypass change or a bypass write, so the panel has applied the change.
 ZONE_REFRESH_DELAY = 3.0
@@ -218,6 +223,11 @@ class DscNeoCoordinator:
         self.port = port
         self.installer_code = installer_code or None
         self._bypass_lock = asyncio.Lock()
+        # Installer sessions back to back: the panel answers "not in the
+        # correct programming mode" (code 16) when a new session starts
+        # right after the previous exit (seen 2026-12-12), so wait a little.
+        self._last_config_exit = 0.0
+        self._last_session_codes: list[int] = []
         # Panel maintenance (E7): futures waiting for a SectionReadResponse,
         # keyed by section address.
         self._section_waiters: dict[tuple[int, ...], asyncio.Future[bytes]] = {}
@@ -468,6 +478,9 @@ class DscNeoCoordinator:
             async with self._bypass_lock:
                 conn = self._require_connected()
                 loop = asyncio.get_running_loop()
+                pause = CONFIG_SESSION_GAP - (time.monotonic() - self._last_config_exit)
+                if pause > 0:
+                    await asyncio.sleep(pause)
                 await conn.send_message(ConfigurationEnter(
                     command_sequence=0, partition=1,
                     programming_mode=int(ProgrammingMode.InstallersProgramming),
@@ -498,8 +511,10 @@ class DscNeoCoordinator:
                         await conn.send_message(ConfigurationExit(
                             command_sequence=0, partition=1,
                         ))
+                    self._last_config_exit = time.monotonic()
             return results, list(self._section_capture), list(self._response_capture)
         finally:
+            self._last_session_codes = list(self._response_capture or [])
             self._section_capture = None
             self._response_capture = None
 
@@ -527,9 +542,22 @@ class DscNeoCoordinator:
         """
         self._check_maintenance_allowed()
         before = dict(self.zone_definitions)
-        results, _extra, _codes = await self._read_sections_session(
-            installer_code, [((1, 1), 1), *reads], timeout,
-        )
+        try:
+            results, _extra, _codes = await self._read_sections_session(
+                installer_code, [((1, 1), 1), *reads], timeout,
+            )
+        except RuntimeError as err:
+            # "Not in the correct programming mode": the panel was still
+            # leaving the previous session. Try once more after a pause; a
+            # wrong code gives no answer without code 16 and is not retried.
+            if str(err) != "no_answer" or 16 not in self._last_session_codes:
+                raise
+            _LOGGER.info("Panel not ready for installer mode yet (code 16); retrying")
+            await asyncio.sleep(CONFIG_RETRY_PAUSE)
+            self._check_maintenance_allowed()
+            results, _extra, _codes = await self._read_sections_session(
+                installer_code, [((1, 1), 1), *reads], timeout,
+            )
         if self.zone_definitions != before and self.has_panel_config:
             _LOGGER.info("Panel read changed zone definitions; updating the cache")
             await self._save_cache_now()
