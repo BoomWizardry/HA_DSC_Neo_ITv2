@@ -16,13 +16,20 @@ CONF_INSTALLER_CODE = "installer_code"     # Optional, for reading panel config 
 CONF_ENCRYPTION_TYPE = "encryption_type"   # 1 or 2, as announced by the panel at setup
 CONF_PIN_USE = "pin_use"                   # What the stored user PIN may do (below)
 
-# CONF_PIN_USE values. "both": the stored PIN arms and disarms without a
-# code (the original behaviour). "disarm_only": the stored PIN disarms
-# without a code, but arming always needs a code typed in HA (or the
-# arm_with_stored_pin service, for automations that did their own check,
-# e.g. a Face ID confirmed phone notification).
+# CONF_PIN_USE values: which actions the stored PIN does without a code.
+# "both": arm and disarm (the original behaviour). "disarm_only": disarm;
+# arming needs a code typed in HA. "arm_only": arm; disarming needs a
+# typed code. "none": neither; the stored PIN is then only used for
+# bypass, command outputs and the arm/disarm_with_stored_pin services
+# (for automations that did their own check, e.g. a Face ID confirmed
+# phone notification).
 PIN_USE_BOTH = "both"
 PIN_USE_DISARM_ONLY = "disarm_only"
+PIN_USE_ARM_ONLY = "arm_only"
+PIN_USE_NONE = "none"
+PIN_USES = (PIN_USE_BOTH, PIN_USE_DISARM_ONLY, PIN_USE_ARM_ONLY, PIN_USE_NONE)
+PIN_USES_ARM = (PIN_USE_BOTH, PIN_USE_ARM_ONLY)
+PIN_USES_DISARM = (PIN_USE_BOTH, PIN_USE_DISARM_ONLY)
 
 # Defaults
 DEFAULT_PORT = 3072

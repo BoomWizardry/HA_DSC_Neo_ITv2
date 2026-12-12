@@ -1,4 +1,4 @@
-"""PIN use: the stored PIN can be limited to disarming (backlog E1).
+"""PIN use: which actions the stored PIN does without a code (backlog E1).
 
 With ``pin_use: disarm_only`` arming must never happen without a typed
 code, while disarming falls back to the stored PIN. The
@@ -22,8 +22,10 @@ from custom_components.dsc_neo_itv2.const import (
     CONF_TYPE2_KEY,
     CONF_USER_PIN,
     DOMAIN,
+    PIN_USE_ARM_ONLY,
     PIN_USE_BOTH,
     PIN_USE_DISARM_ONLY,
+    PIN_USE_NONE,
 )
 from custom_components.dsc_neo_itv2.dsc_itv2.enums import ArmingMode
 
@@ -108,7 +110,42 @@ async def test_a_typed_disarm_code_wins_over_the_stored_pin():
     coordinator.async_disarm_partition.assert_awaited_once_with(1, "9876")
 
 
-@pytest.mark.parametrize("pin_use", [PIN_USE_BOTH, PIN_USE_DISARM_ONLY])
+async def test_arm_only_arms_with_the_stored_pin_but_disarm_needs_a_code():
+    entity, coordinator = _entity({CONF_USER_PIN: STORED, CONF_PIN_USE: PIN_USE_ARM_ONLY})
+
+    assert entity.code_arm_required is False
+    assert entity.code_format is CodeFormat.NUMBER
+    await entity.async_alarm_arm_home()
+    with pytest.raises(ServiceValidationError):
+        await entity.async_alarm_disarm("")
+    coordinator.async_disarm_partition.assert_not_awaited()
+    await entity.async_alarm_disarm("9876")
+
+    coordinator.async_arm_partition.assert_awaited_once_with(1, ArmingMode.StayArm, STORED)
+    coordinator.async_disarm_partition.assert_awaited_once_with(1, "9876")
+
+
+async def test_none_needs_a_typed_code_for_both():
+    entity, coordinator = _entity({CONF_USER_PIN: STORED, CONF_PIN_USE: PIN_USE_NONE})
+
+    assert entity.code_arm_required is True
+    assert entity.code_format is CodeFormat.NUMBER
+    with pytest.raises(ServiceValidationError):
+        await entity.async_alarm_arm_away()
+    with pytest.raises(ServiceValidationError):
+        await entity.async_alarm_disarm()
+    coordinator.async_arm_partition.assert_not_awaited()
+    coordinator.async_disarm_partition.assert_not_awaited()
+
+    await entity.async_alarm_arm_away("9876")
+    await entity.async_alarm_disarm("9876")
+    coordinator.async_arm_partition.assert_awaited_once_with(1, ArmingMode.AwayArm, "9876")
+    coordinator.async_disarm_partition.assert_awaited_once_with(1, "9876")
+
+
+@pytest.mark.parametrize(
+    "pin_use", [PIN_USE_BOTH, PIN_USE_DISARM_ONLY, PIN_USE_ARM_ONLY, PIN_USE_NONE],
+)
 async def test_without_a_stored_pin_nothing_happens_without_a_code(pin_use):
     entity, coordinator = _entity({CONF_USER_PIN: "", CONF_PIN_USE: pin_use})
 
@@ -152,8 +189,11 @@ async def test_the_options_form_defaults_to_both(
     assert _default(result, CONF_PIN_USE) == PIN_USE_BOTH
 
 
-async def test_options_store_disarm_only(
-    hass: HomeAssistant, mock_config_entry, mock_setup_entry
+@pytest.mark.parametrize(
+    "pin_use", [PIN_USE_DISARM_ONLY, PIN_USE_ARM_ONLY, PIN_USE_NONE, PIN_USE_BOTH],
+)
+async def test_options_store_each_pin_use(
+    hass: HomeAssistant, mock_config_entry, mock_setup_entry, pin_use
 ):
     mock_config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
@@ -161,27 +201,28 @@ async def test_options_store_disarm_only(
     result = await hass.config_entries.options.async_configure(result["flow_id"], {
         CONF_TYPE2_KEY: mock_config_entry.data[CONF_TYPE2_KEY],
         CONF_USER_PIN: STORED,
-        CONF_PIN_USE: PIN_USE_DISARM_ONLY,
+        CONF_PIN_USE: pin_use,
     })
     await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert mock_config_entry.data[CONF_PIN_USE] == PIN_USE_DISARM_ONLY
+    assert mock_config_entry.data[CONF_PIN_USE] == pin_use
     assert mock_config_entry.data[CONF_USER_PIN] == STORED
 
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
-    assert _default(result, CONF_PIN_USE) == PIN_USE_DISARM_ONLY
+    assert _default(result, CONF_PIN_USE) == pin_use
 
 
-async def test_disarm_only_without_a_stored_pin_is_refused(
-    hass: HomeAssistant, mock_config_entry, mock_setup_entry
+@pytest.mark.parametrize("pin_use", [PIN_USE_DISARM_ONLY, PIN_USE_ARM_ONLY, PIN_USE_NONE])
+async def test_a_limited_pin_use_without_a_stored_pin_is_refused(
+    hass: HomeAssistant, mock_config_entry, mock_setup_entry, pin_use
 ):
     mock_config_entry.add_to_hass(hass)
     result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
 
     result = await hass.config_entries.options.async_configure(result["flow_id"], {
         CONF_TYPE2_KEY: mock_config_entry.data[CONF_TYPE2_KEY],
-        CONF_PIN_USE: PIN_USE_DISARM_ONLY,
+        CONF_PIN_USE: pin_use,
     })
 
     assert result["type"] is FlowResultType.FORM
@@ -201,6 +242,7 @@ def stub_coordinator():
     instance.async_start = AsyncMock()
     instance.async_stop = AsyncMock()
     instance.async_arm_partition = AsyncMock()
+    instance.async_disarm_partition = AsyncMock()
     instance.zones = {}
     instance.partitions = {}
     instance.zone_definitions = {}
@@ -252,3 +294,30 @@ async def test_the_service_refuses_without_a_stored_pin(
         )
 
     stub_coordinator.instance.async_arm_partition.assert_not_awaited()
+
+
+async def test_the_disarm_service_disarms_with_the_stored_pin_in_arm_only_mode(
+    hass: HomeAssistant, mock_config_entry, stub_coordinator
+):
+    await _setup(hass, mock_config_entry, **{CONF_PIN_USE: PIN_USE_ARM_ONLY})
+
+    await hass.services.async_call(
+        DOMAIN, "disarm_with_stored_pin",
+        {"entry_id": mock_config_entry.entry_id, "partition": 1}, blocking=True,
+    )
+
+    stub_coordinator.instance.async_disarm_partition.assert_awaited_once_with(1, STORED)
+
+
+async def test_the_disarm_service_refuses_without_a_stored_pin(
+    hass: HomeAssistant, mock_config_entry, stub_coordinator
+):
+    await _setup(hass, mock_config_entry, **{CONF_USER_PIN: ""})
+
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN, "disarm_with_stored_pin",
+            {"entry_id": mock_config_entry.entry_id}, blocking=True,
+        )
+
+    stub_coordinator.instance.async_disarm_partition.assert_not_awaited()

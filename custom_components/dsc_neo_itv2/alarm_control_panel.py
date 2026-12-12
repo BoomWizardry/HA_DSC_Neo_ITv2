@@ -20,7 +20,9 @@ from .const import (
     CONF_PIN_USE,
     CONF_USER_PIN,
     CONN_STATE_CONNECTED,
-    PIN_USE_DISARM_ONLY,
+    PIN_USE_BOTH,
+    PIN_USES_ARM,
+    PIN_USES_DISARM,
     SIGNAL_CONNECTION_UPDATE,
     SIGNAL_PARTITION_UPDATE,
     SIGNAL_ZONES_CHANGED,
@@ -99,20 +101,19 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
         self.partition_number = partition_number
         self._attr_unique_id = f"{entry.entry_id}_partition_{partition_number}"
         self._attr_device_info = coordinator.panel_device_info
-        # Stored PIN: with pin_use "both" (default) it arms and disarms
-        # without a code. With "disarm_only" it only disarms; arming then
-        # needs a typed code, so nothing arms by accident. Without a
-        # stored PIN, HA prompts for a code for every action.
+        # Stored PIN: pin_use says which actions it does without a code
+        # ("both" = arm and disarm, the default; "disarm_only"; "arm_only";
+        # "none"). An action it doesn't cover needs a code typed in HA.
+        # Without a stored PIN, HA prompts for a code for every action.
         stored_pin = entry.data.get(CONF_USER_PIN, "") or ""
-        disarm_only = bool(stored_pin) and (
-            entry.data.get(CONF_PIN_USE) == PIN_USE_DISARM_ONLY
-        )
-        self._disarm_pin = stored_pin
-        self._arm_pin = "" if disarm_only else stored_pin
+        pin_use = entry.data.get(CONF_PIN_USE) or PIN_USE_BOTH
+        self._arm_pin = stored_pin if pin_use in PIN_USES_ARM else ""
+        self._disarm_pin = stored_pin if pin_use in PIN_USES_DISARM else ""
         self._attr_code_arm_required = not bool(self._arm_pin)
-        # Keep the keypad whenever arming needs a code. Disarming with an
-        # empty code then falls back to the stored PIN.
-        self._attr_code_format = CodeFormat.NUMBER if not self._arm_pin else None
+        # Keep the keypad whenever any action needs a code. An action the
+        # stored PIN covers then works with an empty code.
+        needs_code = not (self._arm_pin and self._disarm_pin)
+        self._attr_code_format = CodeFormat.NUMBER if needs_code else None
 
     @property
     def name(self) -> str:

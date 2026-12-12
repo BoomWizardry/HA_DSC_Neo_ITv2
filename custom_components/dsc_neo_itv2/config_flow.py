@@ -48,7 +48,7 @@ from .const import (
     DEFAULT_TYPE2_KEY,
     DOMAIN,
     PIN_USE_BOTH,
-    PIN_USE_DISARM_ONLY,
+    PIN_USES,
 )
 from .dsc_itv2 import itv2_framing, packet, tlink_framing
 from .dsc_itv2.messages import decode_open_session
@@ -68,7 +68,7 @@ _TYPE1_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD
 # User PIN / installer code: digits only, password-masked.
 _PIN_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 _PIN_USE_SELECTOR = SelectSelector(SelectSelectorConfig(
-    options=[PIN_USE_BOTH, PIN_USE_DISARM_ONLY],
+    options=list(PIN_USES),
     mode=SelectSelectorMode.LIST,
     translation_key=CONF_PIN_USE,
 ))
@@ -510,7 +510,7 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
             secrets = _secrets_from_input(user_input, current)
             errors = _validate_secrets(*secrets.values(), encryption_type)
             pin_use = user_input.get(CONF_PIN_USE, PIN_USE_BOTH)
-            if pin_use == PIN_USE_DISARM_ONLY and not secrets[CONF_USER_PIN]:
+            if pin_use != PIN_USE_BOTH and not secrets[CONF_USER_PIN]:
                 errors[CONF_PIN_USE] = "pin_use_needs_pin"
             if not errors:
                 # Merge user input over existing data and persist on
