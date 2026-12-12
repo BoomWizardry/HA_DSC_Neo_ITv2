@@ -41,7 +41,11 @@ function diffSnapshots(before, after) {
         continue;
       }
       const keys = [...new Set([...Object.keys(ia.settings || {}), ...Object.keys(ib.settings || {})])];
+      // A setting hidden on either side (HIDDEN_SETTINGS) is not compared:
+      // older snapshots still have it.
+      const hiddenKeys = new Set([...(ia.hidden || []), ...(ib.hidden || [])]);
       for (const key of keys) {
+        if (hiddenKeys.has(key)) continue;
         const sa = ia.settings?.[key];
         const sb = ib.settings?.[key];
         const va = sa ? JSON.stringify(sa.value ?? null) : "null";
@@ -245,6 +249,7 @@ class DscNeoPanel extends HTMLElement {
       const res = await this._ws("read", { session_id: session, area });
       if (run !== this.s.run || session !== this.s.session) return;
       this.s.reads[area] = res.items;
+      this.s.hidden = { ...(this.s.hidden || {}), [area]: res.hidden || {} };
       this.s.readAt = new Date(res.read_at);
       for (const key of Object.keys(this.s.edits)) {
         if (key.startsWith(area + "|")) delete this.s.edits[key];
@@ -318,6 +323,8 @@ class DscNeoPanel extends HTMLElement {
           settings[key] = { title: st?.title || key, value: v.value, text: v.text };
         }
         areas[area].items[item] = { title: this._itemTitle(area, item), settings };
+        const hide = this.s.hidden?.[area]?.[item];
+        if (hide?.length) areas[area].items[item].hidden = hide;
       }
     }
     return { areas };
@@ -473,6 +480,8 @@ class DscNeoPanel extends HTMLElement {
   // ------------------------------------------------------------- render
 
   _field(area, item, setting, readOnly) {
+    // Hidden for this device kind (HIDDEN_SETTINGS in the catalog).
+    if (this.s.hidden?.[area]?.[String(item)]?.includes(setting.key)) return "";
     const k = `${area}|${item}|${setting.key}`;
     const read = this._read(area, item, setting.key);
     const value = this._value(area, item, setting.key);

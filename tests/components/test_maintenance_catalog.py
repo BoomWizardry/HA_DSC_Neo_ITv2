@@ -102,3 +102,29 @@ def test_missing_data_decodes_to_none():
     assert _setting("zone_type").decode(None) is None
     assert _setting("settle_delay").decode(bytes([15])) is None
     assert _setting("zone_type").describe(None) == "no answer"
+
+
+def test_hidden_settings_point_at_real_settings_and_kinds():
+    from custom_components.dsc_neo_itv2.maintenance_catalog import (
+        DEVICE_KINDS,
+        HIDDEN_SETTINGS,
+    )
+
+    keys = {s.key for s in CATALOG}
+    for hidden in HIDDEN_SETTINGS:
+        assert hidden.key in keys
+        assert hidden.applies_to in DEVICE_KINDS
+        assert hidden.reason and hidden.evidence and hidden.since
+
+
+@pytest.mark.parametrize("options,hidden", [
+    ([1, 2, 4], ["wl_event_counter"]),   # door contact (Reed Switch)
+    ([1, 4], []),                        # motion sensor
+    (None, []),                          # no answer
+])
+def test_hidden_keys_follow_the_device_kind(options, hidden):
+    from custom_components.dsc_neo_itv2.maintenance_catalog import hidden_keys
+
+    values = {"wl_device_options": {"value": options}}
+    assert hidden_keys("wireless", values) == hidden
+    assert hidden_keys("zones", values) == []

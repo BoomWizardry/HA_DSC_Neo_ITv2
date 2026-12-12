@@ -219,6 +219,60 @@ def settings_for(area: str) -> list[Setting]:
     return [s for s in CATALOG if s.area == area]
 
 
+# --------------------------------------------------------------------------
+# Hidden settings: read from the panel, but not shown on the DSC Panel page
+# and not stored in snapshots, for the device kinds named here. Each entry
+# says why and on what evidence, so it can be revisited and put back by
+# deleting the entry. Listed in docs/e7-panel-maintenance.md as well.
+# --------------------------------------------------------------------------
+
+
+def _is_wireless_door_contact(values: Mapping[str, Any]) -> bool:
+    """Wireless device options [804][zone][001] option 2 (Reed Switch) on."""
+    options = (values.get("wl_device_options") or {}).get("value") or []
+    return 2 in options
+
+
+DEVICE_KINDS: dict[str, tuple[str, Callable[[Mapping[str, Any]], bool]]] = {
+    "wireless_door_contact": (
+        "Wireless door/window contact (Reed Switch on)", _is_wireless_door_contact,
+    ),
+}
+
+
+@dataclass(frozen=True)
+class HiddenSetting:
+    """A catalog setting hidden for one device kind."""
+
+    key: str          # Setting.key
+    applies_to: str   # DEVICE_KINDS key
+    reason: str
+    evidence: str
+    since: str        # date decided (YYYY-MM-DD)
+
+
+HIDDEN_SETTINGS: tuple[HiddenSetting, ...] = (
+    HiddenSetting(
+        key="wl_event_counter",
+        applies_to="wireless_door_contact",
+        reason="Event counter is a motion-sensor (PIR) setting; on a door contact "
+               "[016] has no known meaning.",
+        evidence="2026-12-12: zone 2 (door) stayed 02 through 5 opens/closes; "
+                 "zone 3 (door) read 03, once 0c, then 03 again with no keypad change.",
+        since="2026-12-12",
+    ),
+)
+
+
+def hidden_keys(area: str, values: Mapping[str, Any]) -> list[str]:
+    """Keys of ``area`` hidden for this item, given its decoded values."""
+    keys = {s.key for s in settings_for(area)}
+    return [
+        h.key for h in HIDDEN_SETTINGS
+        if h.key in keys and DEVICE_KINDS[h.applies_to][1](values)
+    ]
+
+
 def reads_for(area: str, item: int) -> list[tuple[tuple[int, ...], int]]:
     """Unique (address, count) reads needed for one item of an area."""
     seen: list[tuple[tuple[int, ...], int]] = []

@@ -198,3 +198,36 @@ the daily HA backups.
 
 **Old maintenance menu:** stays until the page works on the panel; then the options flow keeps
 only a hint pointing to the sidebar page.
+
+## 10. Hidden settings
+
+Some catalog settings are read from the panel but are not shown on the DSC Panel page and are
+not stored in snapshots, for a given device kind. The list lives in `maintenance_catalog.py`
+(`HIDDEN_SETTINGS`, device kinds in `DEVICE_KINDS`); each entry carries the reason, the evidence
+and the date. To put a setting back, delete its entry (and this table row). The compare view
+skips a setting hidden on either side, so older snapshots that still contain it show no
+difference.
+
+| Setting | Hidden for | Since | Why | Evidence |
+|---|---|---|---|---|
+| `wl_event_counter` (Event counter, `[804][zone][016]`) | Wireless door/window contacts (option 2 Reed Switch on) | 2026-12-12 | A motion-sensor (PIR) setting; on a door contact `[016]` has no known meaning | Zone 2 (door) stayed `02` through 5 opens/closes; zone 3 (door) read `03`, once `0c`, then `03` again with no keypad change |
+
+### Never read (codes)
+
+Not to be confused with the hidden list above: these sections hold codes and are **never
+requested from the panel**, permanently. They are not in the catalog, and the backend skips any
+read under them even if a catalog entry pointed there (`FORBIDDEN_SECTIONS` in
+`maintenance_catalog.py`, checked again in `panel.py`; both covered by tests). Not meant to be
+revisited.
+
+| Section | Holds |
+|---|---|
+| `[006]` | Installer and master codes |
+| `[851][450]` / `[451]` | TL280 integration access code, session 1 (on a Type 1 panel `[450]` is the 8-digit key) |
+| `[851][477]` / `[478]` | The same code pair, integration session 2 |
+| `[851][504]` / `[505]` | The same code pair, integration session 3 |
+| `[851][531]` / `[532]` | The same code pair, integration session 4 |
+
+Other secrets never reach the page: user codes are not installer-programming sections; the
+installer code typed on the page is kept only in memory for that page session; the stored user
+PIN and keys live in the HA config entry and are never read or written by the page or snapshots.

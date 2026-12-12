@@ -29,6 +29,7 @@ from .maintenance_catalog import (
     LOCKED_AREAS,
     PAGE_AREAS,
     Setting,
+    hidden_keys,
     reads_for,
     settings_for,
 )
@@ -273,6 +274,7 @@ async def _read_area(
     data = await coordinator.async_read_sections(session["code"], reads)
     answers = dict(zip(reads, data, strict=False))
     result: dict[str, Any] = {}
+    hidden: dict[str, list[str]] = {}
     for item in items:
         values: dict[str, Any] = {}
         for setting in settings_for(area):
@@ -283,8 +285,16 @@ async def _read_area(
                 "text": setting.describe(value),
                 "raw": raw.hex(" ") if raw else None,
             }
+        hide = hidden_keys(area, values)
+        for key in hide:
+            del values[key]
+        if hide:
+            hidden[str(item)] = hide
         result[str(item)] = values
-    read = {"area": area, "read_at": _dt.datetime.now(_dt.UTC).isoformat(), "items": result}
+    read = {
+        "area": area, "read_at": _dt.datetime.now(_dt.UTC).isoformat(),
+        "items": result, "hidden": hidden,
+    }
     if wanted is None:  # a full area read is what a snapshot stores
         session.setdefault("reads", {})[area] = {**read, "titles": titles}
     return read
@@ -365,6 +375,7 @@ async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConne
                         for key, value in values.items()
                     },
                 }
+                | ({"hidden": read["hidden"][item]} if item in read.get("hidden", {}) else {})
                 for item, values in read["items"].items()
             },
         }

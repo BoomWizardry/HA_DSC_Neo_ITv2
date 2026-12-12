@@ -17,12 +17,16 @@ ANSWERS = {
     ((1, 6), 1): b"\x03", ((2, 6), 1): bytes([0xAD, 0x00]),
     ((804, 6, 1), 1): bytes([0x09, 0x24]), ((804, 6, 3), 1): b"\x03",
     ((804, 6, 16), 1): b"\x01",
+    # Zone 1: wireless door contact (options 1, 2 Reed Switch, 4).
+    ((804, 1, 1), 1): b"\x0b", ((804, 1, 3), 1): b"\x00", ((804, 1, 16), 1): b"\x03",
     ((861, 1), 1): b"\x03", ((861, 2), 1): b"\x04", ((861, 3), 1): b"\x06",
     ((861, 4), 1): b"\x16", ((861, 5), 1): b"\x10",
     ((5, 1), 4): bytes([15, 20, 20, 10]),
     ((851, 452), 1): b"\x14", ((851, 453), 1): b"\x04",
     ((851, 455), 4): bytes([10, 0, 0, 5]), ((851, 456), 2): bytes([0x0C, 0x00]),
 }
+
+ANSWERS_BACKUP: dict = {}
 
 
 class _Partition:
@@ -147,7 +151,20 @@ async def test_read_wireless_decodes_zone_6(hass, hass_ws_client, panel):
     }
     assert items["6"]["wl_device_options"]["value"] == [1, 4]
     assert items["6"]["wl_device_options"]["raw"] == "09 24"
-    # A wired zone has no wireless answer.
+    # Zone 1 is a door contact (Reed Switch).
+    assert items["1"]["wl_device_options"]["value"] == [1, 2, 4]
+
+
+async def test_a_zone_without_wireless_answers_shows_no_answer(hass, hass_ws_client, panel):
+    for address in ((804, 1, 1), (804, 1, 3), (804, 1, 16)):
+        ANSWERS_BACKUP[address] = ANSWERS.pop((address, 1))
+    try:
+        client = await hass_ws_client(hass)
+        session = await _session(client)
+        items = (await _call(client, "read", session_id=session, area="wireless"))["result"]["items"]
+    finally:
+        for address, data in ANSWERS_BACKUP.items():
+            ANSWERS[(address, 1)] = data
     assert items["1"]["wl_event_counter"] == {"value": None, "text": "no answer", "raw": None}
 
 
@@ -365,3 +382,32 @@ async def test_snapshot_rereads_areas_older_than_a_minute(
     # Only the stale area was read again; the fresh ones came from the session.
     assert panel.async_read_sections.await_count == reads_before + 1
     assert panel.async_read_sections.await_args.args[1] == [((5, 1), 4)]
+
+
+# --------------------------------------------------------------------------
+# Hidden settings
+# --------------------------------------------------------------------------
+
+
+async def test_event_counter_is_hidden_for_door_contacts_only(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    res = (await _call(client, "read", session_id=session, area="wireless"))["result"]
+
+    assert "wl_event_counter" not in res["items"]["1"]
+    assert res["hidden"] == {"1": ["wl_event_counter"]}
+    assert res["items"]["6"]["wl_event_counter"]["value"] == 1  # motion sensor keeps it
+
+
+async def test_snapshot_records_hidden_settings(hass, hass_ws_client, panel, snap_dir):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    name = (await _call(client, "snapshot", session_id=session))["result"]["name"]
+
+    content = json.loads((snap_dir / name).read_text(encoding="utf-8"))
+    door = content["areas"]["wireless"]["items"]["1"]
+    assert door["hidden"] == ["wl_event_counter"]
+    assert "wl_event_counter" not in door["settings"]
+    assert "hidden" not in content["areas"]["wireless"]["items"]["6"]

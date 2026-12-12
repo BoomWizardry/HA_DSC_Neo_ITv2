@@ -158,3 +158,7 @@ session that starts right after the previous exit with code 16, which is retried
 whose value differs ("before → after"), plus items present on one side only; read times and
 other metadata are ignored. Typical use: snapshot, change settings at the keypad, *Read from
 panel*, compare the snapshot with *Panel now*.
+
+**Hidden settings:** a few settings are hidden for some device kinds (for example the event
+counter on wireless door contacts); see
+[e7-panel-maintenance.md Section 10](e7-panel-maintenance.md#10-hidden-settings) for the list.
