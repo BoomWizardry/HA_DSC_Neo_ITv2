@@ -26,6 +26,7 @@ from typing import Any
 
 from .catalog_comms import COMMS_SETTINGS
 from .catalog_devices import DEVICE_SETTINGS
+from .catalog_more import MORE_SETTINGS
 from .catalog_partitions import PARTITION_SETTINGS
 from .catalog_pgm import PGM_SETTINGS
 from .catalog_system import SYSTEM_SETTINGS
@@ -45,6 +46,10 @@ AREA_LIST: tuple[Area, ...] = (
     Area("partitions", "Partitions", "mdi:home-group", "partitions"),
     Area("times", "Partition times", "mdi:timer-outline", "partitions",
          merged_into="partitions"),
+    Area("partition_reporting", "Partition call directions", "mdi:phone-outgoing-outline",
+         "partitions", locked=True, merged_into="partitions",
+         lock_note="Call directions are shown only, never writable from HA: they decide "
+                   "how alarms reach the monitoring station."),
     Area("users", "Users", "mdi:account-multiple", "users"),
     Area("system", "System", "mdi:cog-outline", "single", item_title="System"),
     Area("system_times", "System times", "mdi:timer-cog-outline", "single",
@@ -52,6 +57,12 @@ AREA_LIST: tuple[Area, ...] = (
     Area("pgm_system", "Main bell", "mdi:bullhorn-outline", "single",
          item_title="System", merged_into="system"),
     Area("pgm", "PGM outputs", "mdi:electric-switch", "pgm"),
+    Area("schedules", "PGM schedules", "mdi:calendar-clock", "schedules"),
+    Area("holidays", "Holidays", "mdi:calendar-star", "holidays"),
+    # [900] system information: a slot that answers is an enrolled module.
+    # Read before Keypads: the keypad list follows it.
+    Area("modules", "Modules", "mdi:expansion-card-variant", "modules", locked=True,
+         lock_note="System information is read-only on the panel itself."),
     Area("keypads", "Keypads", "mdi:dialpad", "keypads"),
     Area("wireless_system", "Wireless system", "mdi:radio-tower", "single",
          item_title="PowerG receiver"),
@@ -97,6 +108,7 @@ FORBIDDEN_SECTIONS: tuple[tuple[int, ...], ...] = (
     (851, 700), (851, 701),                 # Type 2 integration keys
     # Factory resets and lockout (user, 2026-12-12): not codes, but sections
     # that must never be touched in any phase, read or write.
+    (0, 999),                               # default labels (resets every label)
     (989,),                                 # default master code
     (990,),                                 # installer lockout enable/disable
     (991,), (992,), (993,), (994,), (995,),
@@ -321,7 +333,7 @@ _NOT_READ_KEYS = {n.key for n in NOT_READ_SETTINGS}
 
 ALL_SETTINGS: tuple[Setting, ...] = (
     *_BASE_CATALOG, *PARTITION_SETTINGS, *SYSTEM_SETTINGS, *PGM_SETTINGS, *DEVICE_SETTINGS,
-    *COMMS_SETTINGS, *USER_SETTINGS,
+    *COMMS_SETTINGS, *USER_SETTINGS, *MORE_SETTINGS,
 )
 CATALOG: tuple[Setting, ...] = tuple(s for s in ALL_SETTINGS if s.key not in _NOT_READ_KEYS)
 

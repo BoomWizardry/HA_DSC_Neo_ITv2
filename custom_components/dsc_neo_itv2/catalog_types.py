@@ -18,7 +18,9 @@ class Area:
     # Which items the area has: "zones" (enabled zones), "partitions"
     # (enabled partitions), "keypads", "pgm" (on-board PGM outputs),
     # "receivers" (monitoring receivers 1-4) or "single" (one item,
-    # `item_title`), "users" (programmed users, [*][5]).
+    # `item_title`), "users" (programmed users, [*][5]), "schedules"
+    # (PGM schedules 1-4), "holidays" (holiday groups 1-4), "modules"
+    # ([900] slots; after a read only the enrolled ones).
     items: str
     item_title: str = ""
     # Shown only, never offered for change (now or in phase 2).
@@ -51,7 +53,9 @@ class Setting:
     title: str
     area: str
     section: Callable[[int], tuple[int, ...]]
-    kind: str                   # "choice" | "number" | "bits" | "ip" | "hhmm"
+    # "choice" | "number" | "bits" | "ip" | "hhmm" | "text" | "label" | "hex"
+    # | "dates" | "version" (the last five decode to display strings)
+    kind: str
     size: int = 1               # bytes this setting occupies
     read_count: int = 1         # count to request (block reads)
     offset: int = 0             # position inside the returned block
@@ -77,6 +81,12 @@ class Setting:
         if self.kind == "text":
             # Labels: UTF-8 text, padding collapsed (empty answer = no label).
             return None if data is None else " ".join(data.decode("utf-8", "replace").split())
+        if self.kind in ("label", "hex", "dates", "version"):
+            if data is None:
+                return None
+            chunk = data[self.offset:self.offset + self.size] if self.size > 1 else data
+            return {"label": label_text, "hex": hex_digits, "dates": holiday_dates,
+                    "version": version_text}[self.kind](chunk)
         if data is None or len(data) < self.offset + 1:
             return None
         chunk = data[self.offset:self.offset + self.size]
@@ -110,8 +120,10 @@ class Setting:
             return "no answer"
         if self.kind == "hhmm":
             return "not used (99:99)" if value == "99:99" else value
-        if self.kind == "text":
+        if self.kind in ("text", "label"):
             return value or "(no name)"
+        if self.kind in ("hex", "dates", "version"):
+            return value or "none"
         if self.kind == "bits":
             assert self.bits is not None
             return ", ".join(self.bits[n] for n in value) or "none"
@@ -135,3 +147,39 @@ class Setting:
             if names is not None:
                 return ", ".join(names.get(n, f"Option {n}") for n in value) or "none"
         return self.describe(value)
+
+
+def label_text(data: bytes) -> str:
+    """A [000] label: UTF-16BE (NeoHub: 28 chars, 2 bytes each) or one byte
+    per character; spaces and padding collapsed. ⚠️ Which one the TL280
+    returns is checked on the first read: both are accepted."""
+    if len(data) >= 2 and len(data) % 2 == 0 and all(b == 0 for b in data[0::2]):
+        text = data.decode("utf-16-be", "replace")
+    else:
+        text = data.decode("latin-1")
+    text = "".join(c if c.isprintable() else " " for c in text)
+    return " ".join(text.split())
+
+
+def hex_digits(data: bytes) -> str:
+    """All hex digits (call waiting string: default DB70EF, D/E/F are
+    dialling symbols, so nothing is cut)."""
+    return data.hex().upper()
+
+
+def holiday_dates(data: bytes) -> str:
+    """Holiday dates, 3 bytes each as MM DD YY (BCD, keypad entry MMDDYY).
+    Unprogrammed entries (00 or FF month) are skipped. ⚠️ BCD assumed."""
+    out = []
+    for i in range(0, len(data) - 2, 3):
+        mm, dd, yy = (f"{b:02x}" for b in data[i:i + 3])
+        if mm in ("00", "ff") or not (mm.isdigit() and dd.isdigit() and yy.isdigit()):
+            continue
+        out.append(f"20{yy}-{mm}-{dd}")
+    return ", ".join(out)
+
+
+def version_text(data: bytes) -> str:
+    """[900] module information: raw bytes until the layout is confirmed
+    (model number, software version, hardware revision; "1234" = 12.34)."""
+    return data.hex(" ")

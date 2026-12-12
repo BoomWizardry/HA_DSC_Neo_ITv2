@@ -375,3 +375,52 @@ async def test_user_menu_session_uses_the_master_code_without_a_control_read(coo
     assert sent[0].access_code == "2468" and sent[0].read_write == 0
     assert not any(isinstance(x, SectionRead) for x in sent)
     assert isinstance(sent[-1], ConfigurationExit)
+
+
+async def test_probe_runs_each_group_in_its_own_way(coordinator):
+    from custom_components.dsc_neo_itv2 import probe
+    from custom_components.dsc_neo_itv2.dsc_itv2 import messages as m
+    from custom_components.dsc_neo_itv2.dsc_itv2.session import Notification
+
+    coord, connection = coordinator
+    section_reply = connection.send_message.side_effect
+
+    def notify(decoded):
+        asyncio.get_running_loop().call_soon(coord._handle_notification, Notification(
+            command=0, command_name=type(decoded).__name__, body=b"", decoded=decoded))
+
+    async def send_message(message):
+        await section_reply(message)
+        if isinstance(message, m.CommandRequestMessage) and isinstance(
+                message.request, m.ModuleStatusDoorChimeStatus):
+            notify(m.ModuleStatusDoorChimeStatus(raw_body=b"\x01\x01"))
+        elif isinstance(message, m.ConfigurationReadAutoArmTime):
+            notify(m.CommandResponse(command_sequence=0, response_code=16))
+
+    connection.send_message.side_effect = send_message
+    steps = probe.probe_steps()
+
+    replies = dict(zip((s.key for s in steps),
+                       await coord.async_probe("5555", "1234", steps, timeout=0.05),
+                       strict=True))
+
+    assert replies["door_chime"].raw_body == b"\x01\x01"
+    assert replies["auto_arm_uf"] == 16
+    assert replies["event_info"] is None
+    enters = [c for c in _sent(connection) if isinstance(c, ConfigurationEnter)]
+    assert [(e.programming_mode, e.access_code, e.read_write) for e in enters] == [
+        (2, "1234", 0), (0, "5555", 0)]       # user functions, then installer; read-only
+    assert not coord._msg_waiters
+
+
+async def test_probe_refuses_a_request_that_is_not_allowed(coordinator):
+    from custom_components.dsc_neo_itv2 import probe
+    from custom_components.dsc_neo_itv2.dsc_itv2 import messages as m
+
+    coord, connection = coordinator
+    bad = probe.ProbeStep("bad", "Write", probe.NO_SESSION,
+                          m.SectionWrite(command_sequence=0, section_address=(1, 1),
+                                         section_data=b"\x00"), m.SectionReadResponse)
+    with pytest.raises(ValueError):
+        await coord.async_probe("5555", "1234", [bad])
+    connection.send_message.assert_not_called()

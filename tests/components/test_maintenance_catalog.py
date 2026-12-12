@@ -136,14 +136,15 @@ def test_every_setting_is_safe_for_every_item():
 
     # Largest item number per item kind (HS2128 limits; sirens 16, keys 32).
     most = {"zones": 128, "partitions": 8, "keypads": 16, "pgm": 164, "receivers": 4,
-            "single": 1, "users": 1000}
+            "single": 1, "users": 1000, "schedules": 4, "holidays": 4, "modules": 524}
     most_none = {"wireless_sirens": 16, "wireless_keys": 32}
 
     keys = [s.key for s in CATALOG]
     assert len(keys) == len(set(keys)), "setting keys must be unique"
     for setting in CATALOG:
         assert setting.area in AREA_BY_KEY, setting.key
-        assert setting.kind in ("choice", "number", "bits", "ip", "hhmm", "text"), setting.key
+        assert setting.kind in ("choice", "number", "bits", "ip", "hhmm", "text", "label", "hex",
+                                "dates", "version"), setting.key
         meta = AREA_BY_KEY[setting.area]
         last = most_none[meta.key] if meta.items == "none" else most[meta.items]
         for item in range(1, last + 1):
@@ -248,3 +249,32 @@ def test_phone_numbers_show_not_programmed():
 @pytest.mark.parametrize("section", [989, 990, 991, 993, 996, 998, 999])
 def test_factory_reset_and_lockout_sections_are_forbidden(section):
     assert (section,) in FORBIDDEN_SECTIONS
+
+
+
+def test_default_labels_section_is_forbidden():
+    assert (0, 999) in FORBIDDEN_SECTIONS
+
+
+@pytest.mark.parametrize(("raw", "text"), [
+    ("004b00690074006300680065006e00200020", "Kitchen"),   # UTF-16BE (NeoHub)
+    ("4b69746368656e2020202020202020", "Kitchen"),           # one byte per character
+    ("", ""),
+])
+def test_labels_decode_utf16_or_plain(raw, text):
+    from custom_components.dsc_neo_itv2.catalog_types import label_text
+
+    assert label_text(bytes.fromhex(raw)) == text
+
+
+def test_holiday_dates_skip_unused_entries():
+    from custom_components.dsc_neo_itv2.catalog_types import holiday_dates
+
+    assert holiday_dates(bytes.fromhex("122526" "000000" "ffffff" "010127")) == (
+        "2026-12-25, 2027-01-01")
+
+
+def test_hex_strings_keep_every_digit():
+    from custom_components.dsc_neo_itv2.catalog_types import hex_digits
+
+    assert hex_digits(bytes.fromhex("db70ef")) == "DB70EF"

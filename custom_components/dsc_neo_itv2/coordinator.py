@@ -645,6 +645,53 @@ class DscNeoCoordinator:
             return await self._config_requests_session(
                 installer_code, requests, timeout, mode)
 
+    async def async_probe(
+        self, installer_code: str, master_code: str, steps: list[Any], *,
+        timeout: float = 3.0,
+    ) -> list[Any]:
+        """Run the read-only probe (``probe.probe_steps``); one reply per step.
+
+        Steps without a session are sent as plain status requests; the
+        others in one read-only session per menu (user functions with the
+        master code, installer programming with the installer code). A
+        session that fails gives its error string for each of its steps.
+        Every request is checked with ``probe.is_allowed`` first.
+        """
+        from .probe import MODES, NO_SESSION, is_allowed
+
+        for step in steps:
+            if not is_allowed(step.request):
+                raise ValueError(f"probe request not allowed: {step.key}")
+        self._check_maintenance_allowed()
+        results: dict[str, Any] = {}
+        plain = [s for s in steps if s.where == NO_SESSION]
+        if plain:
+            async with self._bypass_lock:
+                conn = self._require_connected()
+                loop = asyncio.get_running_loop()
+                for step in plain:
+                    future: asyncio.Future[Any] = loop.create_future()
+                    self._msg_waiters[step.reply] = future
+                    await conn.send_message(step.request)
+                    try:
+                        results[step.key] = await asyncio.wait_for(future, timeout)
+                    except TimeoutError:
+                        results[step.key] = None
+                    finally:
+                        self._msg_waiters.pop(step.reply, None)
+        for where, mode in MODES.items():
+            group = [s for s in steps if s.where == where]
+            if not group:
+                continue
+            code = master_code if where != "installer" else installer_code
+            try:
+                replies = await self.async_read_config(
+                    code, [(s.request, s.reply) for s in group], timeout=timeout, mode=mode)
+            except RuntimeError as err:
+                replies = [f"session failed: {err}"] * len(group)
+            results.update({s.key: r for s, r in zip(group, replies, strict=False)})
+        return [results.get(step.key) for step in steps]
+
     async def async_read_sections(
         self,
         installer_code: str,

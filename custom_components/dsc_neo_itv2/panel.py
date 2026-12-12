@@ -25,8 +25,10 @@ from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
+from .catalog_more import MODULE_SLOTS
 from .const import CONF_ENABLE_PANEL, CONF_INSTALLER_CODE, DEFAULT_ENABLE_PANEL, DOMAIN
 from .dsc_itv2.enums import ProgrammingMode
+from .dsc_itv2.messages import TROUBLE_GROUP_LABELS
 from .maintenance import zone_title
 from .maintenance_catalog import (
     ACCESS_CODE_LENGTH,
@@ -43,6 +45,7 @@ from .maintenance_catalog import (
     reads_for,
     settings_for,
 )
+from .probe import probe_steps, reply_record
 from .secure_box import WrongCodes, open_box, seal
 from .users import (
     DEFAULT_MAX_USERS,
@@ -166,8 +169,20 @@ def _items(coordinator: Any, area: str) -> list[dict[str, Any]]:
         enabled = getattr(coordinator, "partition_enabled", {}) or {}
         parts = sorted(p for p, on in enabled.items() if on is True) or [1]
         return [{"item": p, "title": f"Partition {p}"} for p in parts]
+    present = getattr(coordinator, "modules_present", None)
+    present = present if isinstance(present, list) else None
     if meta.items == "keypads":
-        return [{"item": 1, "title": "Keypad 1"}]
+        # Keypads enrolled per the last Modules read ([900][001]-[016]).
+        keypads = [m for m in present or [] if 1 <= m <= 16] or [1]
+        return [{"item": k, "title": f"Keypad {k}"} for k in keypads]
+    if meta.items == "schedules":
+        return [{"item": s, "title": f"Schedule {s}"} for s in range(1, 5)]
+    if meta.items == "holidays":
+        return [{"item": g, "title": f"Holiday group {g}"} for g in range(1, 5)]
+    if meta.items == "modules":
+        slots = dict(MODULE_SLOTS)
+        numbers = present if present is not None else list(slots)
+        return [{"item": m, "title": slots.get(m, f"Module {m}")} for m in numbers]
     if meta.items == "pgm":  # on-board outputs; module PGMs are not listed yet
         return [{"item": p, "title": f"PGM {p}"} for p in range(1, 5)]
     if meta.items == "none":
@@ -397,6 +412,12 @@ async def _read_area(
         # An area without items (nothing enrolled) needs no panel session.
         data = await coordinator.async_read_sections(session["code"], reads) if reads else []
         answers = dict(zip(reads, data, strict=False))
+        if AREA_BY_KEY[area].items == "modules" and wanted is None:
+            # A slot that answers is an enrolled module; keypads follow it.
+            items = [m for m in items if answers.get(((900, m), 1))]
+            coordinator.modules_present = items
+            titles = {m: titles[m] for m in items}
+            item_list = [{"item": m, "title": titles[m]} for m in items]
     result: dict[str, Any] = {}
     hidden: dict[str, list[str]] = {}
     for item in items:
@@ -702,6 +723,112 @@ async def ws_read_users(hass: HomeAssistant, connection: websocket_api.ActiveCon
     connection.send_result(msg["id"], result)
 
 
+PROBE_DIR = ("dsc_neo_itv2", "probes")
+
+
+def _status_view(coordinator: Any) -> dict[str, Any]:
+    """Live status the integration already receives (no panel session)."""
+    when = getattr(coordinator, "panel_datetime", None)
+    partitions = getattr(coordinator, "partitions", None)
+    partitions = partitions if isinstance(partitions, dict) else {}
+    zones = getattr(coordinator, "zones", None)
+    zones = zones if isinstance(zones, dict) else {}
+    trouble = getattr(getattr(coordinator, "trouble", None), "groups", None)
+    trouble = trouble if isinstance(trouble, dict) else {}
+    return {
+        "panel_time": when.isoformat() if isinstance(when, _dt.datetime) else None,
+        "partitions": [
+            {"partition": number, **{
+                name: getattr(p, attr, None) for name, attr in (
+                    ("label", "label"), ("armed", "is_armed"), ("arming_mode", "arming_mode"),
+                    ("ready", "is_ready"), ("alarm", "is_in_alarm"),
+                    ("alarm_memory", "is_alarm_in_memory"), ("trouble", "is_trouble"),
+                    ("door_chime", "is_door_chime_enabled"), ("bypassed", "is_bypassed"),
+                    ("last_user", "last_user_id"))
+            }}
+            for number, p in sorted(partitions.items())
+        ],
+        "zones_in_alarm": sorted(n for n, z in zones.items() if getattr(z, "is_alarm", False)),
+        "zones_trouble": sorted(
+            n for n, z in zones.items()
+            if any(getattr(z, a, False) for a in ("is_tamper", "is_trouble", "is_low_battery"))),
+        "trouble_groups": [
+            {"group": g, "name": TROUBLE_GROUP_LABELS.get(g, f"Trouble {g}"), "bits": v}
+            for g, v in sorted(trouble.items()) if v
+        ],
+    }
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/panel/status",
+    vol.Optional("entry_id"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_status(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+                    msg: dict[str, Any]) -> None:
+    """Clock, partition flags (alarm memory, troubles, chime) and troubles."""
+    _entry, coordinator = _coordinator(hass, msg.get("entry_id"))
+    if coordinator is None:
+        _error(connection, msg["id"], "not_found")
+        return
+    connection.send_result(msg["id"], _status_view(coordinator))
+
+
+def _write_probe(folder: Path, name: str, content: dict[str, Any]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(json.dumps(content, indent=2) + "\n", encoding="utf-8")
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/panel/probe",
+    vol.Required("session_id"): str,
+    vol.Required("code"): str,
+    vol.Required("master_code"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_probe(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+                   msg: dict[str, Any]) -> None:
+    """Read-only probe of the menus with unknown layouts (probe.py).
+
+    Sends reads and status requests only; the replies (raw bytes or
+    refusal codes, never codes) are returned and saved under
+    ``/config/dsc_neo_itv2/probes/`` for decoding.
+    """
+    session = _sessions(hass).get(msg["session_id"])
+    user_id = connection.user.id if connection.user else None
+    if session is None or session["user_id"] != user_id:
+        _error(connection, msg["id"], "no_session")
+        return
+    code, master = msg["code"].strip(), msg["master_code"].strip()
+    if not code:
+        _error(connection, msg["id"], "installer_code_needed")
+        return
+    if not master:
+        _error(connection, msg["id"], "master_code_needed")
+        return
+    _entry, coordinator = _coordinator(hass, session["entry_id"])
+    if coordinator is None:
+        _error(connection, msg["id"], "not_found")
+        return
+    steps = probe_steps()
+    try:
+        replies = await coordinator.async_probe(code, master, steps)
+    except RuntimeError as err:
+        _error(connection, msg["id"], _runtime_code(err))
+        return
+    rows = [reply_record(step, reply) for step, reply in zip(steps, replies, strict=True)]
+    now = _dt.datetime.now(_dt.UTC)
+    name = f"probe-{_dt.datetime.now():%Y%m%d-%H%M%S}.json"
+    await hass.async_add_executor_job(
+        _write_probe, Path(hass.config.path(*PROBE_DIR)), name,
+        {"taken_at": now.isoformat(), "rows": rows})
+    _LOGGER.info("DSC panel probe saved: %s (%d of %d answered)", name,
+                 sum(r["result"] == "answered" for r in rows), len(rows))
+    connection.send_result(msg["id"], {"name": name, "rows": rows})
+
+
 class CodesError(Exception):
     """A refused code read; ``code`` is the websocket error code."""
 
@@ -837,7 +964,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
         return
     for command in (ws_info, ws_start, ws_read, ws_snapshot, ws_snapshots,
                     ws_snapshot_get, ws_snapshot_unlock, ws_snapshot_delete,
-                    ws_read_users, ws_reveal_codes, ws_end):
+                    ws_read_users, ws_reveal_codes, ws_status, ws_probe, ws_end):
         websocket_api.async_register_command(hass, command)
     hass.data[_DATA_WS] = True
 

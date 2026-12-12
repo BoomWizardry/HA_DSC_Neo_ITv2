@@ -14,6 +14,7 @@ const TAB_ICONS = {
   times: "mdi:timer-outline",
   communicator: "mdi:access-point-network",
   snapshots: "mdi:content-save-outline",
+  status: "mdi:information-outline",
 };
 
 // Wireless door contact: MDI "door" moved left, plus the exact wave arcs of
@@ -162,6 +163,8 @@ class DscNeoPanel extends HTMLElement {
       if (e.target.id === "revealCode") this._revealCode = e.target.value;
       if (e.target.id === "revealMaster") this._revealMaster = e.target.value;
       if (e.target.id === "usersMaster") this._usersMaster = e.target.value;
+      if (e.target.id === "probeInstaller") this._probeInstaller = e.target.value;
+      if (e.target.id === "probeMaster") this._probeMaster = e.target.value;
       // Codes for secure snapshots: kept on the page object only, never in this.s.
       if (e.target.id === "snapInstaller") this._snapInstaller = e.target.value;
       if (e.target.id === "snapMaster") this._snapMaster = e.target.value;
@@ -263,10 +266,17 @@ class DscNeoPanel extends HTMLElement {
       const res = await this._ws("read", { session_id: session, area });
       if (run !== this.s.run || session !== this.s.session) return;
       this.s.reads[area] = res.items;
-      // Users: the panel tells which users are programmed (item list).
+      // Users / Modules: the panel tells which items exist (item list).
       if (res.item_list) {
         const a = this._area(area);
         if (a) a.items = res.item_list;
+        // Enrolled keypads ([900][001]-[016]) decide the Keypads cards.
+        const keypads = this._area("keypads");
+        if (area === "modules" && keypads) {
+          const found = res.item_list.filter((m) => m.item >= 1 && m.item <= 16)
+            .map((m) => ({ item: m.item, title: `Keypad ${m.item}` }));
+          if (found.length) keypads.items = found;
+        }
       }
       this.s.hidden = { ...(this.s.hidden || {}), [area]: res.hidden || {} };
       this.s.readAt = new Date(res.read_at);
@@ -329,6 +339,74 @@ class DscNeoPanel extends HTMLElement {
       return `<div class="head"><h2>Users</h2></div>${form}<p class="muted">No programmed users found.</p>`;
     }
     return form + this._itemsTab("users");
+  }
+
+  // ------------------------------------------------------------- status
+  // Live status the integration already receives ([*][2]/[*][3]/[*][4]
+  // flags, clock), plus the read-only probe for the menus whose reply
+  // layouts are unknown (event log, schedules, trouble detail, ...).
+
+  async _loadStatus() {
+    try {
+      this.s.status = await this._ws("status", { entry_id: this.s.info.entry_id });
+      this.s.statusError = "";
+    } catch (err) {
+      this.s.statusError = err.message || String(err);
+    }
+    this._render();
+  }
+
+  async _runProbe() {
+    const code = (this._probeInstaller || "").trim();
+    const master = (this._probeMaster || "").trim();
+    this._probeInstaller = ""; this._probeMaster = "";
+    if (!code || !master) { this.s.probeError = "Type the installer code and the master code."; this._render(); return; }
+    const session = this.s.session;
+    Object.assign(this.s, { probing: true, probeError: "" });
+    this._render();
+    try {
+      const res = await this._ws("probe", { session_id: session, code, master_code: master });
+      if (session !== this.s.session) return;
+      this.s.probe = res;
+    } catch (err) {
+      this.s.probeError = err.message || String(err);
+    }
+    this.s.probing = false;
+    this._render();
+  }
+
+  _statusTab() {
+    const s = this.s;
+    const st = s.status;
+    const yes = (v, on, off) => v === null || v === undefined ? "unknown" : v ? on : off;
+    const parts = st ? st.partitions.map((p) => `<div class="card"><span style="font-size:15px;font-weight:500">Partition ${p.partition}${p.label ? ` · ${esc(p.label)}` : ""}</span>
+      <div class="field"><span class="t">Armed</span><span>${yes(p.armed, "Armed", "Disarmed")}${p.last_user ? ` · last user ${p.last_user}` : ""}</span></div>
+      <div class="field"><span class="t">Ready</span><span>${yes(p.ready, "Ready", "Not ready")}</span></div>
+      <div class="field"><span class="t">Alarm memory [*][3]</span><span>${yes(p.alarm_memory, "Alarm in memory", "None")}${p.alarm ? " · in alarm now" : ""}</span></div>
+      <div class="field"><span class="t">Troubles [*][2]</span><span>${yes(p.trouble, "Trouble present", "None")}</span></div>
+      <div class="field"><span class="t">Door chime [*][4]</span><span>${yes(p.door_chime, "On", "Off")}</span></div>
+      <div class="field"><span class="t">Bypass</span><span>${yes(p.bypassed, "Zones bypassed", "None")}</span></div></div>`).join("") : "";
+    const sys = st ? `<div class="card"><span style="font-size:15px;font-weight:500">System</span>
+      <div class="field"><span class="t">Panel clock</span><span>${st.panel_time ? esc(new Date(st.panel_time).toLocaleString()) : "not received yet"}</span></div>
+      <div class="field"><span class="t">Trouble groups</span><span>${st.trouble_groups.length ? st.trouble_groups.map((g) => esc(g.name)).join(", ") : "none reported"}</span></div>
+      <div class="field"><span class="t">Zones in alarm</span><span>${st.zones_in_alarm.join(", ") || "none"}</span></div>
+      <div class="field"><span class="t">Zones with tamper, fault or low battery</span><span>${st.zones_trouble.join(", ") || "none"}</span></div></div>` : "";
+    const rows = s.probe ? s.probe.rows.map((r) => `<tr><td>${esc(r.title)}</td><td class="muted">${esc(r.where === "none" ? "status" : r.where === "user_functions" ? "[*][6]" : "[*][8]")}</td><td>${esc(r.result)}</td><td class="raw" style="word-break:break-all">${esc(r.reply || "")}</td></tr>`).join("") : "";
+    const busy = s.probing || s.info?.armed || s.plan.length;
+    return `<div class="head"><h2>Status</h2><button class="btn" data-action="status">Refresh</button></div>
+      ${s.statusError ? `<div class="banner err">${esc(s.statusError)}</div>` : ""}
+      <p class="muted">What the integration receives from the panel all the time: no installer session, nothing sent.</p>
+      <div class="grid wide">${sys}${parts}</div>
+      <div class="card" style="max-width:640px;min-height:0;margin-top:16px">
+        <span style="font-size:15px;font-weight:500">Read-only probe</span>
+        <span class="muted" style="line-height:1.5">The event log, auto-arm and late-to-open schedules, trouble detail, alarm memory and door chime use replies whose layout is not public. The probe sends only read and status requests (nothing that writes), in the keypad's [*][6] menu (master code) and in installer programming (installer code), and saves the raw replies so they can be decoded. Codes are used for this run only.</span>
+        <label class="field">Installer code<input id="probeInstaller" type="password" autocomplete="off" value="${esc(this._probeInstaller || "")}"></label>
+        <label class="field">Master code<input id="probeMaster" type="password" autocomplete="off" value="${esc(this._probeMaster || "")}"></label>
+        ${s.probeError ? `<div class="banner err" style="margin:0">${esc(s.probeError)}</div>` : ""}
+        <button class="btn pri" data-action="probe" style="align-self:flex-start" ${busy ? "disabled" : ""}>${s.probing ? "Probing…" : "Run read-only probe"}</button>
+        ${s.probe ? `<span class="muted">Saved as ${esc(s.probe.name)}: ${s.probe.rows.filter((r) => r.result === "answered").length} of ${s.probe.rows.length} answered.</span>
+          <table style="width:100%;border-collapse:collapse;font-size:13px"><tr><th align="left">Request</th><th align="left">Where</th><th align="left">Result</th><th align="left">Reply</th></tr>${rows}</table>` : ""}
+      </div>`;
   }
 
   async _rereadAll() {
@@ -481,6 +559,8 @@ class DscNeoPanel extends HTMLElement {
     this._clearUnlocked(false);
     this._snapInstaller = ""; this._snapMaster = "";
     this._usersMaster = ""; this.s.usersError = "";
+    this._probeInstaller = ""; this._probeMaster = "";
+    Object.assign(this.s, { probe: null, probeError: "", probing: false });
     const session = this.s.session;
     this.s.run++;
     Object.assign(this.s, {
@@ -504,6 +584,8 @@ class DscNeoPanel extends HTMLElement {
 
   _describe(setting, value) {
     if (value === null || value === undefined) return "no answer";
+    if (value === "" && (setting.kind === "label" || setting.kind === "text")) return "(no name)";
+    if (value === "" && ["hex", "dates", "version"].includes(setting.kind)) return "none";
     if (setting.kind === "bits") {
       const names = setting.bits.filter((b) => value.includes(b.value)).map((b) => b.label);
       return names.join(", ") || "none";
@@ -575,7 +657,10 @@ class DscNeoPanel extends HTMLElement {
     if (a === "start") this._start();
     else if (a === "end") this._end();
     else if (a === "reread") this._rereadAll();
-    else if (a === "tab") { this.s.tab = el.dataset.tab; this._render(); }
+    else if (a === "tab") {
+      this.s.tab = el.dataset.tab; this._render();
+      if (this.s.tab === "status") this._loadStatus();
+    }
     else if (a === "sel") { this.s.sel = Number(el.dataset.item); this._render(); }
     else if (a === "close") { this.s.sel = null; this._render(); }
     else if (a === "review") { this.s.review = !this.s.review; this._render(); }
@@ -583,6 +668,8 @@ class DscNeoPanel extends HTMLElement {
     else if (a === "snapshot") this._saveSnapshot();
     else if (a === "reveal") this._revealCodes();
     else if (a === "readusers") this._readUsers();
+    else if (a === "status") this._loadStatus();
+    else if (a === "probe") this._runProbe();
     else if (a === "unlockform") { this.s.unlockName = el.dataset.name; this.s.unlockError = ""; this._render(); }
     else if (a === "unlock") this._unlockSnapshot(el.dataset.name);
     else if (a === "hideunlocked") this._clearUnlocked(true);
@@ -899,10 +986,13 @@ class DscNeoPanel extends HTMLElement {
       </div></div>`;
     } else {
       // Areas merged into another tab (wireless is shown inside the zone cards).
-      const tabNames = [...info.areas.filter((a) => !a.merged_into && (a.items.length || a.area === "users")).map((a) => a.area), "snapshots", "codes"];
+      const tabNames = [...info.areas.filter((a) => !a.merged_into && (a.items.length || a.area === "users")).map((a) => a.area), "status", "snapshots", "codes"];
       const tabs = tabNames.map((t) => {
         if (t === "codes") {
           return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">Codes</span>${this._codes ? '<ha-icon icon="mdi:eye" style="--mdc-icon-size:16px;color:var(--warning-color,#ff9800)"></ha-icon>' : '<ha-icon icon="mdi:lock" style="--mdc-icon-size:16px;color:var(--secondary-text-color)"></ha-icon>'}</button>`;
+        }
+        if (t === "status") {
+          return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}" style="margin-top:12px"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">Status</span>${s.probing ? '<span class="spin sm"></span>' : ""}</button>`;
         }
         if (t === "snapshots") {
           const n = s.snapshots ? s.snapshots.length : "";
@@ -921,6 +1011,7 @@ class DscNeoPanel extends HTMLElement {
       const content = s.tab === "zones" ? this._zonesTab()
         : s.tab === "snapshots" ? this._snapshotsTab()
           : s.tab === "codes" ? this._codesTab()
+          : s.tab === "status" ? this._statusTab()
             : s.tab === "users" ? this._usersTab() : this._itemsTab(s.tab);
       const detail = s.tab === "zones" && s.sel !== null ? this._detail() : "";
       const changes = this._changes();

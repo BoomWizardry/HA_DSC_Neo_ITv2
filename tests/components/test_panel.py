@@ -336,9 +336,9 @@ async def test_non_admins_are_refused(hass, hass_ws_client, panel, hass_read_onl
 async def test_there_is_no_write_command():
     commands = [c for c in vars(panel_mod) if c.startswith("ws_")]
     assert sorted(commands) == [
-        "ws_end", "ws_info", "ws_read", "ws_read_users", "ws_reveal_codes",
+        "ws_end", "ws_info", "ws_probe", "ws_read", "ws_read_users", "ws_reveal_codes",
         "ws_snapshot", "ws_snapshot_delete", "ws_snapshot_get", "ws_snapshot_unlock",
-        "ws_snapshots", "ws_start",
+        "ws_snapshots", "ws_start", "ws_status",
     ]
 
 
@@ -996,3 +996,62 @@ async def test_a_full_read_of_a_few_minutes_is_not_read_again(
 
     assert msg["success"], msg
     assert panel.async_read_sections.await_count == reads_before
+
+
+async def test_status_shows_what_the_integration_receives(hass, hass_ws_client, panel):
+    from types import SimpleNamespace
+
+    panel.panel_datetime = panel_mod._dt.datetime(2026, 12, 12, 20, 0)
+    panel.partitions = {1: SimpleNamespace(
+        label="Home", is_armed=False, arming_mode=0, is_ready=True, is_in_alarm=False,
+        is_alarm_in_memory=True, is_trouble=True, is_door_chime_enabled=True,
+        is_bypassed=False, last_user_id=2)}
+    panel.zones = {3: SimpleNamespace(is_alarm=True, is_tamper=False, is_trouble=False,
+                                      is_low_battery=True)}
+    panel.trouble = SimpleNamespace(groups={2: 0x01, 4: 0})
+    client = await hass_ws_client(hass)
+
+    res = (await _call(client, "status"))["result"]
+
+    assert res["panel_time"] == "2026-12-12T20:00:00"
+    assert res["partitions"][0] | {} == {
+        "partition": 1, "label": "Home", "armed": False, "arming_mode": 0, "ready": True,
+        "alarm": False, "alarm_memory": True, "trouble": True, "door_chime": True,
+        "bypassed": False, "last_user": 2}
+    assert res["zones_in_alarm"] == [3]
+    assert res["zones_trouble"] == [3]
+    assert res["trouble_groups"] == [{"group": 2, "name": "Battery Trouble", "bits": 1}]
+
+
+async def test_probe_saves_rows_and_sends_only_allowed_requests(
+    hass, hass_ws_client, panel, tmp_path, monkeypatch,
+):
+    from custom_components.dsc_neo_itv2 import probe
+
+    monkeypatch.setattr(hass.config, "config_dir", str(tmp_path))
+    seen: list = []
+
+    async def fake_probe(code, master, steps):
+        seen.extend(steps)
+        assert all(probe.is_allowed(s.request) for s in steps)
+        return [1 if i % 2 else None for i, _s in enumerate(steps)]
+
+    panel.async_probe = AsyncMock(side_effect=fake_probe)
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    res = await _call(client, "probe", session_id=session, code="9999", master_code="2468")
+
+    assert res["success"], res
+    rows = res["result"]["rows"]
+    assert len(rows) == len(seen) == len(probe.probe_steps())
+    assert {r["result"] for r in rows} == {"no answer", "refused (code 1)"}
+    saved = tmp_path / "dsc_neo_itv2" / "probes" / res["result"]["name"]
+    assert json.loads(saved.read_text())["rows"] == rows
+
+
+async def test_probe_needs_both_codes(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    res = await _call(client, "probe", session_id=session, code="9999", master_code=" ")
+    assert res["error"]["code"] == "master_code_needed"

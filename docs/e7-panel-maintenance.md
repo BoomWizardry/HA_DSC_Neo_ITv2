@@ -415,3 +415,54 @@ cellular signal strength `[850]`.
 **Already covered:** the PGM output types 101-184 (choices of the PGM settings, all in the
 catalog), user authentication `[040]` (code or tag / code and tag), proximity tags (a user's code
 type).
+
+Second pass and build: [Section 14](#14-phase-1f-the-remaining-menus-read-only).
+
+## 14. Phase 1f: the remaining menus (read-only)
+
+The user asked to finish every menu before a release (2026-12-12). A second, complete pass over
+the manual's table of contents found sections the first coverage check had missed: daylight
+saving `[005][901]`/`[902]`, partition call directions `[311]`-`[318]`, virtual inputs `[560]`,
+PGM schedules `[601]`-`[604]`, holiday schedules `[711]`-`[714]`, and `[000][999]` default
+labels (added to `FORBIDDEN_SECTIONS`). All new settings are unverified (⚠️) until read on the
+panel. Code: `catalog_more.py`, `probe.py`, `panel/status`, `panel/probe`.
+
+**Built from known layouts (installer sections):**
+
+| Tab | Content | Source |
+|---|---|---|
+| System | System label, zone tamper/fault labels, event messages | `[000][100]`, `[051]`, `[052]`, `[064]`-`[067]` |
+| System (times) | Daylight saving begin/end: month, week, day, hour, change | `[005][901]`/`[902]` |
+| Partitions | Partition label, command output 1-4 labels; call directions (locked) | `[000][101]`-`[108]`, `[000][201]`-`[208]`, `[311]`-`[318]` |
+| Keypads | Keypad label; the cards follow the enrolled keypads from Modules | `[000][801]` |
+| Wireless system | HSM2HOST label | `[000][806]` |
+| Communicator (locked) | Alternate communicator label, call waiting string, virtual inputs 1-32 | `[000][815]`, `[304]`, `[560]` |
+| PGM schedules | Per schedule 1-4: label, intervals 1-4 (start, end, days, holiday groups) | `[000][601]`-`[604]`, `[601]`-`[604]` |
+| Holidays | Programmed dates per holiday group 1-4 | `[711]`-`[714]` (read in four blocks) |
+| Modules (locked) | Control panel and every module slot; a slot that answers is enrolled; raw model/version bytes | `[900]` |
+
+Labels are decoded as UTF-16BE (NeoHub) or one byte per character, whichever the panel sends.
+The call waiting string shows all hex digits (D, E and F are dialling symbols there).
+
+**Status tab (no session, nothing sent):** panel clock, per partition armed/ready, alarm memory
+(`[*][3]`), troubles present (`[*][2]`), door chime (`[*][4]`), bypass and last user; zones in
+alarm or with tamper/fault/low battery; trouble groups the panel reported. All from messages the
+integration already receives.
+
+**Read-only probe (Status tab):** the event log, auto-arm and late-to-open schedules, trouble
+detail, alarm memory detail, door chime and bus status have only placeholder layouts in the
+library and the ITv2 layouts are not public (NeoHub, the other forks and rmilecki's notes do not
+cover them; DSC keeps the protocol under NDA). The probe sends a few request shapes for each,
+without a session, in the user functions menu (`[*][6]`, master code) and in installer
+programming, and saves raw replies or refusal codes to `/config/dsc_neo_itv2/probes/`. Only
+commands in `probe.ALLOWED_PROBE_COMMANDS` (reads, logging reads, listed status requests) can
+be sent; tests check that none writes, controls, deletes or upgrades. Note from the original
+code: TL280 firmware 5.61 refused all four system-trouble queries with code 1, so trouble
+detail may not be readable at all.
+
+**Next:** read everything on the panel, check the new values at the keypad, run the probe,
+then decode the replies into Event log and Schedules (auto-arm, late to open) views.
+Coverage status after this phase (Section 13 table A): 3, 4, 6 built (labels, system info,
+modules); 2 partly (clock on Status, PGM schedules; auto-arm/late-to-open by probe); 5 partly
+(flags on Status; detail by probe); 1, 7 by probe; 8 on Status; 9, 10 not readable over ITv2
+as far as known; 11 built; 12 not applicable.
