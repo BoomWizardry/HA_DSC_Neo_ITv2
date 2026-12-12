@@ -448,7 +448,8 @@ async def test_pgm_attributes_get_names_for_the_pgm_type(hass, hass_ws_client, p
 CODE_ANSWERS = {
     ((6, 1), 1): bytes([0x12, 0x34, 0x56, 0x78]),
     ((301, 1), 1): bytes([0x01, 0x23, 0xFF, 0xFF]),
-    ((6, 2), 1): bytes([0x24, 0x68, 0xAA, 0xAA]),   # master code 2468 (4 digits)
+    ((6, 2), 1): bytes([0x24, 0x68, 0x55, 0x55]),   # master code 2468 + filler
+    ((41,), 1): b"\x00",                             # 4-digit access codes
 }
 
 
@@ -483,7 +484,9 @@ async def test_reveal_reads_the_code_sections_with_the_typed_code(
     assert msg["success"], msg
     args = code_panel.async_read_sections.await_args.args
     assert args[0] == "9999"
-    assert [r[0] for r in args[1]] == [c.address for c in panel_mod.CODE_SECTIONS]
+    assert [r[0] for r in args[1]] == [
+        *(c.address for c in panel_mod.CODE_SECTIONS), (41,)]
+    assert len(msg["result"]["codes"]) == len(panel_mod.CODE_SECTIONS)
     codes = {c["key"]: c["value"] for c in msg["result"]["codes"]}
     assert codes["installer_code"] == "12345678"
     assert codes["phone_1"] == "0123"          # F padding cut

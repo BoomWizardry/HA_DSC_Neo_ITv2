@@ -27,6 +27,7 @@ import voluptuous as vol
 from .const import CONF_INSTALLER_CODE, DOMAIN
 from .maintenance import zone_title
 from .maintenance_catalog import (
+    ACCESS_CODE_LENGTH,
     AREA_BY_KEY,
     AREA_TITLES,
     CODE_SECTIONS,
@@ -75,8 +76,9 @@ ERRORS = {
     "bad_name": "Unknown snapshot.",
     "master_code_needed": "Type the master code as well.",
     "wrong_master_code": "The master code does not match the panel. Nothing is shown.",
-    "master_code_unreadable": "The panel did not give the master code to the installer "
-    "session, so it cannot be checked. Nothing is shown.",
+    "master_code_unreadable": "The panel did not give the master code or the access code "
+    "length ([041]) to the installer session, so the master code cannot be checked. "
+    "Nothing is shown.",
     "reveal_locked": "Three wrong master codes: the Codes tab is locked until you start a "
     "new session.",
     "debug_logging": "Debug logging is on for the DSC integration or the websocket API: "
@@ -520,17 +522,21 @@ async def ws_reveal_codes(hass: HomeAssistant, connection: websocket_api.ActiveC
         _error(connection, msg["id"], "not_found")
         return
     reads = [(c.address, 1) for c in CODE_SECTIONS]
+    length_read = ((41,), 1)   # [041] access code digits, for the master check
     try:
-        data = await coordinator.async_read_sections(code, reads)
+        data = await coordinator.async_read_sections(code, [*reads, length_read])
     except RuntimeError as err:
         _error(connection, msg["id"], _runtime_code(err))
         return
+    length_raw = data[-1] if len(data) > len(reads) else None
+    data = data[: len(reads)]
+    digits = ACCESS_CODE_LENGTH.get(length_raw[0]) if length_raw else None
     stored_master = dict(zip(reads, data, strict=False)).get(((6, 2), 1))
-    if not stored_master:
+    if not stored_master or digits is None:
         del data
         _error(connection, msg["id"], "master_code_unreadable")
         return
-    if not access_code_matches(master, stored_master):
+    if not access_code_matches(master, stored_master, digits):
         session["reveal_failures"] = session.get("reveal_failures", 0) + 1
         _LOGGER.warning("Codes tab: wrong master code (%d of %d)",
                         session["reveal_failures"], REVEAL_MAX_FAILURES)

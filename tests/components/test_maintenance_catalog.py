@@ -202,19 +202,21 @@ def test_code_sections_are_all_never_read():
         assert c.kind in ("hex", "digits")
 
 
-@pytest.mark.parametrize(("typed", "raw", "ok"), [
-    ("2468", bytes([0x24, 0x68, 0xAA, 0xAA]), True),
-    ("2468", bytes([0x24, 0x68, 0xFF, 0xFF]), True),
-    ("2468", bytes([0x24, 0x68]), True),
-    ("24681357", bytes([0x24, 0x68, 0x13, 0x57]), True),
-    ("2469", bytes([0x24, 0x68, 0xAA, 0xAA]), False),
-    ("246813", bytes([0x24, 0x68, 0xAA, 0xAA]), False),
-    ("2468", bytes([0x24, 0x68, 0x13, 0x57]), False),     # 8-digit code, 4 typed
-    ("24a8", bytes([0x24, 0xA8, 0xAA, 0xAA]), False),
-    ("2468", None, False),
-    ("", bytes([0xAA, 0xAA]), False),
+@pytest.mark.parametrize(("typed", "raw", "digits", "ok"), [
+    ("2468", bytes([0x24, 0x68, 0xAA, 0xAA]), 4, True),
+    ("2468", bytes([0x24, 0x68, 0x55, 0x55]), 4, True),    # any filler
+    ("2468", bytes([0x24, 0x68, 0x13, 0x57]), 4, True),
+    ("24681357", bytes([0x24, 0x68, 0x13, 0x57]), 8, True),
+    ("246813", bytes([0x24, 0x68, 0x13, 0xAA]), 6, True),
+    ("2469", bytes([0x24, 0x68, 0xAA, 0xAA]), 4, False),
+    ("24681357", bytes([0x24, 0x68, 0x13, 0x57]), 4, False),  # too long
+    ("2468", bytes([0x24, 0x68, 0x13, 0x57]), 8, False),      # too short
+    ("24a8", bytes([0x24, 0xA8, 0xAA, 0xAA]), 4, False),
+    ("2468", None, 4, False),
+    ("2468", bytes([0x24, 0x68]), None, False),
+    ("2468", bytes([0x24]), 4, False),
 ])
-def test_access_code_matches(typed, raw, ok):
+def test_access_code_matches(typed, raw, digits, ok):
     from custom_components.dsc_neo_itv2.maintenance_catalog import access_code_matches
 
-    assert access_code_matches(typed, raw) is ok
+    assert access_code_matches(typed, raw, digits) is ok

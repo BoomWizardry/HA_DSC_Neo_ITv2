@@ -138,20 +138,25 @@ CODE_SECTIONS: tuple[CodeSection, ...] = (
 )
 
 
-def access_code_matches(typed: str, raw: bytes | None) -> bool:
+# [041] Access Code Digits: 00 = 4, 01 = 6, 02 = 8 digits.
+ACCESS_CODE_LENGTH = {0: 4, 1: 6, 2: 8}
+
+
+def access_code_matches(typed: str, raw: bytes | None, digits: int | None) -> bool:
     """True when ``typed`` is the access code stored in ``raw`` ([006][00x]).
 
-    The panel stores up to 8 digits, one per nibble; a 4- or 6-digit code
-    is followed by padding. Compared in constant time; the stored value is
-    never returned.
+    The panel keeps 8 digit places, one per nibble; with 4- or 6-digit codes
+    ([041], ``digits``) only the first places are the code and the rest is
+    filler (seen 2026-12-12: a 4-digit master code followed by 4 repeated
+    digits that are not A or F). The typed code must have exactly that many
+    digits. Compared in constant time; the stored value is never returned.
     """
-    if not raw or not typed.isdigit() or len(typed) not in (4, 6, 8):
+    if not raw or digits not in (4, 6, 8) or not typed.isdigit() or len(typed) != digits:
         return False
     stored = raw.hex().upper()
-    head, rest = stored[: len(typed)], stored[len(typed):]
-    if rest and len(set(rest)) != 1:   # padding is one repeated digit (A or F)
+    if len(stored) < digits:
         return False
-    return hmac.compare_digest(head, typed) and (not rest or rest[0] in "AF")
+    return hmac.compare_digest(stored[:digits], typed)
 
 
 def code_text(section: CodeSection, raw: bytes | None) -> str | None:
