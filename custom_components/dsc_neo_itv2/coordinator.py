@@ -9,6 +9,7 @@ One instance per HA config entry (one panel).
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import contextlib
 from dataclasses import dataclass
 import datetime as _dt
@@ -526,12 +527,15 @@ class DscNeoCoordinator:
     async def _config_requests_session(
         self,
         installer_code: str,
-        requests: list[tuple[Any, type]],
+        requests: list[tuple[Any, type]] | Callable[[list[Any]], tuple[Any, type] | None],
         timeout: float,
     ) -> list[Any]:
         """One read-only installer session sending configuration requests.
 
-        Each request is (message, expected reply type). Returns per request
+        ``requests`` is a list of (message, expected reply type), or a
+        planner called with the replies so far that returns the next
+        request or ``None`` to stop (for scans whose length depends on
+        the answers, such as the user menu). Returns per request
         the reply message, an ``int`` (the panel refused it with that
         CommandResponse code) or ``None`` (no answer). A control section
         read ([001][001]) goes first: no answer to it raises
@@ -566,9 +570,17 @@ class DscNeoCoordinator:
                         raise RuntimeError("no_answer") from err
                     finally:
                         self._section_waiters.pop((1, 1), None)
-                    for request, reply_type in requests:
-                        if not conn.is_open:
-                            break
+                    planned = list(requests) if not callable(requests) else None
+                    while conn.is_open:
+                        if planned is not None:
+                            if len(results) >= len(planned):
+                                break
+                            request, reply_type = planned[len(results)]
+                        else:
+                            step = requests(results)
+                            if step is None:
+                                break
+                            request, reply_type = step
                         future: asyncio.Future[Any] = loop.create_future()
                         self._msg_waiters[reply_type] = future
                         await conn.send_message(request)
@@ -585,6 +597,8 @@ class DscNeoCoordinator:
                             command_sequence=0, partition=1,
                         ))
                     self._last_config_exit = time.monotonic()
+            if callable(requests):
+                return results
             return results + [None] * (len(requests) - len(results))
         finally:
             self._last_session_codes = list(self._response_capture or [])
@@ -594,7 +608,7 @@ class DscNeoCoordinator:
     async def async_read_config(
         self,
         installer_code: str,
-        requests: list[tuple[Any, type]],
+        requests: list[tuple[Any, type]] | Callable[[list[Any]], tuple[Any, type] | None],
         *,
         timeout: float = 2.0,
     ) -> list[Any]:

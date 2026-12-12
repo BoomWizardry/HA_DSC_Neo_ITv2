@@ -108,7 +108,20 @@ def panel(hass: HomeAssistant, mock_config_entry):
     coordinator.user_labels = {}
 
     async def read_config(_code, requests, **_kwargs):
-        return [USER_REPLIES.get(type(req), lambda _r: None)(req) for req, _t in requests]
+        def answer(req):
+            return USER_REPLIES.get(type(req), lambda _r: None)(req)
+
+        if not callable(requests):
+            return [answer(req) for req, _t in requests]
+        replies: list = []
+        sent.clear()
+        while (step := requests(replies)) is not None:
+            sent.append(step[0])
+            replies.append(answer(step[0]))
+        return replies
+
+    sent: list = []
+    coordinator.sent_config = sent
 
     coordinator.async_read_config = AsyncMock(side_effect=read_config)
     mock_config_entry.add_to_hass(hass)
@@ -680,24 +693,44 @@ async def test_users_lists_programmed_users_with_names_and_roles(
     assert res["items"]["2"]["user_partitions"]["text"] == "Partition 1"
     assert res["items"]["2"]["user_label"]["text"] == "Alice"
     assert panel.panel_users == [1, 2, 3]
-    # No access code is read for the Users tab, and no section read is made.
-    sent = [type(r) for r, _t in panel.async_read_config.await_args.args[1]]
-    assert msg.AccessCodeReadRequest not in sent
+    # No access code is read for the Users tab; the scan stopped after
+    # user 3 and 11 empty users (code types for users 1-16, two batches).
+    sent = panel.sent_config
+    assert msg.AccessCodeReadRequest not in [type(r) for r in sent]
+    types = [r for r in sent if isinstance(r, msg.UserCodeConfigurationReadRequest)]
+    assert [(r.user_code_start, r.user_code_count) for r in types] == [(1, 8), (9, 8)]
+    attrs = [r for r in sent if isinstance(r, msg.AccessCodeAttributeReadRequest)]
+    assert [(r.access_code_start, r.access_code_count) for r in attrs] == [(1, 3)]
     info = (await _call(client, "info"))["result"]
     users = next(a for a in info["areas"] if a["area"] == "users")
     assert [i["item"] for i in users["items"]] == [1, 2, 3]
 
 
-async def test_users_without_code_types_shows_every_user(hass, hass_ws_client, panel):
+async def test_users_without_code_types_shows_the_first_users(
+    hass, hass_ws_client, panel, monkeypatch,
+):
+    monkeypatch.delitem(USER_REPLIES, msg.UserCodeConfigurationReadRequest)
     client = await hass_ws_client(hass)
     session = await _session(client)
-    panel.async_read_config.side_effect = None
-    panel.async_read_config.return_value = []
 
     res = (await _call(client, "read", session_id=session, area="users"))["result"]
 
-    assert len(res["item_list"]) == 95
+    assert [i["item"] for i in res["item_list"]] == list(range(1, 17))
     assert res["items"]["2"]["user_code_type"]["text"] == "no answer"
+    assert panel.panel_users is None
+
+
+async def test_a_programmed_user_after_a_gap_restarts_the_count(
+    hass, hass_ws_client, panel, monkeypatch,
+):
+    monkeypatch.setitem(_TYPES, 12, 1)    # 8 empty users (4-11), then user 12
+    monkeypatch.setitem(_TYPES, 30, 1)    # beyond 11 empty after 12: not found
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    res = (await _call(client, "read", session_id=session, area="users"))["result"]
+
+    assert [i["item"] for i in res["item_list"]] == [1, 2, 3, 12]
 
 
 async def test_codes_tab_adds_user_codes_after_both_codes(hass, hass_ws_client, code_panel):
@@ -724,4 +757,7 @@ async def test_a_wrong_master_code_reads_no_user_codes(hass, hass_ws_client, cod
     await _call(client, "reveal_codes", session_id=session, code="9999", master_code="1357")
 
     for call in code_panel.async_read_config.await_args_list:
-        assert all(type(r) is not msg.AccessCodeReadRequest for r, _t in call.args[1])
+        requests = call.args[1]
+        if not callable(requests):
+            assert all(type(r) is not msg.AccessCodeReadRequest for r, _t in requests)
+    assert msg.AccessCodeReadRequest not in [type(r) for r in code_panel.sent_config]

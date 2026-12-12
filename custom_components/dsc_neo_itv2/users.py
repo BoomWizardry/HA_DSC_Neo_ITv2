@@ -68,35 +68,103 @@ USER_SETTINGS: tuple[Setting, ...] = (
 )
 
 
-def _batches(count: int, size: int) -> list[tuple[int, int]]:
-    return [(start, min(size, count - start + 1)) for start in range(1, count + 1, size)]
+# The scan stops after the first empty user and EMPTY_RUN - 1 more empty
+# users in a row (user, 2026-12-12: "after the first not found user check
+# 10 more"); a programmed user in between starts the count again.
+EMPTY_RUN = 11
+TYPE_BATCH = 8
+# Without code types (the panel refused them) the first users are shown.
+FALLBACK_USERS = 16
 
 
-def user_requests(max_users: int) -> list[tuple[Any, type]]:
-    """Configuration requests for users 1..max_users (no access codes)."""
-    requests: list[tuple[Any, type]] = []
-    for request_type, reply_type in (
-        (UserCodeConfigurationReadRequest, UserCodeConfigurationReadResponse),
-        (AccessCodeAttributeReadRequest, AccessCodeAttributeReadResponse),
-        (AccessCodePartitionAssignmentReadRequest, AccessCodePartitionAssignmentReadResponse),
-    ):
-        for start, count in _batches(max_users, BATCH):
-            requests.append((request_type(command_sequence=0, **_range(request_type, start, count)),
-                             reply_type))
-    for start, count in _batches(max_users, LABEL_BATCH):
-        requests.append((CommandRequestMessage(
-            command_sequence=0,
-            request=NotificationLabelText(
-                collection=0xD9, start=start, end=start + count - 1, labels=(),
-            ),
-        ), NotificationLabelText))
-    return requests
+def _runs(users: list[int], size: int) -> list[tuple[int, int]]:
+    """Consecutive users grouped into (start, count) runs of at most ``size``."""
+    runs: list[tuple[int, int]] = []
+    for user in users:
+        if runs and runs[-1][0] + runs[-1][1] == user and runs[-1][1] < size:
+            runs[-1] = (runs[-1][0], runs[-1][1] + 1)
+        else:
+            runs.append((user, 1))
+    return runs
 
 
-def _range(request_type: type, start: int, count: int) -> dict[str, int]:
-    if request_type is UserCodeConfigurationReadRequest:
-        return {"user_code_start": start, "user_code_count": count}
-    return {"access_code_start": start, "access_code_count": count}
+class UserScan:
+    """Planner for ``coordinator.async_read_config``: the user menu, no codes.
+
+    First the code types from user 1 in batches, until EMPTY_RUN empty users
+    in a row (or the panel's last user); then names, partitions and
+    attributes for the programmed users only.
+    """
+
+    def __init__(self, max_users: int) -> None:
+        self.max_users = max_users
+        self.types: dict[int, int] = {}
+        self.programmed: list[int] = []
+        self.types_answered = False
+        self._next = 1
+        self._run = 0
+        self._done_types = False
+        self._details: list[tuple[Any, type]] | None = None
+        self._sent_types = 0
+
+    def __call__(self, replies: list[Any]) -> tuple[Any, type] | None:
+        if not self._done_types:
+            if self._sent_types and len(replies) == self._sent_types:
+                self._take_types(replies[-1])
+            if not self._done_types:
+                count = min(TYPE_BATCH, self.max_users - self._next + 1)
+                self._sent_types += 1
+                return (UserCodeConfigurationReadRequest(
+                    command_sequence=0, user_code_start=self._next, user_code_count=count,
+                ), UserCodeConfigurationReadResponse)
+        if self._details is None:
+            self._details = self._detail_requests()
+        index = len(replies) - self._sent_types
+        return self._details[index] if index < len(self._details) else None
+
+    def _take_types(self, reply: Any) -> None:
+        if not isinstance(reply, UserCodeConfigurationReadResponse):
+            self._done_types = True   # refused or no answer: fall back
+            return
+        self.types_answered = True
+        width = reply.data_width or 1
+        for i in range(reply.user_code_count):
+            raw = reply.code_types[i * width:(i + 1) * width]
+            if not raw:
+                break
+            user = reply.user_code_start + i
+            self.types[user] = raw[0]
+            if raw[0]:
+                self.programmed.append(user)
+                self._run = 0
+            else:
+                self._run += 1
+            if self._run >= EMPTY_RUN:
+                self._done_types = True
+                return
+        self._next = reply.user_code_start + reply.user_code_count
+        if self._next > self.max_users or not reply.user_code_count:
+            self._done_types = True
+
+    def _detail_requests(self) -> list[tuple[Any, type]]:
+        users = self.programmed if self.types_answered else list(
+            range(1, min(FALLBACK_USERS, self.max_users) + 1))
+        requests: list[tuple[Any, type]] = []
+        for start, count in _runs(users, BATCH):
+            requests.append((AccessCodeAttributeReadRequest(
+                command_sequence=0, access_code_start=start, access_code_count=count,
+            ), AccessCodeAttributeReadResponse))
+            requests.append((AccessCodePartitionAssignmentReadRequest(
+                command_sequence=0, access_code_start=start, access_code_count=count,
+            ), AccessCodePartitionAssignmentReadResponse))
+        for start, count in _runs(users, LABEL_BATCH):
+            requests.append((CommandRequestMessage(
+                command_sequence=0,
+                request=NotificationLabelText(
+                    collection=0xD9, start=start, end=start + count - 1, labels=(),
+                ),
+            ), NotificationLabelText))
+        return requests
 
 
 def _per_user(start: int, count: int, width: int, data: bytes) -> dict[int, bytes]:
@@ -137,16 +205,9 @@ def user_answers(replies: list[Any]) -> tuple[dict[tuple[tuple[int, ...], int], 
     return answers, refused
 
 
-def programmed_users(answers: dict[tuple[tuple[int, ...], int], bytes],
-                     max_users: int) -> list[int] | None:
-    """Users with a PIN or tag; None when the panel gave no code types."""
-    types = {
-        user: raw[0] for user in range(1, max_users + 1)
-        if (raw := answers.get(((_CODE_TYPE, user), 1)))
-    }
-    if not types:
-        return None
-    return sorted(user for user, kind in types.items() if kind)
+def answered_users(answers: dict[tuple[tuple[int, ...], int], bytes]) -> list[int]:
+    """Users with any answer (fallback list when code types were refused)."""
+    return sorted({address[1] for (address, _count) in answers})
 
 
 def user_title(user: int, label: str = "") -> str:

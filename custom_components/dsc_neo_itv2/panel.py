@@ -43,11 +43,11 @@ from .maintenance_catalog import (
 )
 from .users import (
     DEFAULT_MAX_USERS,
-    programmed_users,
+    UserScan,
+    answered_users,
     user_answers,
     user_code_requests,
     user_code_values,
-    user_requests,
     user_title,
 )
 
@@ -179,13 +179,16 @@ async def _user_answers(
 ) -> tuple[dict[tuple[tuple[int, ...], int], bytes], list[int] | None]:
     """Read the user menu; remember which users are programmed."""
     max_users = _max_users(coordinator)
-    replies = await coordinator.async_read_config(session["code"], user_requests(max_users))
+    scan = UserScan(max_users)
+    replies = await coordinator.async_read_config(session["code"], scan)
     answers, refused = user_answers(replies)
     if refused:
         _LOGGER.info("User menu reads refused by the panel: codes %s", sorted(set(refused)))
-    present = programmed_users(answers, max_users)
-    if present is not None:
+    if scan.types_answered:
+        present = scan.programmed
         coordinator.panel_users = present
+    else:   # no code types: show the users that answered at all
+        present = answered_users(answers)
     return answers, present
 
 

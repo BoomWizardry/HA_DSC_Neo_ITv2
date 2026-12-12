@@ -336,3 +336,24 @@ def test_user_labels_are_kept(coordinator):
         collection=0xD9, start=1, end=2, labels=("User 01         ", "Alice           ")))
 
     assert coord.user_labels == {1: "User 01", 2: "Alice"}
+
+
+async def test_config_requests_follow_a_planner(coordinator):
+    from custom_components.dsc_neo_itv2.dsc_itv2 import messages as m
+
+    coord, connection = coordinator
+    calls: list[int] = []
+
+    def plan(replies):
+        calls.append(len(replies))
+        if len(replies) == 2:
+            return None
+        return (m.AccessCodeAttributeReadRequest(
+            command_sequence=0, access_code_start=len(replies) + 1, access_code_count=1,
+        ), m.AccessCodeAttributeReadResponse)
+
+    replies = await coord.async_read_config("5555", plan, timeout=0.05)
+
+    assert replies == [None, None]
+    assert calls == [0, 1, 2]
+    assert isinstance(_sent(connection)[-1], ConfigurationExit)

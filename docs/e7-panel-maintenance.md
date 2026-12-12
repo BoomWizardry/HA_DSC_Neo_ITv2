@@ -336,7 +336,11 @@ memory, enrolled modules and devices. Still read-only.
 already broadcast these, the integration ignored them), code type (user code configuration,
 `0x073C`: not programmed / PIN / proximity tag), partitions (access code partition assignment,
 `0x0738`) and attributes (access code attributes, `0x0737`: supervisor, duress, bypass, remote
-access, bell squawk, one-time use). Only programmed users get a card; user 1 is the master code.
+access, bell squawk, one-time use). Only programmed users get a card; user 1 is the master code. The panel reports 500 possible
+users, so the read scans (user, 2026-12-12): code types from user 1 in batches of 8, stopping
+after the first empty user and 10 more empty users in a row (a programmed user in between starts
+the count again); names, partitions and attributes are then read for the programmed users only.
+If the panel refuses the code types, users 1-16 are shown with whatever answered.
 The coordinator's `async_read_config` runs these in one read-only installer session (control read
 first, one reply per request matched by message type, a panel refusal code or `None` per
 request). The answers use pseudo addresses (negative first number, never sent as a section
