@@ -131,6 +131,10 @@ sharing.
 
 ## DSC Panel sidebar page (read-only)
 
+The page is optional: **Show the DSC Panel page in the sidebar** is a checkbox in the setup's
+last step and under **Configure**. On by default (also for entries made before the option). Off:
+no sidebar entry and none of the page's commands; the alarm integration works as before.
+
 Since phase 1d the page shows every stored installer setting of the panel (zones, partitions,
 system options and times, main bell, PGM outputs, keypads, wireless system, TL280 communicator,
 reporting, receivers, zone reporting), all read-only; see

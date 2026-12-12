@@ -11,6 +11,7 @@ from homeassistant.data_entry_flow import FlowResultType, InvalidData
 import pytest
 
 from custom_components.dsc_neo_itv2.const import (
+    CONF_ENABLE_PANEL,
     CONF_ENCRYPTION_TYPE,
     CONF_HOST,
     CONF_INSTALLER_CODE,
@@ -114,8 +115,42 @@ async def test_a_full_install_creates_an_entry(
         CONF_INTEGRATION_ID: INTEGRATION_ID,
         CONF_ENCRYPTION_TYPE: 2,
         **GOOD_SECRETS,
+        CONF_ENABLE_PANEL: True,
     }
     assert len(mock_setup_entry.mock_calls) == 1
+
+
+async def test_the_dsc_panel_page_can_be_left_off_at_setup(
+    hass: HomeAssistant, mock_setup_entry, mock_preflight, mock_probe
+):
+    result = await start_flow(hass)
+    result = await advance_to_confirm(hass, result["flow_id"])
+    assert CONF_ENABLE_PANEL in [str(k) for k in result["data_schema"].schema]
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**GOOD_SECRETS, CONF_ENABLE_PANEL: False}
+    )
+    await hass.async_block_till_done()
+
+    assert result["data"][CONF_ENABLE_PANEL] is False
+
+
+async def test_the_dsc_panel_page_can_be_switched_off_in_options(
+    hass: HomeAssistant, mock_config_entry, mock_setup_entry
+):
+    mock_config_entry.add_to_hass(hass)
+    result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+    defaults = {str(k): k.default() for k in result["data_schema"].schema
+                if str(k) == CONF_ENABLE_PANEL}
+    assert defaults == {CONF_ENABLE_PANEL: True}   # older entries keep the page
+
+    result = await hass.config_entries.options.async_configure(result["flow_id"], {
+        CONF_TYPE2_KEY: mock_config_entry.data[CONF_TYPE2_KEY],
+        CONF_USER_PIN: "1234", CONF_INSTALLER_CODE: "5555", CONF_ENABLE_PANEL: False,
+    })
+    await hass.async_block_till_done()
+
+    assert mock_config_entry.data[CONF_ENABLE_PANEL] is False
 
 
 async def test_the_probe_is_given_the_configured_listener_address(

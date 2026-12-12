@@ -9,6 +9,7 @@ from homeassistant.core import HomeAssistant
 import pytest
 
 from custom_components.dsc_neo_itv2.const import (
+    CONF_ENABLE_PANEL,
     CONF_HOST,
     CONF_INSTALLER_CODE,
     CONF_INTEGRATION_ID,
@@ -199,3 +200,32 @@ async def test_the_entry_can_be_reloaded(
     assert mock_config_entry.state is ConfigEntryState.LOADED
     assert stub_coordinator.instance.async_stop.await_count == 1
     assert stub_coordinator.instance.async_start.await_count == 2
+
+
+
+# --------------------------------------------------------------------------
+# DSC Panel page: optional
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("data", "registered"), [
+    ({}, True),                            # entries from before the option
+    ({CONF_ENABLE_PANEL: True}, True),
+    ({CONF_ENABLE_PANEL: False}, False),
+])
+async def test_the_dsc_panel_page_follows_the_option(
+    hass: HomeAssistant, mock_config_entry, stub_coordinator, data, registered,
+):
+    mock_config_entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        mock_config_entry, data={**mock_config_entry.data, **data})
+    with patch("custom_components.dsc_neo_itv2.async_register_panel",
+               new=AsyncMock()) as register, \
+         patch("custom_components.dsc_neo_itv2.async_register_websocket") as websocket, \
+         patch("custom_components.dsc_neo_itv2.async_remove_panel") as remove:
+        assert await hass.config_entries.async_setup(mock_config_entry.entry_id)
+        await hass.async_block_till_done()
+
+    assert register.await_count == (1 if registered else 0)
+    assert websocket.call_count == (1 if registered else 0)
+    assert remove.call_count == (0 if registered else 1)

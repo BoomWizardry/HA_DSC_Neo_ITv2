@@ -33,6 +33,7 @@ from homeassistant.helpers.selector import (
 import voluptuous as vol
 
 from .const import (
+    CONF_ENABLE_PANEL,
     CONF_ENCRYPTION_TYPE,
     CONF_HOST,
     CONF_INSTALLER_CODE,
@@ -43,6 +44,7 @@ from .const import (
     CONF_TYPE1_KEY,
     CONF_TYPE2_KEY,
     CONF_USER_PIN,
+    DEFAULT_ENABLE_PANEL,
     DEFAULT_HOST,
     DEFAULT_INSTALLER_CODE,
     DEFAULT_PORT,
@@ -469,6 +471,7 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 CONF_INTEGRATION_ID: self._integration_id,
                 CONF_ENCRYPTION_TYPE: self._encryption_type,
                 **secrets,
+                CONF_ENABLE_PANEL: bool(user_input.get(CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL)),
             }
             if not errors:
                 if self._reconfigure_entry is not None:
@@ -487,9 +490,12 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         prefill: Mapping[str, Any] = user_input or current or {
             CONF_INSTALLER_CODE: DEFAULT_INSTALLER_CODE,
         }
+        panel_now = prefill.get(CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL)
         return self.async_show_form(
             step_id="confirm",
-            data_schema=_secrets_schema(prefill, self._encryption_type),
+            data_schema=_secrets_schema(prefill, self._encryption_type).extend({
+                vol.Required(CONF_ENABLE_PANEL, default=bool(panel_now)): bool,
+            }),
             errors=errors,
             description_placeholders={
                 "integration_id": self._integration_id,
@@ -537,6 +543,8 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
                     data={
                         **current, **secrets,
                         CONF_PIN_USE: pin_use, CONF_STAY_ARMING: stay_arming,
+                        CONF_ENABLE_PANEL: bool(
+                            user_input.get(CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL)),
                     },
                 )
                 return self.async_create_entry(title="", data={})
@@ -547,6 +555,8 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
         schema = schema.extend({
             vol.Required(CONF_PIN_USE, default=pin_use_now): _PIN_USE_SELECTOR,
             vol.Required(CONF_STAY_ARMING, default=stay_now): _STAY_ARMING_SELECTOR,
+            vol.Required(CONF_ENABLE_PANEL, default=bool(
+                (user_input or current).get(CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL))): bool,
         })
         return self.async_show_form(
             step_id="init",

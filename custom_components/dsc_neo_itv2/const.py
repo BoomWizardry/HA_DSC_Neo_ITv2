@@ -36,6 +36,10 @@ PIN_USES_DISARM = (PIN_USE_BOTH, PIN_USE_DISARM_ONLY)
 # keypad's [*][9] or an "Instant Stay" function key). Applies to the
 # alarm entity's arm_home and to arm_with_stored_pin mode "stay".
 CONF_STAY_ARMING = "stay_arming"
+# Show the DSC Panel sidebar page (installer settings, users, snapshots).
+# Missing on entries made before it existed: those keep the page (True).
+CONF_ENABLE_PANEL = "enable_panel"
+DEFAULT_ENABLE_PANEL = True
 STAY_ARMING_NORMAL = "normal"
 STAY_ARMING_NO_ENTRY_DELAY = "no_entry_delay"
 STAY_ARMINGS = (STAY_ARMING_NORMAL, STAY_ARMING_NO_ENTRY_DELAY)

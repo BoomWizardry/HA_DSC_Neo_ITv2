@@ -11,6 +11,7 @@ from homeassistant.helpers import config_validation as cv
 import voluptuous as vol
 
 from .const import (
+    CONF_ENABLE_PANEL,
     CONF_HOST,
     CONF_INSTALLER_CODE,
     CONF_INTEGRATION_ID,
@@ -19,6 +20,7 @@ from .const import (
     CONF_TYPE1_KEY,
     CONF_TYPE2_KEY,
     CONF_USER_PIN,
+    DEFAULT_ENABLE_PANEL,
     DEFAULT_HOST,
     DEFAULT_PORT,
     DEFAULT_TYPE2_KEY,
@@ -149,13 +151,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> bo
     # service handlers route via the ``entry_id`` parameter).
     _async_register_services(hass)
 
-    # DSC Panel sidebar page (E7 phase 1c): never blocks the alarm setup.
-    async_register_websocket(hass)
-    try:
-        await async_register_panel(hass)
-    except Exception:
-        _LOGGER.warning("DSC Panel sidebar page could not be registered", exc_info=True)
+    # DSC Panel sidebar page (E7): optional (setup and Configure checkbox),
+    # never blocks the alarm setup.
+    if entry.data.get(CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL):
+        async_register_websocket(hass)
+        try:
+            await async_register_panel(hass)
+        except Exception:
+            _LOGGER.warning("DSC Panel sidebar page could not be registered", exc_info=True)
+    elif not _panel_wanted(hass, entry.entry_id):
+        async_remove_panel(hass)
     return True
+
+
+def _panel_wanted(hass: HomeAssistant, except_entry: str) -> bool:
+    """Another loaded entry still wants the DSC Panel page."""
+    return any(
+        e.entry_id != except_entry and e.state is ConfigEntryState.LOADED
+        and e.data.get(CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL)
+        for e in hass.config_entries.async_entries(DOMAIN)
+    )
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: DscNeoConfigEntry) -> None:

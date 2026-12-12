@@ -913,3 +913,66 @@ async def test_deleting_a_snapshot(hass, hass_ws_client, panel, snap_dir):
     assert not (snap_dir / name).exists()
     for bad in (name, "../configuration.yaml", "snapshot-x.json"):
         assert (await _call(client, "snapshot_delete", name=bad))["error"]["code"] == "bad_name"
+
+
+async def test_a_secure_snapshot_does_not_read_fresh_areas_again(
+    hass, hass_ws_client, code_panel, snap_dir, fast_scrypt, monkeypatch,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    for area in PAGE_AREAS:
+        if area != "users":
+            await _call(client, "read", session_id=session, area=area)
+    before = code_panel.async_read_sections.await_count
+    real_read_codes = panel_mod._read_codes
+
+    async def slow_read_codes(*args, **kwargs):
+        # The codes take long: the clock moves past the 60 seconds.
+        result = await real_read_codes(*args, **kwargs)
+        later = panel_mod._dt.datetime.now(panel_mod._dt.UTC) + panel_mod._dt.timedelta(
+            seconds=90)
+        monkeypatch.setattr(panel_mod._dt, "datetime", _FrozenDatetime(later))
+        return result
+
+    monkeypatch.setattr(panel_mod, "_read_codes", slow_read_codes)
+
+    res = await _call(client, "snapshot", session_id=session, secure=True, code="9999",
+                      master_code="2468")
+
+    assert res["success"], res
+    # Only the codes session itself: no area was read again.
+    assert code_panel.async_read_sections.await_count == before + 1
+
+
+_REAL_DATETIME = panel_mod._dt.datetime
+
+
+class _FrozenDatetime:
+    """datetime stand-in whose now() is fixed (fromisoformat still works)."""
+
+    def __init__(self, now):
+        self._now = now
+
+    def now(self, tz=None):
+        return self._now
+
+    def fromisoformat(self, text):
+        return _REAL_DATETIME.fromisoformat(text)
+
+    def __getattr__(self, name):
+        return getattr(_REAL_DATETIME, name)
+
+
+
+async def test_the_page_commands_are_off_when_the_option_is_off(
+    hass, hass_ws_client, panel, mock_config_entry,
+):
+    from custom_components.dsc_neo_itv2.const import CONF_ENABLE_PANEL
+
+    hass.config_entries.async_update_entry(
+        mock_config_entry, data={**mock_config_entry.data, CONF_ENABLE_PANEL: False})
+    client = await hass_ws_client(hass)
+
+    assert (await _call(client, "info"))["error"]["code"] == "not_found"
+    assert (await _call(client, "start", code="4321"))["error"]["code"] == "not_found"
+    panel.async_read_sections.assert_not_called()

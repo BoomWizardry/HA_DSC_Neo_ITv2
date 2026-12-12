@@ -25,7 +25,7 @@ from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
-from .const import CONF_INSTALLER_CODE, DOMAIN
+from .const import CONF_ENABLE_PANEL, CONF_INSTALLER_CODE, DEFAULT_ENABLE_PANEL, DOMAIN
 from .dsc_itv2.enums import ProgrammingMode
 from .maintenance import zone_title
 from .maintenance_catalog import (
@@ -135,6 +135,7 @@ def _coordinator(hass: HomeAssistant, entry_id: str | None) -> tuple[Any, Any]:
     entries = [
         e for e in hass.config_entries.async_entries(DOMAIN)
         if getattr(e, "runtime_data", None) is not None
+        and e.data.get(CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL)
     ]
     if entry_id:
         entries = [e for e in entries if e.entry_id == entry_id]
@@ -483,6 +484,10 @@ async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConne
     if coordinator is None:
         _error(connection, msg["id"], "not_found")
         return
+    # The 60-second rule counts from the request: the secure reads below
+    # take a while and must not make the page's fresh reads look stale
+    # (2026-12-12: they did, and every area was read a second time).
+    now_utc = _dt.datetime.now(_dt.UTC)
     sealed: dict[str, Any] | None = None
     if msg["secure"]:
         code, master = msg["code"].strip(), msg["master_code"].strip()
@@ -499,7 +504,6 @@ async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConne
         sealed = await hass.async_add_executor_job(seal, code, master, {"codes": codes})
         del codes
     try:
-        now_utc = _dt.datetime.now(_dt.UTC)
         for area in PAGE_AREAS:
             if area in MASTER_CODE_AREAS:   # needs the master code: as last read
                 continue

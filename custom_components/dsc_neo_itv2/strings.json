@@ -20,7 +20,8 @@
           "type2_key": "Type 2 access code (32 hex chars)",
           "type1_key": "Type 1 access code (optional, 8 digits)",
           "user_pin": "Stored user PIN (optional)",
-          "installer_code": "Installer code (default 5555, optional but recommended)"
+          "installer_code": "Installer code (default 5555, optional but recommended)",
+          "enable_panel": "Show the DSC Panel page in the sidebar (installer settings, users, snapshots; read-only)"
         }
       },
       "reauth_confirm": {
@@ -67,7 +68,8 @@
           "user_pin": "Stored user PIN (optional)",
           "installer_code": "Installer code (optional)",
           "pin_use": "PIN use",
-          "stay_arming": "Stay arming"
+          "stay_arming": "Stay arming",
+          "enable_panel": "Show the DSC Panel page in the sidebar (installer settings, users, snapshots; read-only)"
         }
       }
     },
