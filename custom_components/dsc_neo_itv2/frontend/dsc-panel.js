@@ -34,7 +34,7 @@ const STYLE = `
 .warn{background:rgba(255,152,0,.15);color:var(--primary-text-color)}
 .err{background:rgba(219,68,55,.15)}
 .body{display:flex;flex-wrap:wrap;gap:24px;padding:20px 24px 24px;align-items:flex-start}
-.tabs{flex:1 1 200px;max-width:230px;display:flex;flex-direction:column;gap:4px}
+.tabs{flex:1 1 200px;max-width:230px;position:sticky;top:16px;display:flex;flex-direction:column;gap:4px}
 .tab{display:flex;align-items:center;gap:14px;width:100%;min-height:44px;padding:0 14px;box-sizing:border-box;border:0;border-radius:8px;background:none;color:var(--primary-text-color);font:inherit;font-size:14px;text-align:left;cursor:pointer}
 .tab:hover{background:var(--secondary-background-color)}
 .tab.on{background:rgba(var(--rgb-primary-color,3,169,244),.16);color:var(--primary-color)}
@@ -52,7 +52,7 @@ button.card{cursor:pointer}
 .ico{width:40px;height:40px;border-radius:20px;background:var(--secondary-background-color);color:var(--primary-color);display:flex;align-items:center;justify-content:center}
 .tag{font-size:12px;padding:3px 8px;border-radius:10px;background:var(--secondary-background-color);color:var(--secondary-text-color)}
 .changed{font-size:11px;font-weight:700;color:var(--warning-color,#ffa600)}
-.detail{flex:1 1 320px;max-width:400px;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:16px;padding:20px;box-sizing:border-box;display:flex;flex-direction:column;gap:18px}
+.detail{flex:1 1 320px;max-width:400px;position:sticky;top:16px;max-height:calc(100vh - 170px);overflow-y:auto;background:var(--card-background-color);border:1px solid var(--divider-color);border-radius:16px;padding:20px;box-sizing:border-box;display:flex;flex-direction:column;gap:18px}
 .field{display:flex;flex-direction:column;gap:6px;font-size:13px;color:var(--secondary-text-color)}
 .field .t{color:var(--primary-text-color);font-size:14px}
 .was{color:var(--warning-color,#ffa600);font-size:12px}
@@ -248,6 +248,16 @@ class DscNeoPanel extends HTMLElement {
     return !!values && Object.values(values).some((v) => v.value !== null);
   }
 
+  // Kind of zone for the icon: a wireless zone with option 2 (Reed Switch)
+  // on is a door/window contact; other wireless zones are motion sensors.
+  _zoneKind(zone) {
+    if (!this._isWireless(zone)) return { icon: "mdi:door", label: "wired zone" };
+    const options = this._read("wireless", zone, "wl_device_options")?.value || [];
+    return options.includes(2)
+      ? { icon: "mdi:door", label: "wireless door contact" }
+      : { icon: "mdi:motion-sensor", label: "wireless motion sensor" };
+  }
+
   _zoneChanged(zone) {
     return Object.keys(this.s.edits).some((k) => {
       const [area, item] = k.split("|");
@@ -333,12 +343,13 @@ class DscNeoPanel extends HTMLElement {
     const loading = this.s.loading.zones || this.s.loading.wireless;
     const cards = zones.items.map((z) => {
       const wireless = this._isWireless(z.item);
+      const kind = this._zoneKind(z.item);
       const type = this._read("zones", z.item, "zone_type");
       const typeText = type ? this._describe(zones.settings[0], this._value("zones", z.item, "zone_type")) : "…";
       const changed = this._zoneChanged(z.item);
       const cls = "card" + (this.s.sel === z.item ? " sel" : "") + (changed ? " chg" : "");
       return `<button class="${cls}" data-action="sel" data-item="${z.item}" aria-pressed="${this.s.sel === z.item}">
-        <div style="display:flex;align-items:center;gap:10px"><span class="ico"><ha-icon icon="${wireless ? "mdi:motion-sensor" : "mdi:door"}"></ha-icon></span>
+        <div style="display:flex;align-items:center;gap:10px"><span class="ico" title="${kind.label}"><ha-icon icon="${kind.icon}"></ha-icon></span>
         <span class="muted grow">Zone ${z.item}</span>${changed ? '<span class="changed">CHANGED</span>' : ""}</div>
         <span style="font-size:15px;font-weight:500">${esc(z.title)}</span>
         <div style="display:flex;flex-wrap:wrap;gap:6px"><span class="tag">${esc(typeText)}</span>${wireless ? '<span class="tag">Wireless</span>' : ""}</div>
@@ -354,14 +365,15 @@ class DscNeoPanel extends HTMLElement {
     const item = zones.items.find((z) => z.item === zone);
     if (!item) return "";
     const wireless = this._isWireless(zone);
+    const kind = this._zoneKind(zone);
     const wl = this._area("wireless");
     const wlPart = !this.s.reads.wireless
       ? `<div class="sep muted">Reading wireless settings…</div>`
       : wireless
-        ? `<div class="sep"><span style="display:flex;align-items:center;gap:8px;font-weight:500"><ha-icon icon="mdi:motion-sensor"></ha-icon>Wireless device</span>${wl.settings.map((s) => this._field("wireless", zone, s)).join("")}</div>`
+        ? `<div class="sep"><span style="display:flex;align-items:center;gap:8px;font-weight:500"><ha-icon icon="${kind.icon}"></ha-icon>Wireless device</span>${wl.settings.map((s) => this._field("wireless", zone, s)).join("")}</div>`
         : `<div class="sep muted">Wired zone: no wireless settings.</div>`;
     return `<aside class="detail" aria-label="Zone details">
-      <div style="display:flex;align-items:center;gap:10px"><div class="grow"><div class="muted">Zone ${zone} · ${wireless ? "wireless" : "wired"}</div>
+      <div style="display:flex;align-items:center;gap:10px"><div class="grow"><div class="muted">Zone ${zone} · ${kind.label}</div>
       <h2 style="margin:2px 0 0;font-size:19px;font-weight:500">${esc(item.title)}</h2></div>
       <button class="btn ghost" data-action="close" aria-label="Close zone details"><ha-icon icon="mdi:close"></ha-icon></button></div>
       ${zones.settings.map((s) => this._field("zones", zone, s)).join("")}
