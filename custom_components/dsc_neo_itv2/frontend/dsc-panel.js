@@ -76,6 +76,9 @@ select.chg,input.chg{border-color:var(--warning-color,#ffa600)}
 .start{display:flex;justify-content:center;padding:48px 24px}
 .start .card{max-width:440px;width:100%;gap:18px;padding:32px;min-height:0}
 .wrap{min-height:100vh;display:flex;flex-direction:column}
+.wait{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border-radius:10px;background:rgba(255,152,0,.12);font-size:13px;line-height:1.5}
+.spin{flex:0 0 18px;width:18px;height:18px;margin-top:1px;border-radius:50%;border:2px solid var(--divider-color);border-top-color:var(--warning-color,#ffa600);animation:spin 1s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 .grow{flex-grow:1}
 `;
 
@@ -421,6 +424,10 @@ class DscNeoPanel extends HTMLElement {
       <button class="btn" data-action="reread" ${info?.armed || Object.keys(s.loading).length ? "disabled" : ""}><ha-icon icon="mdi:refresh"></ha-icon>Read from panel</button>
       <button class="btn ghost" data-action="end">End session</button>` : ""}</div>`;
     const error = s.error ? `<div class="banner err">${esc(s.error)}</div>` : "";
+    const waitNote = info && !connected ? `<div class="wait" role="status"><span class="spin" aria-hidden="true"></span><span>
+      <b>Waiting for the panel to connect${info.connection_state === "handshaking" ? " (handshake in progress)" : ""}.</b>
+      The TL280 communicator dials in to Home Assistant by itself; after a restart of Home Assistant or the panel this can take a few minutes.
+      Please be patient: this page checks every 10 seconds and the button becomes available once the panel is connected.</span></div>` : "";
     let main = "";
     if (!info) {
       main = `<div class="start"><span class="muted">Loading…</span></div>`;
@@ -431,7 +438,8 @@ class DscNeoPanel extends HTMLElement {
         <p style="margin:0;line-height:1.5" class="muted">Reads installer settings from the panel and shows them like the keypad's installer menu. The panel must be disarmed. Nothing is written to the panel.</p>
         <label class="field">Installer code<input id="code" type="password" autocomplete="off" placeholder="${info.has_stored_code ? "Leave empty to use the stored code" : "Type the installer code"}" value="${esc(s.code)}"></label>
         <span class="muted" style="font-size:12px">Held in memory for this visit only. Never stored, never logged.</span>
-        <button class="btn pri" data-action="start" style="align-self:flex-start" ${info.armed || !connected || s.busy ? "disabled" : ""}>${s.busy ? "Checking…" : "Start read-only session"}</button>
+        ${waitNote}
+        <button class="btn pri" data-action="start" style="align-self:flex-start" ${info.armed || !connected || s.busy ? "disabled" : ""}>${s.busy ? "Checking…" : connected ? "Start read-only session" : "Waiting for the panel…"}</button>
       </div></div>`;
     } else {
       const tabs = ["zones", "keypads", "times", "communicator"].map((t) => {
@@ -444,7 +452,7 @@ class DscNeoPanel extends HTMLElement {
       const changes = this._changes();
       const review = s.review ? `<div class="review"><h2 style="margin:0;font-size:16px;font-weight:500">Review changes</h2>
         ${changes.length ? changes.map((c) => `<div class="change"><span style="flex:1 1 160px">${esc(c.where)}</span><span style="flex:2 1 260px" class="muted">${esc(c.what)}: ${esc(c.from)} → <span class="was" style="font-size:14px">${esc(c.to)}</span></span><button class="btn ghost" data-action="undo" data-k="${esc(c.k)}"><ha-icon icon="mdi:undo"></ha-icon>Undo</button></div>`).join("") : '<p class="muted" style="margin:0">No changes: everything matches the panel.</p>'}</div>` : "";
-      main = `${info.armed ? '<div class="banner warn">The system is armed. Values are shown as last read; reading and changes are blocked until it is disarmed.</div>' : '<div class="banner info">Read-only session. Changes show in the bar below; saving to the panel comes in phase 2.</div>'}
+      main = `${waitNote ? `<div style="margin:16px 24px 0">${waitNote}</div>` : ""}${info.armed ? '<div class="banner warn">The system is armed. Values are shown as last read; reading and changes are blocked until it is disarmed.</div>' : '<div class="banner info">Read-only session. Changes show in the bar below; saving to the panel comes in phase 2.</div>'}
         <div class="body grow"><div class="tabs" role="tablist" aria-label="Installer sections">${tabs}</div>
         <section class="content">${content}</section>${detail}</div>
         <div class="bar">${review}<div class="line"><span class="grow"><span class="was" style="font-size:14px;font-weight:700">${changes.length}</span> ${changes.length === 1 ? "change" : "changes"} not on the panel</span>
