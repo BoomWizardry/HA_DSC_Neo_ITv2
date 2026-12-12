@@ -11,6 +11,13 @@ const TAB_ICONS = {
   communicator: "mdi:access-point-network",
 };
 
+// Wireless door contact: MDI "door" moved left, plus the exact wave arcs of
+// MDI "motion-sensor", so both wireless icons look the same.
+const WIRELESS_DOOR_SVG = '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">'
+  + '<path transform="translate(-4 0)" d="M8,3C6.89,3 6,3.89 6,5V21H18V5C18,3.89 17.11,3 16,3H8M8,5H16V19H8V5M13,11V13H15V11H13Z"/>'
+  + '<path d="M15.67,1A7.33,7.33 0 0,0 23,8.33V7A6,6 0 0,1 17,1H15.67M18.33,1C18.33,3.58 20.42,5.67 23,5.67V4.33'
+  + 'C21.16,4.33 19.67,2.84 19.67,1H18.33M21,1A2,2 0 0,0 23,3V1H21"/></svg>';
+
 const esc = (v) =>
   String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const sameValue = (a, b) =>
@@ -49,8 +56,7 @@ button.card{cursor:pointer}
 .card.sel{border-color:var(--primary-color)}
 .card.chg{border-color:var(--warning-color,#ffa600)}
 .card.sel.chg{border-color:var(--primary-color);box-shadow:0 0 0 2px var(--warning-color,#ffa600)}
-.wicon{position:relative;display:inline-flex}
-.wicon .wl{position:absolute;top:-3px;right:-4px;--mdc-icon-size:13px;transform:rotate(45deg)}
+.wicon{display:inline-flex}
 .ico{width:40px;height:40px;border-radius:20px;background:var(--secondary-background-color);color:var(--primary-color);display:flex;align-items:center;justify-content:center}
 .tag{font-size:12px;padding:3px 8px;border-radius:10px;background:var(--secondary-background-color);color:var(--secondary-text-color)}
 .changed{font-size:11px;font-weight:700;color:var(--warning-color,#ffa600)}
@@ -263,10 +269,9 @@ class DscNeoPanel extends HTMLElement {
       : { icon: "mdi:motion-sensor", label: "wireless motion sensor", waves: false };
   }
 
-  // The motion icon has its own waves; a wireless door gets small ones added.
+  // The motion icon has its own waves; a wireless door uses the same waves.
   _kindIcon(kind) {
-    const waves = kind.waves ? '<ha-icon class="wl" icon="mdi:wifi"></ha-icon>' : "";
-    return `<span class="wicon"><ha-icon icon="${kind.icon}"></ha-icon>${waves}</span>`;
+    return `<span class="wicon">${kind.waves ? WIRELESS_DOOR_SVG : `<ha-icon icon="${kind.icon}"></ha-icon>`}</span>`;
   }
 
   _zoneChanged(zone) {
