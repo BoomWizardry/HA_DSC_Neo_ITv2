@@ -160,6 +160,7 @@ class DscNeoPanel extends HTMLElement {
     this.shadowRoot.addEventListener("input", (e) => {
       if (e.target.id === "code") this.s.code = e.target.value;
       if (e.target.id === "revealCode") this._revealCode = e.target.value;
+      if (e.target.id === "revealMaster") this._revealMaster = e.target.value;
     });
   }
 
@@ -625,11 +626,14 @@ class DscNeoPanel extends HTMLElement {
 
   async _revealCodes() {
     const code = (this._revealCode || "").trim();
-    this._revealCode = "";
-    if (!code) { this.s.codesError = "Type the installer code."; this._render(); return; }
+    const master = (this._revealMaster || "").trim();
+    this._revealCode = ""; this._revealMaster = "";
+    if (!code || !master) {
+      this.s.codesError = "Type the installer code and the master code."; this._render(); return;
+    }
     this.s.codesBusy = true; this.s.codesError = ""; this._render();
     try {
-      const res = await this._ws("reveal_codes", { session_id: this.s.session, code });
+      const res = await this._ws("reveal_codes", { session_id: this.s.session, code, master_code: master });
       this._codes = res.codes;
       this._codesShown = new Set();
       this._codesUntil = new Date(Date.now() + CODES_SHOW_MS);
@@ -644,18 +648,19 @@ class DscNeoPanel extends HTMLElement {
 
   _clearCodes(render) {
     clearTimeout(this._codesTimer);
-    this._codes = null; this._codesShown = null; this._codesUntil = null; this._revealCode = "";
+    this._codes = null; this._codesShown = null; this._codesUntil = null; this._revealCode = ""; this._revealMaster = "";
     if (render) this._render();
   }
 
   _codesTab() {
     const s = this.s;
     const head = `<h2 style="margin:0 0 4px;font-size:18px;font-weight:500">Codes (never read)</h2>
-      <p class="muted" style="margin:0 0 16px;line-height:1.5">Access codes, phone numbers, account codes, DLS/SA codes and the TL280 integration ID and keys. They are not part of the session, snapshots or compare. Showing them needs the installer code again; values stay masked until tapped and clear after ${CODES_SHOW_MS / 60000} minutes.</p>`;
+      <p class="muted" style="margin:0 0 16px;line-height:1.5">Access codes, phone numbers, account codes, DLS/SA codes and the TL280 integration ID and keys. They are not part of the session, snapshots or compare. Showing them needs the installer code and the master code; values stay masked until tapped and clear after ${CODES_SHOW_MS / 60000} minutes.</p>`;
     if (!this._codes) {
       return `${head}<div class="card" style="max-width:440px;min-height:0">
         <label class="field">Installer code<input id="revealCode" type="password" autocomplete="off" placeholder="Type the installer code" value="${esc(this._revealCode || "")}"></label>
-        <span class="muted" style="font-size:12px">Checked by the panel. Not stored, not logged. Refused while debug logging is on.</span>
+        <label class="field">Master code<input id="revealMaster" type="password" autocomplete="off" placeholder="Type the master code" value="${esc(this._revealMaster || "")}"></label>
+        <span class="muted" style="font-size:12px">The panel checks the installer code; Home Assistant compares the master code with the panel's. Not stored, not logged. Three wrong master codes lock this tab until a new session. Refused while debug logging is on.</span>
         ${s.codesError ? `<div class="banner err" style="margin:0">${esc(s.codesError)}</div>` : ""}
         <button class="btn pri" data-action="reveal" style="align-self:flex-start" ${s.info?.armed || s.plan.length || s.codesBusy ? "disabled" : ""}>${s.codesBusy ? "Checking…" : "Verify and show"}</button></div>`;
     }

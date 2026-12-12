@@ -219,7 +219,10 @@ snapshot and compare, but the page's **Codes** tab can show them on demand
 (`panel/reveal_codes`, list `CODE_SECTIONS` in `maintenance_catalog.py`; a test keeps it inside
 `FORBIDDEN_SECTIONS`). Safeguards: an open session of the same admin user; the installer code
 **typed again** (the stored code is never used) and checked by the panel when it opens the
-installer session; refused while debug logging is on for the integration or the websocket API
+installer session; **and the master code** (user, 2026-12-12), which HA compares in constant time
+with `[006][002]` read in the same session: on a mismatch nothing is sent, three mismatches lock
+the tab until a new session, and if the panel withholds `[006][002]` from the installer session
+the tab says so and shows nothing; refused while debug logging is on for the integration or the websocket API
 (either would write the values to HA's log); the answer is sent once and not kept in the
 session, snapshots or logs (one INFO line without values); on the page the values live outside
 the page state, stay masked until tapped and are wiped after 2 minutes, on End session and when

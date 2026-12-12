@@ -138,7 +138,7 @@ reporting, receivers, zone reporting), all read-only; see
 Settings marked ⚠️ are not yet compared with the keypad. A full read takes a few minutes.
 
 The **Codes** tab shows the sections that are never read otherwise (access codes, phone numbers,
-account codes, DLS/SA codes, TL280 integration ID and keys). It asks for the installer code again,
+account codes, DLS/SA codes, TL280 integration ID and keys). It asks for the installer code and the master code (three wrong master codes lock it until a new session),
 refuses while debug logging is on, keeps values masked until tapped and clears them after
 2 minutes. They never go into a snapshot.
 

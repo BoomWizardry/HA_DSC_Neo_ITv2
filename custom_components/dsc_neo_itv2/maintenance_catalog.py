@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+import hmac
 from typing import Any
 
 from .catalog_comms import COMMS_SETTINGS
@@ -135,6 +136,22 @@ CODE_SECTIONS: tuple[CodeSection, ...] = (
     CodeSection("tl280_type2_key_2", "TL280 Type 2 key 2", (851, 701), "hex",
                 "TL280 [851][701]"),
 )
+
+
+def access_code_matches(typed: str, raw: bytes | None) -> bool:
+    """True when ``typed`` is the access code stored in ``raw`` ([006][00x]).
+
+    The panel stores up to 8 digits, one per nibble; a 4- or 6-digit code
+    is followed by padding. Compared in constant time; the stored value is
+    never returned.
+    """
+    if not raw or not typed.isdigit() or len(typed) not in (4, 6, 8):
+        return False
+    stored = raw.hex().upper()
+    head, rest = stored[: len(typed)], stored[len(typed):]
+    if rest and len(set(rest)) != 1:   # padding is one repeated digit (A or F)
+        return False
+    return hmac.compare_digest(head, typed) and (not rest or rest[0] in "AF")
 
 
 def code_text(section: CodeSection, raw: bytes | None) -> str | None:

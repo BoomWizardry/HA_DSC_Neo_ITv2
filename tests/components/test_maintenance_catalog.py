@@ -200,3 +200,21 @@ def test_code_sections_are_all_never_read():
     for c in CODE_SECTIONS:
         assert any(c.address[: len(f)] == f for f in FORBIDDEN_SECTIONS), c.key
         assert c.kind in ("hex", "digits")
+
+
+@pytest.mark.parametrize(("typed", "raw", "ok"), [
+    ("2468", bytes([0x24, 0x68, 0xAA, 0xAA]), True),
+    ("2468", bytes([0x24, 0x68, 0xFF, 0xFF]), True),
+    ("2468", bytes([0x24, 0x68]), True),
+    ("24681357", bytes([0x24, 0x68, 0x13, 0x57]), True),
+    ("2469", bytes([0x24, 0x68, 0xAA, 0xAA]), False),
+    ("246813", bytes([0x24, 0x68, 0xAA, 0xAA]), False),
+    ("2468", bytes([0x24, 0x68, 0x13, 0x57]), False),     # 8-digit code, 4 typed
+    ("24a8", bytes([0x24, 0xA8, 0xAA, 0xAA]), False),
+    ("2468", None, False),
+    ("", bytes([0xAA, 0xAA]), False),
+])
+def test_access_code_matches(typed, raw, ok):
+    from custom_components.dsc_neo_itv2.maintenance_catalog import access_code_matches
+
+    assert access_code_matches(typed, raw) is ok

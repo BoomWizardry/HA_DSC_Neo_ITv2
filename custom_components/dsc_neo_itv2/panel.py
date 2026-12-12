@@ -34,6 +34,7 @@ from .maintenance_catalog import (
     LOCKED_AREAS,
     PAGE_AREAS,
     Setting,
+    access_code_matches,
     code_text,
     hidden_keys,
     reads_for,
@@ -59,6 +60,8 @@ SNAPSHOT_DIR = (DOMAIN, "snapshots")  # under HA's config folder (in HA backups)
 SNAPSHOT_FORMAT = "dsc_neo_itv2.snapshot/1"
 # A snapshot never stores a read older than this: such areas are read again.
 SNAPSHOT_MAX_AGE = _dt.timedelta(seconds=60)
+# Wrong master codes before the Codes tab locks for the session.
+REVEAL_MAX_FAILURES = 3
 _SNAPSHOT_NAME = re.compile(r"^snapshot-\d{8}-\d{6}\.json$")
 
 ERRORS = {
@@ -70,6 +73,12 @@ ERRORS = {
     "no_session": "The session has ended. Start a new one.",
     "not_found": "The DSC integration is not loaded.",
     "bad_name": "Unknown snapshot.",
+    "master_code_needed": "Type the master code as well.",
+    "wrong_master_code": "The master code does not match the panel. Nothing is shown.",
+    "master_code_unreadable": "The panel did not give the master code to the installer "
+    "session, so it cannot be checked. Nothing is shown.",
+    "reveal_locked": "Three wrong master codes: the Codes tab is locked until you start a "
+    "new session.",
     "debug_logging": "Debug logging is on for the DSC integration or the websocket API: "
     "it would write the codes to Home Assistant's log. Set it back to warning first.",
 }
@@ -472,6 +481,7 @@ async def ws_snapshot_get(hass: HomeAssistant, connection: websocket_api.ActiveC
     vol.Required("type"): f"{DOMAIN}/panel/reveal_codes",
     vol.Required("session_id"): str,
     vol.Required("code"): str,
+    vol.Required("master_code"): str,
 })
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -481,7 +491,9 @@ async def ws_reveal_codes(hass: HomeAssistant, connection: websocket_api.ActiveC
 
     Needs an open session of the same user and the installer code typed
     again (never the stored one): the panel checks it when it opens the
-    installer session. The values are only sent back: not kept in the
+    installer session. The master code too: HA compares it with the panel's
+    ``[006][002]`` read in the same session and sends nothing on a mismatch;
+    three mismatches lock the Codes tab for the session. The values are only sent back: not kept in the
     session, not in snapshots, not logged. Refused while debug logging is on.
     """
     session = _sessions(hass).get(msg["session_id"])
@@ -489,9 +501,16 @@ async def ws_reveal_codes(hass: HomeAssistant, connection: websocket_api.ActiveC
     if session is None or session["user_id"] != user_id:
         _error(connection, msg["id"], "no_session")
         return
+    if session.get("reveal_failures", 0) >= REVEAL_MAX_FAILURES:
+        _error(connection, msg["id"], "reveal_locked")
+        return
     code = msg["code"].strip()
+    master = msg["master_code"].strip()
     if not code:
         _error(connection, msg["id"], "installer_code_needed")
+        return
+    if not master:
+        _error(connection, msg["id"], "master_code_needed")
         return
     if _debug_logging_on():
         _error(connection, msg["id"], "debug_logging")
@@ -506,6 +525,20 @@ async def ws_reveal_codes(hass: HomeAssistant, connection: websocket_api.ActiveC
     except RuntimeError as err:
         _error(connection, msg["id"], _runtime_code(err))
         return
+    stored_master = dict(zip(reads, data, strict=False)).get(((6, 2), 1))
+    if not stored_master:
+        del data
+        _error(connection, msg["id"], "master_code_unreadable")
+        return
+    if not access_code_matches(master, stored_master):
+        session["reveal_failures"] = session.get("reveal_failures", 0) + 1
+        _LOGGER.warning("Codes tab: wrong master code (%d of %d)",
+                        session["reveal_failures"], REVEAL_MAX_FAILURES)
+        del data, stored_master
+        _error(connection, msg["id"], "reveal_locked"
+               if session["reveal_failures"] >= REVEAL_MAX_FAILURES else "wrong_master_code")
+        return
+    session["reveal_failures"] = 0
     _LOGGER.info("Code sections revealed on the DSC Panel page (values not logged)")
     connection.send_result(msg["id"], {"codes": [
         {"key": c.key, "title": c.title, "source": c.source, "value": code_text(c, raw)}

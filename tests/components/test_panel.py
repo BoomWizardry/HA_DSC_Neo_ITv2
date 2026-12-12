@@ -448,6 +448,7 @@ async def test_pgm_attributes_get_names_for_the_pgm_type(hass, hass_ws_client, p
 CODE_ANSWERS = {
     ((6, 1), 1): bytes([0x12, 0x34, 0x56, 0x78]),
     ((301, 1), 1): bytes([0x01, 0x23, 0xFF, 0xFF]),
+    ((6, 2), 1): bytes([0x24, 0x68, 0xAA, 0xAA]),   # master code 2468 (4 digits)
 }
 
 
@@ -465,7 +466,7 @@ async def test_reveal_needs_the_code_typed_again(hass, hass_ws_client, code_pane
     session = await _session(client)
     before = code_panel.async_read_sections.await_count
 
-    msg = await _call(client, "reveal_codes", session_id=session, code="  ")
+    msg = await _call(client, "reveal_codes", session_id=session, code="  ", master_code="2468")
 
     assert msg["error"]["code"] == "installer_code_needed"
     assert code_panel.async_read_sections.await_count == before
@@ -477,7 +478,7 @@ async def test_reveal_reads_the_code_sections_with_the_typed_code(
     client = await hass_ws_client(hass)
     session = await _session(client, code="4321")
 
-    msg = await _call(client, "reveal_codes", session_id=session, code="9999")
+    msg = await _call(client, "reveal_codes", session_id=session, code="9999", master_code="2468")
 
     assert msg["success"], msg
     args = code_panel.async_read_sections.await_args.args
@@ -486,7 +487,7 @@ async def test_reveal_reads_the_code_sections_with_the_typed_code(
     codes = {c["key"]: c["value"] for c in msg["result"]["codes"]}
     assert codes["installer_code"] == "12345678"
     assert codes["phone_1"] == "0123"          # F padding cut
-    assert codes["master_code"] is None        # no answer
+    assert codes["maintenance_code"] is None   # no answer
 
 
 async def test_a_wrong_code_reveals_nothing(hass, hass_ws_client, code_panel):
@@ -494,7 +495,7 @@ async def test_a_wrong_code_reveals_nothing(hass, hass_ws_client, code_panel):
     session = await _session(client)
     code_panel.async_read_sections.side_effect = RuntimeError("no_answer")
 
-    msg = await _call(client, "reveal_codes", session_id=session, code="0000")
+    msg = await _call(client, "reveal_codes", session_id=session, code="0000", master_code="2468")
 
     assert msg["error"]["code"] == "no_answer"
 
@@ -502,7 +503,7 @@ async def test_a_wrong_code_reveals_nothing(hass, hass_ws_client, code_panel):
 async def test_reveal_needs_a_session(hass, hass_ws_client, code_panel):
     client = await hass_ws_client(hass)
 
-    msg = await _call(client, "reveal_codes", session_id="nope", code="1234")
+    msg = await _call(client, "reveal_codes", session_id="nope", code="1234", master_code="2468")
 
     assert msg["error"]["code"] == "no_session"
     code_panel.async_read_sections.assert_not_called()
@@ -521,7 +522,8 @@ async def test_reveal_refused_while_debug_logging(hass, hass_ws_client, code_pan
     old = log.level
     log.setLevel(logging.DEBUG)
     try:
-        msg = await _call(client, "reveal_codes", session_id=session, code="1234")
+        msg = await _call(client, "reveal_codes", session_id=session, code="1234",
+                          master_code="2468")
     finally:
         log.setLevel(old)
 
@@ -534,7 +536,7 @@ async def test_revealed_codes_stay_out_of_session_and_snapshot(
 ):
     client = await hass_ws_client(hass)
     session = await _session(client)
-    assert (await _call(client, "reveal_codes", session_id=session, code="9999"))["success"]
+    assert (await _call(client, "reveal_codes", session_id=session, code="9999", master_code="2468"))["success"]
 
     stored = json.dumps(hass.data[panel_mod._DATA_SESSIONS][session], default=str)
     assert "12345678" not in stored and "9999" not in stored
@@ -542,3 +544,50 @@ async def test_revealed_codes_stay_out_of_session_and_snapshot(
     assert msg["success"], msg
     content = next(snap_dir.iterdir()).read_text("utf-8")
     assert "12345678" not in content and "0123" not in content
+
+
+async def test_reveal_needs_the_master_code(hass, hass_ws_client, code_panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    before = code_panel.async_read_sections.await_count
+
+    msg = await _call(client, "reveal_codes", session_id=session, code="9999", master_code="")
+
+    assert msg["error"]["code"] == "master_code_needed"
+    assert code_panel.async_read_sections.await_count == before
+
+
+async def test_a_wrong_master_code_shows_nothing_and_locks_after_three(
+    hass, hass_ws_client, code_panel,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    for attempt in (1, 2, 3):
+        msg = await _call(client, "reveal_codes", session_id=session, code="9999",
+                          master_code="1357")
+        assert "result" not in msg or msg["result"] is None
+        assert msg["error"]["code"] == ("reveal_locked" if attempt == 3
+                                        else "wrong_master_code")
+    before = code_panel.async_read_sections.await_count
+    msg = await _call(client, "reveal_codes", session_id=session, code="9999",
+                      master_code="2468")
+
+    assert msg["error"]["code"] == "reveal_locked"
+    assert code_panel.async_read_sections.await_count == before
+    # A new session starts unlocked.
+    session2 = await _session(client)
+    msg = await _call(client, "reveal_codes", session_id=session2, code="9999",
+                      master_code="2468")
+    assert msg["success"], msg
+
+
+async def test_a_master_code_without_answer_shows_nothing(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    msg = await _call(client, "reveal_codes", session_id=session, code="9999",
+                      master_code="2468")
+
+    assert msg["error"]["code"] == "master_code_unreadable"
+    assert hass.data[panel_mod._DATA_SESSIONS][session].get("reveal_failures", 0) == 0
