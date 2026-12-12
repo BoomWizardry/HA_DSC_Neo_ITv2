@@ -14,9 +14,9 @@ in HA, and later (phase 2) made from HA. One area at a time, never "all settings
 | Phase | What | Writes? |
 |---|---|---|
 | 1 (done) | Fixed screens: zone types, keypad function keys, partition times; read-only probe | never |
-| 1b | **Menu tree + data-driven catalog**, read-only, area by area (Section 5) | never |
-| 2 | Save enabled per area, after that area is verified read-only | yes, per rules in Section 7 |
-| 3 (optional) | Own HA page with **tabs** (custom panel) instead of Configure menus | as phase 2 |
+| 1b (done) | **Menu tree + data-driven catalog**, read-only, area by area (Section 5) | never |
+| 1c | **DSC Panel sidebar page** (custom panel + websocket API) over the same catalog, read-only (Section 9) | never |
+| 2 | Save enabled per area, after that area is verified read-only, on the sidebar page | yes, per rules in Section 7 |
 
 ## 3. What the probe proved (2026-12-12, HS2064 E, TL280 V05.03)
 
@@ -141,4 +141,60 @@ appear.
   keypad before its ⚠️ is removed.
 * Labels: reading works via `NotificationLabelText`; writing labels is a different message
   (phase 2 research).
-* Phase 3 (tabs) only if the Configure menus feel limiting: needs a custom panel + websocket API.
+* ~~Phase 3 (tabs)~~: moved forward as phase 1c (Section 9): the user found the Configure
+  dialogs fiddly (2026-12-12).
+
+## 9. Phase 1c: DSC Panel sidebar page
+
+Decided 2026-12-12 after using phase 1b on the panel: the options-flow dialogs (radio button +
+Submit per step, no icons, one item at a time) are too fiddly for maintenance work.
+
+**Mockup:** clickable design (private artifact "DSC Panel page mockup", owner only), with the
+real zones, function keys, times and TL280 values. To be reviewed by the user before any code.
+
+**Page**
+
+* Sidebar entry **DSC Panel** (shield icon), **admin only**, registered by the integration when
+  it loads (`panel_custom` / `frontend.async_register_built_in_panel`), removed on unload.
+* Header: connection, armed state, time of the last read, *Read from panel*, *End session*.
+* Start screen: installer code (held in the backend session for this visit only, never stored
+  or logged), *Start read-only session*. Armed: everything read-only with a banner, no reads.
+* Tabs with icons: **Zones** (cards: door / motion icon, name, type, PG4914 badge, "changed"
+  mark; a click opens a side panel with type `[001]`, attributes `[002]` as toggle chips, and
+  for wireless zones `[804]` active while disarmed, event counter, device options 1-8),
+  **Keypads** (`[861]` function keys), **System times** (`[005]`, with a one-line meaning per
+  delay), **Communicator** (TL280 `[851]` shown only, lock icon, never writable).
+* Changes bar at the bottom: count, *Review changes* (list "before → after" with Undo per
+  change), *Discard all*, *Save to panel* disabled until phase 2.
+
+**Backend (websocket commands, admin only)**
+
+* `dsc_neo_itv2/maintenance/start` (code) → session id; `…/catalog` (areas, settings, names,
+  verified flags from `maintenance_catalog.py`); `…/read` (area, items) → decoded values + raw;
+  `…/end`. Reuse `coordinator.async_read_sections` / `async_read_maintenance` and
+  `_check_maintenance_allowed`; `FORBIDDEN_SECTIONS` stays enforced in the backend.
+* Pending edits live in the page only (phase 1c writes nothing); the backend has no write
+  command until phase 2.
+
+**Frontend**
+
+* One JavaScript web component (Lit, bundled into one file under `frontend/`), HA's own
+  components and theme variables (dark/light), MDI icons. No build step on the HA box.
+
+**Tests**
+
+* pytest for the websocket commands (admin check, code never echoed or stored, armed refusal,
+  forbidden sections, decode); the page is checked in the browser on the real panel.
+
+**Growth (user, 2026-12-12):** the tab list grows with each catalog area until the page covers
+the installer programming the user needs without DLS. Tabs stay in the keypad's section order
+and get groups once there are more than ~8 (e.g. *System*: options, times, codes-free settings;
+*Devices*: zones, wireless, keypads, modules; *Outputs*: PGMs; *Communication*: TL280, read-only;
+*Logs*: event buffer, troubles). Not planned: firmware updates, module enrolment and anything
+touching access codes (DLS or the keypad stay the tool for those). **Configuration snapshot**
+(accepted 2026-12-12): a read-only button saves all catalog areas to a JSON file in HA's config
+folder (no codes), to compare before and after keypad changes; being under `/config`, it is in
+the daily HA backups.
+
+**Old maintenance menu:** stays until the page works on the panel; then the options flow keeps
+only a hint pointing to the sidebar page.
