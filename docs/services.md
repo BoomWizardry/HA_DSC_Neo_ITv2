@@ -130,7 +130,7 @@ Raises `HomeAssistantError` if no installer code is configured for the entry.
 ## `dsc_neo_itv2.arm_with_stored_pin`
 
 Arm a partition with the user PIN stored under **Configure**, whatever
-**PIN use** says (1.0.7+). Meant for automations that confirm the
+**PIN use** says (1.1.0+). Meant for automations that confirm the
 request themselves, for example a phone notification whose action needs
 Face ID. Anyone who can call actions can arm with it.
 
@@ -151,7 +151,7 @@ data:
 
 ## `dsc_neo_itv2.disarm_with_stored_pin`
 
-The counterpart of `arm_with_stored_pin` (1.0.7+): disarm with the stored user
+The counterpart of `arm_with_stored_pin` (1.1.0+): disarm with the stored user
 PIN whatever **PIN use** says, for automations that confirmed the request
 themselves. Fields `entry_id` (required) and `partition` (default `1`). Fails with
 a validation error when no user PIN is stored.
