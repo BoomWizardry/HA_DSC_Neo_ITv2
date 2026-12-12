@@ -260,3 +260,79 @@ async def test_read_sections_puts_a_control_read_first(coordinator):
     reads = [m.section_address for m in _sent(connection) if isinstance(m, SectionRead)]
     assert reads == [(1, 1), (804, 6, 3), (5, 1)]
     assert data == [None, bytes([30, 45, 120, 10])]
+
+
+# --- Configuration requests (users, schedules): read-only session -------------
+
+
+async def test_config_requests_match_replies_by_type(coordinator):
+    from custom_components.dsc_neo_itv2.dsc_itv2 import messages as m
+    from custom_components.dsc_neo_itv2.dsc_itv2.session import Notification
+
+    coord, connection = coordinator
+    section_reply = connection.send_message.side_effect
+
+    def notify(decoded):
+        asyncio.get_running_loop().call_soon(coord._handle_notification, Notification(
+            command=0, command_name=type(decoded).__name__, body=b"", decoded=decoded))
+
+    async def send_message(message):
+        await section_reply(message)
+        if isinstance(message, m.AccessCodeAttributeReadRequest):
+            notify(m.AccessCodeAttributeReadResponse(
+                access_code_start=1, access_code_count=2, data_width=1,
+                attributes=bytes([1, 0])))
+        elif isinstance(message, m.UserCodeConfigurationReadRequest):
+            notify(m.CommandResponse(command_sequence=0, response_code=1))
+
+    connection.send_message.side_effect = send_message
+    requests = [
+        (m.AccessCodeAttributeReadRequest(command_sequence=0, access_code_start=1,
+                                          access_code_count=2),
+         m.AccessCodeAttributeReadResponse),
+        (m.UserCodeConfigurationReadRequest(command_sequence=0, user_code_start=1,
+                                            user_code_count=2),
+         m.UserCodeConfigurationReadResponse),
+        (m.AccessCodePartitionAssignmentReadRequest(command_sequence=0, access_code_start=1,
+                                                    access_code_count=2),
+         m.AccessCodePartitionAssignmentReadResponse),
+    ]
+
+    replies = await coord.async_read_config("5555", requests, timeout=0.05)
+
+    assert isinstance(replies[0], m.AccessCodeAttributeReadResponse)
+    assert replies[0].attributes == bytes([1, 0])
+    assert replies[1] == 1          # refused by the panel
+    assert replies[2] is None       # no answer
+    sent = _sent(connection)
+    assert isinstance(sent[0], ConfigurationEnter) and sent[0].read_write == 0
+    assert isinstance(sent[1], SectionRead) and sent[1].section_address == (1, 1)
+    assert isinstance(sent[-1], ConfigurationExit)
+    assert not coord._msg_waiters
+
+
+async def test_config_requests_stop_on_a_wrong_code(coordinator):
+    from custom_components.dsc_neo_itv2.dsc_itv2 import messages as m
+
+    coord, connection = coordinator
+    connection.answers.clear()
+
+    with pytest.raises(RuntimeError, match="no_answer"):
+        await coord.async_read_config("0000", [
+            (m.AccessCodeAttributeReadRequest(command_sequence=0, access_code_start=1,
+                                              access_code_count=1),
+             m.AccessCodeAttributeReadResponse)], timeout=0.05)
+
+    sent = _sent(connection)
+    assert not any(isinstance(x, m.AccessCodeAttributeReadRequest) for x in sent)
+    assert isinstance(sent[-1], ConfigurationExit)
+
+
+def test_user_labels_are_kept(coordinator):
+    from custom_components.dsc_neo_itv2.dsc_itv2 import messages as m
+
+    coord, _connection = coordinator
+    coord._update_labels(m.NotificationLabelText(
+        collection=0xD9, start=1, end=2, labels=("User 01         ", "Alice           ")))
+
+    assert coord.user_labels == {1: "User 01", 2: "Alice"}

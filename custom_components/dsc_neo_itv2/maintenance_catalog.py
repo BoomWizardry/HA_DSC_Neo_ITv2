@@ -31,6 +31,7 @@ from .catalog_pgm import PGM_SETTINGS
 from .catalog_system import SYSTEM_SETTINGS
 from .catalog_types import Area, Setting
 from .maintenance import FUNCTION_KEY_NAMES, zone_type_label
+from .users import USER_SETTINGS
 from .zone_definitions import ZoneDefinition
 
 __all__ = ["Area", "Setting"]
@@ -44,6 +45,7 @@ AREA_LIST: tuple[Area, ...] = (
     Area("partitions", "Partitions", "mdi:home-group", "partitions"),
     Area("times", "Partition times", "mdi:timer-outline", "partitions",
          merged_into="partitions"),
+    Area("users", "Users", "mdi:account-multiple", "users"),
     Area("system", "System", "mdi:cog-outline", "single", item_title="System"),
     Area("system_times", "System times", "mdi:timer-cog-outline", "single",
          item_title="System", merged_into="system"),
@@ -100,8 +102,9 @@ FORBIDDEN_SECTIONS: tuple[tuple[int, ...], ...] = (
 class CodeSection:
     """A never-read section that the page can reveal on demand (masked).
 
-    ``digits``: decimal digits padded with F (phone numbers, account codes):
-    trailing F's are cut. ``hex``: shown as all hex digits. Never part of a
+    ``digits``: decimal digits padded with F (account codes): trailing F's
+    are cut. ``phone``: the same, and fewer than 3 digits left means the
+    slot is empty (seen 2026-12-12: every unused number left 1-2 digits). ``hex``: shown as all hex digits. Never part of a
     session, a snapshot or a log; read only by ``panel/reveal_codes``.
     """
 
@@ -116,12 +119,12 @@ CODE_SECTIONS: tuple[CodeSection, ...] = (
     CodeSection("installer_code", "Installer code", (6, 1), "hex", "[006][001]"),
     CodeSection("master_code", "Master code", (6, 2), "hex", "[006][002]"),
     CodeSection("maintenance_code", "Maintenance code", (6, 3), "hex", "[006][003]"),
-    *(CodeSection(f"phone_{n}", f"Phone number {n}", (301, n), "digits", f"[301][00{n}]")
+    *(CodeSection(f"phone_{n}", f"Phone number {n}", (301, n), "phone", f"[301][00{n}]")
       for n in range(1, 5)),
     CodeSection("account_system", "System account code", (310, 0), "digits", "[310][000]"),
     CodeSection("account_partition_1", "Partition 1 account code", (310, 1), "digits",
                 "[310][001]"),
-    CodeSection("dls_phone", "PSTN DLS phone number", (402,), "digits", "[402]"),
+    CodeSection("dls_phone", "PSTN DLS phone number", (402,), "phone", "[402]"),
     CodeSection("dls_access_code", "DLS access code", (403,), "hex", "[403]"),
     CodeSection("dls_panel_id", "DLS/SA panel ID", (404,), "hex", "[404]"),
     CodeSection("sa_access_code", "SA access code", (407,), "hex", "[407]"),
@@ -164,6 +167,9 @@ def code_text(section: CodeSection, raw: bytes | None) -> str | None:
     if not raw:
         return None
     text = raw.hex().upper()
+    if section.kind == "phone":
+        digits = text.rstrip("F")
+        return digits if len(digits) >= 3 else "not programmed"
     return text.rstrip("F") if section.kind == "digits" else text
 
 ZONE_TYPE_CHOICES: dict[int, str] = {
@@ -309,7 +315,7 @@ _NOT_READ_KEYS = {n.key for n in NOT_READ_SETTINGS}
 
 ALL_SETTINGS: tuple[Setting, ...] = (
     *_BASE_CATALOG, *PARTITION_SETTINGS, *SYSTEM_SETTINGS, *PGM_SETTINGS, *DEVICE_SETTINGS,
-    *COMMS_SETTINGS,
+    *COMMS_SETTINGS, *USER_SETTINGS,
 )
 CATALOG: tuple[Setting, ...] = tuple(s for s in ALL_SETTINGS if s.key not in _NOT_READ_KEYS)
 

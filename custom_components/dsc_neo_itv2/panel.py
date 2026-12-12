@@ -41,6 +41,15 @@ from .maintenance_catalog import (
     reads_for,
     settings_for,
 )
+from .users import (
+    DEFAULT_MAX_USERS,
+    programmed_users,
+    user_answers,
+    user_code_requests,
+    user_code_values,
+    user_requests,
+    user_title,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -150,7 +159,34 @@ def _items(coordinator: Any, area: str) -> list[dict[str, Any]]:
         return []
     if meta.items == "receivers":
         return [{"item": r, "title": f"Receiver {r}"} for r in range(1, 5)]
+    if meta.items == "users":
+        # Programmed users once read; before that every possible user.
+        known = getattr(coordinator, "panel_users", None)
+        names = getattr(coordinator, "user_labels", None)
+        names = names if isinstance(names, dict) else {}
+        numbers = known if isinstance(known, list) else range(1, _max_users(coordinator) + 1)
+        return [{"item": u, "title": user_title(u, names.get(u, ""))} for u in numbers]
     return [{"item": 1, "title": meta.item_title or meta.title}]
+
+
+def _max_users(coordinator: Any) -> int:
+    value = getattr(coordinator, "max_users", 0)
+    return value if isinstance(value, int) and value > 0 else DEFAULT_MAX_USERS
+
+
+async def _user_answers(
+    coordinator: Any, session: dict[str, Any],
+) -> tuple[dict[tuple[tuple[int, ...], int], bytes], list[int] | None]:
+    """Read the user menu; remember which users are programmed."""
+    max_users = _max_users(coordinator)
+    replies = await coordinator.async_read_config(session["code"], user_requests(max_users))
+    answers, refused = user_answers(replies)
+    if refused:
+        _LOGGER.info("User menu reads refused by the panel: codes %s", sorted(set(refused)))
+    present = programmed_users(answers, max_users)
+    if present is not None:
+        coordinator.panel_users = present
+    return answers, present
 
 
 def _setting_info(setting: Setting) -> dict[str, Any]:
@@ -306,16 +342,28 @@ async def _read_area(
     """Read one area, remember it in the session (for snapshots), return it."""
     titles = {i["item"]: i["title"] for i in _items(coordinator, area)}
     items = [i for i in (wanted if wanted is not None else titles) if i in titles]
-    reads: list[tuple[tuple[int, ...], int]] = []
-    for item in items:
-        for read in reads_for(area, item):
-            if _is_forbidden(read[0]):  # never, whatever the catalog says
-                continue
-            if read not in reads:
-                reads.append(read)
-    # An area without items (nothing enrolled) needs no panel session.
-    data = await coordinator.async_read_sections(session["code"], reads) if reads else []
-    answers = dict(zip(reads, data, strict=False))
+    item_list: list[dict[str, Any]] | None = None
+    if AREA_BY_KEY[area].items == "users":
+        # Users are not sections: their own read-only requests (users.py).
+        answers, present = await _user_answers(coordinator, session)
+        if present is not None:
+            items = [u for u in present if wanted is None or u in wanted]
+        titles = {
+            u: user_title(u, (answers.get(((-4, u), 1)) or b"").decode("utf-8", "replace"))
+            for u in items
+        }
+        item_list = [{"item": u, "title": titles[u]} for u in items]
+    else:
+        reads: list[tuple[tuple[int, ...], int]] = []
+        for item in items:
+            for read in reads_for(area, item):
+                if _is_forbidden(read[0]):  # never, whatever the catalog says
+                    continue
+                if read not in reads:
+                    reads.append(read)
+        # An area without items (nothing enrolled) needs no panel session.
+        data = await coordinator.async_read_sections(session["code"], reads) if reads else []
+        answers = dict(zip(reads, data, strict=False))
     result: dict[str, Any] = {}
     hidden: dict[str, list[str]] = {}
     for item in items:
@@ -346,6 +394,8 @@ async def _read_area(
         "area": area, "read_at": _dt.datetime.now(_dt.UTC).isoformat(),
         "items": result, "hidden": hidden,
     }
+    if item_list is not None:
+        read["item_list"] = item_list
     if wanted is None:  # a full area read is what a snapshot stores
         session.setdefault("reads", {})[area] = {**read, "titles": titles}
     return read
@@ -545,11 +595,27 @@ async def ws_reveal_codes(hass: HomeAssistant, connection: websocket_api.ActiveC
                if session["reveal_failures"] >= REVEAL_MAX_FAILURES else "wrong_master_code")
         return
     session["reveal_failures"] = 0
+    # User codes ([*][5]) only now, after both codes: a second read-only
+    # session for the programmed users (known from a Users read).
+    users = getattr(coordinator, "panel_users", None)
+    users = users if isinstance(users, list) else []
+    user_codes: dict[int, str | None] = {}
+    if users:
+        try:
+            replies = await coordinator.async_read_config(code, user_code_requests(users))
+        except RuntimeError as err:
+            _error(connection, msg["id"], _runtime_code(err))
+            return
+        user_codes = user_code_values(users, replies)
+    names = getattr(coordinator, "user_labels", None)
+    names = names if isinstance(names, dict) else {}
     _LOGGER.info("Code sections revealed on the DSC Panel page (values not logged)")
     connection.send_result(msg["id"], {"codes": [
-        {"key": c.key, "title": c.title, "source": c.source, "value": code_text(c, raw)}
-        for c, raw in zip(CODE_SECTIONS, data, strict=False)
-    ]})
+        *({"key": c.key, "title": c.title, "source": c.source, "value": code_text(c, raw)}
+          for c, raw in zip(CODE_SECTIONS, data, strict=False)),
+        *({"key": f"user_code_{u}", "title": f"{user_title(u, names.get(u, ''))} code",
+           "source": "[*][5]", "value": value} for u, value in user_codes.items()),
+    ], "users_known": bool(users)})
 
 
 @websocket_api.websocket_command({

@@ -142,6 +142,10 @@ account codes, DLS/SA codes, TL280 integration ID and keys). It asks for the ins
 refuses while debug logging is on, keeps values masked until tapped and clears them after
 2 minutes. They never go into a snapshot.
 
+The **Users** tab shows the programmed users of the keypad's user menu (`[*][5]`): name, PIN or
+proximity tag, partitions and attributes (supervisor, duress, bypass, ...). The codes themselves
+appear only on the Codes tab.
+
 An admin-only **DSC Panel** entry in HA's sidebar (shield icon), added when the integration
 loads. Start a read-only session with the installer code (empty = the stored code; the code is
 kept only for that page visit and never stored or logged). Tabs: **Zones** (cards; a click opens

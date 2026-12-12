@@ -256,6 +256,11 @@ class DscNeoPanel extends HTMLElement {
       const res = await this._ws("read", { session_id: session, area });
       if (run !== this.s.run || session !== this.s.session) return;
       this.s.reads[area] = res.items;
+      // Users: the panel tells which users are programmed (item list).
+      if (res.item_list) {
+        const a = this._area(area);
+        if (a) a.items = res.item_list;
+      }
       this.s.hidden = { ...(this.s.hidden || {}), [area]: res.hidden || {} };
       this.s.readAt = new Date(res.read_at);
       for (const key of Object.keys(this.s.edits)) {
@@ -635,6 +640,7 @@ class DscNeoPanel extends HTMLElement {
     try {
       const res = await this._ws("reveal_codes", { session_id: this.s.session, code, master_code: master });
       this._codes = res.codes;
+      this._codesUsersKnown = res.users_known;
       this._codesShown = new Set();
       this._codesUntil = new Date(Date.now() + CODES_SHOW_MS);
       clearTimeout(this._codesTimer);
@@ -668,12 +674,14 @@ class DscNeoPanel extends HTMLElement {
     const rows = this._codes.map((c) => {
       const open = shown.has(c.key);
       const val = c.value === null ? '<span class="muted">no answer</span>'
+        : c.value === "not programmed" ? '<span class="muted">not programmed</span>'
         : open ? `<span style="font-family:monospace;font-size:15px">${esc(c.value)}</span>`
           : '<span class="muted" style="letter-spacing:2px">••••••</span>';
-      const btn = c.value === null ? "" : `<button class="btn ghost" data-action="showcode" data-k="${esc(c.key)}" aria-pressed="${open}"><ha-icon icon="${open ? "mdi:eye-off" : "mdi:eye"}"></ha-icon>${open ? "Hide" : "Show"}</button>`;
+      const btn = c.value === null || c.value === "not programmed" ? "" : `<button class="btn ghost" data-action="showcode" data-k="${esc(c.key)}" aria-pressed="${open}"><ha-icon icon="${open ? "mdi:eye-off" : "mdi:eye"}"></ha-icon>${open ? "Hide" : "Show"}</button>`;
       return `<div class="change"><span style="flex:1 1 200px">${esc(c.title)} <span class="muted" style="font-size:12px">${esc(c.source)}</span></span><span style="flex:1 1 160px">${val}</span>${btn}</div>`;
     }).join("");
-    return `${head}<div class="banner warn" style="margin:0 0 12px">Shown until ${this._codesUntil.toLocaleTimeString()}. Do not screenshot or share this screen.</div>
+    const usersNote = this._codesUsersKnown ? "" : '<div class="banner info" style="margin:0 0 12px">User codes appear once the Users tab has been read in this session.</div>';
+    return `${head}${usersNote}<div class="banner warn" style="margin:0 0 12px">Shown until ${this._codesUntil.toLocaleTimeString()}. Do not screenshot or share this screen.</div>
       ${rows}<div style="margin-top:12px"><button class="btn" data-action="hidecodes"><ha-icon icon="mdi:eye-off"></ha-icon>Hide all now</button></div>`;
   }
 

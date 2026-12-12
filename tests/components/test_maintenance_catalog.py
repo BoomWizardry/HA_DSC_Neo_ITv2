@@ -136,14 +136,14 @@ def test_every_setting_is_safe_for_every_item():
 
     # Largest item number per item kind (HS2128 limits; sirens 16, keys 32).
     most = {"zones": 128, "partitions": 8, "keypads": 16, "pgm": 164, "receivers": 4,
-            "single": 1}
+            "single": 1, "users": 1000}
     most_none = {"wireless_sirens": 16, "wireless_keys": 32}
 
     keys = [s.key for s in CATALOG]
     assert len(keys) == len(set(keys)), "setting keys must be unique"
     for setting in CATALOG:
         assert setting.area in AREA_BY_KEY, setting.key
-        assert setting.kind in ("choice", "number", "bits", "ip", "hhmm"), setting.key
+        assert setting.kind in ("choice", "number", "bits", "ip", "hhmm", "text"), setting.key
         meta = AREA_BY_KEY[setting.area]
         last = most_none[meta.key] if meta.items == "none" else most[meta.items]
         for item in range(1, last + 1):
@@ -199,7 +199,7 @@ def test_code_sections_are_all_never_read():
     assert len({c.key for c in CODE_SECTIONS}) == len(CODE_SECTIONS)
     for c in CODE_SECTIONS:
         assert any(c.address[: len(f)] == f for f in FORBIDDEN_SECTIONS), c.key
-        assert c.kind in ("hex", "digits")
+        assert c.kind in ("hex", "digits", "phone")
 
 
 @pytest.mark.parametrize(("typed", "raw", "digits", "ok"), [
@@ -220,3 +220,26 @@ def test_access_code_matches(typed, raw, digits, ok):
     from custom_components.dsc_neo_itv2.maintenance_catalog import access_code_matches
 
     assert access_code_matches(typed, raw, digits) is ok
+
+
+def test_user_settings_never_reach_the_panel_as_sections():
+    from custom_components.dsc_neo_itv2.maintenance_catalog import settings_for
+
+    users = settings_for("users")
+    assert {s.key for s in users} == {
+        "user_label", "user_code_type", "user_partitions", "user_attributes"}
+    for setting in users:
+        for user in (1, 95, 1000):
+            address = setting.read(user)[0]
+            assert address[0] < 0          # pseudo address, never a SectionRead
+
+
+def test_phone_numbers_show_not_programmed():
+    from custom_components.dsc_neo_itv2.maintenance_catalog import CODE_SECTIONS, code_text
+
+    phone = next(c for c in CODE_SECTIONS if c.key == "phone_1")
+    account = next(c for c in CODE_SECTIONS if c.key == "account_system")
+    assert code_text(phone, bytes([0xDF] + [0xFF] * 15)) == "not programmed"
+    assert code_text(phone, bytes([0x0D, 0xFF])) == "not programmed"
+    assert code_text(phone, bytes([0x01, 0x23, 0x45, 0xFF])) == "012345"
+    assert code_text(account, bytes([0x12, 0x34])) == "1234"

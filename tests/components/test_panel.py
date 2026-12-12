@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant
 import pytest
 
 from custom_components.dsc_neo_itv2 import panel as panel_mod
+from custom_components.dsc_neo_itv2.dsc_itv2 import messages as msg
 from custom_components.dsc_neo_itv2.maintenance_catalog import CATALOG, PAGE_AREAS
 
 ANSWERS = {
@@ -27,6 +28,61 @@ ANSWERS = {
 }
 
 ANSWERS_BACKUP: dict = {}
+
+# Users 1 (master), 2 and 3 programmed (PIN, PIN, tag); the rest empty.
+_TYPES = {1: 1, 2: 1, 3: 2}
+_ATTRS = {1: 0x01, 2: 0x00, 3: 0x04}
+_LABELS = {1: "User 01", 2: "Alice", 3: "Home Assistant"}
+
+
+def _users_range(req):
+    start = getattr(req, "user_code_start", None) or req.access_code_start
+    count = getattr(req, "user_code_count", None) or req.access_code_count
+    return start, count
+
+
+def _code_types(req):
+    start, count = _users_range(req)
+    return msg.UserCodeConfigurationReadResponse(
+        user_code_start=start, user_code_count=count, data_width=1,
+        code_types=bytes(_TYPES.get(u, 0) for u in range(start, start + count)))
+
+
+def _attrs(req):
+    start, count = _users_range(req)
+    return msg.AccessCodeAttributeReadResponse(
+        access_code_start=start, access_code_count=count, data_width=1,
+        attributes=bytes(_ATTRS.get(u, 0) for u in range(start, start + count)))
+
+
+def _parts(req):
+    start, count = _users_range(req)
+    return msg.AccessCodePartitionAssignmentReadResponse(
+        access_code_start=start, access_code_count=count, data_width=1,
+        partition_bitmask=bytes(1 if u in _TYPES else 0 for u in range(start, start + count)))
+
+
+def _labels(req):
+    inner = req.request
+    return msg.NotificationLabelText(
+        collection=0xD9, start=inner.start, end=inner.end,
+        labels=tuple(_LABELS.get(u, f"User {u:02d}") + "      "
+                     for u in range(inner.start, inner.end + 1)))
+
+
+def _user_code(req):
+    return msg.AccessCodeReadResponse(
+        access_code_start=req.access_code_start, access_code_count=1,
+        access_codes=(f"{req.access_code_start}{req.access_code_start}77",))
+
+
+USER_REPLIES = {
+    msg.UserCodeConfigurationReadRequest: _code_types,
+    msg.AccessCodeAttributeReadRequest: _attrs,
+    msg.AccessCodePartitionAssignmentReadRequest: _parts,
+    msg.CommandRequestMessage: _labels,
+    msg.AccessCodeReadRequest: _user_code,
+}
 
 
 class _Partition:
@@ -47,6 +103,14 @@ def panel(hass: HomeAssistant, mock_config_entry):
         return [ANSWERS.get(r) for r in reads]
 
     coordinator.async_read_sections = AsyncMock(side_effect=read_sections)
+    coordinator.max_users = 95
+    coordinator.panel_users = None
+    coordinator.user_labels = {}
+
+    async def read_config(_code, requests, **_kwargs):
+        return [USER_REPLIES.get(type(req), lambda _r: None)(req) for req, _t in requests]
+
+    coordinator.async_read_config = AsyncMock(side_effect=read_config)
     mock_config_entry.add_to_hass(hass)
     mock_config_entry.runtime_data = coordinator
     panel_mod.async_register_websocket(hass)
@@ -295,7 +359,7 @@ async def test_snapshot_saves_every_area_without_codes(hass, hass_ws_client, pan
     assert re.match(r"snapshot-\d{8}-\d{6}\.json$", name)
     # Zones came from the session; every other area with items was read now
     # (wireless sirens and keys have none: no panel session for them).
-    assert panel.async_read_sections.await_count == reads_before + len(PAGE_AREAS) - 3
+    assert panel.async_read_sections.await_count == reads_before + len(PAGE_AREAS) - 4  # no sessions: sirens, keys; users: own reads
     content = json.loads((snap_dir / name).read_text(encoding="utf-8"))
     assert content["format"] == "dsc_neo_itv2.snapshot/1"
     assert list(content["areas"]) == list(PAGE_AREAS)
@@ -594,3 +658,70 @@ async def test_a_master_code_without_answer_shows_nothing(hass, hass_ws_client, 
 
     assert msg["error"]["code"] == "master_code_unreadable"
     assert hass.data[panel_mod._DATA_SESSIONS][session].get("reveal_failures", 0) == 0
+
+
+
+# --- Users ([*][5]) -----------------------------------------------------------
+
+async def test_users_lists_programmed_users_with_names_and_roles(
+    hass, hass_ws_client, panel,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    res = (await _call(client, "read", session_id=session, area="users"))["result"]
+
+    assert [i["item"] for i in res["item_list"]] == [1, 2, 3]
+    assert [i["title"] for i in res["item_list"]] == [
+        "User 1 (master code)", "User 2 Alice", "User 3 Home Assistant"]
+    assert res["items"]["1"]["user_attributes"]["text"] == "Supervisor"
+    assert res["items"]["3"]["user_code_type"]["text"] == "Proximity tag"
+    assert res["items"]["3"]["user_attributes"]["text"] == "Can bypass zones"
+    assert res["items"]["2"]["user_partitions"]["text"] == "Partition 1"
+    assert res["items"]["2"]["user_label"]["text"] == "Alice"
+    assert panel.panel_users == [1, 2, 3]
+    # No access code is read for the Users tab, and no section read is made.
+    sent = [type(r) for r, _t in panel.async_read_config.await_args.args[1]]
+    assert msg.AccessCodeReadRequest not in sent
+    info = (await _call(client, "info"))["result"]
+    users = next(a for a in info["areas"] if a["area"] == "users")
+    assert [i["item"] for i in users["items"]] == [1, 2, 3]
+
+
+async def test_users_without_code_types_shows_every_user(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    panel.async_read_config.side_effect = None
+    panel.async_read_config.return_value = []
+
+    res = (await _call(client, "read", session_id=session, area="users"))["result"]
+
+    assert len(res["item_list"]) == 95
+    assert res["items"]["2"]["user_code_type"]["text"] == "no answer"
+
+
+async def test_codes_tab_adds_user_codes_after_both_codes(hass, hass_ws_client, code_panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    await _call(client, "read", session_id=session, area="users")
+
+    msg_ = await _call(client, "reveal_codes", session_id=session, code="9999",
+                       master_code="2468")
+
+    assert msg_["success"], msg_
+    codes = {c["key"]: c["value"] for c in msg_["result"]["codes"]}
+    assert codes["user_code_2"] == "2277"
+    assert msg_["result"]["users_known"] is True
+    stored = json.dumps(hass.data[panel_mod._DATA_SESSIONS][session], default=str)
+    assert "2277" not in stored
+
+
+async def test_a_wrong_master_code_reads_no_user_codes(hass, hass_ws_client, code_panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    await _call(client, "read", session_id=session, area="users")
+
+    await _call(client, "reveal_codes", session_id=session, code="9999", master_code="1357")
+
+    for call in code_panel.async_read_config.await_args_list:
+        assert all(type(r) is not msg.AccessCodeReadRequest for r, _t in call.args[1])

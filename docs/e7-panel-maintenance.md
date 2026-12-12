@@ -324,3 +324,29 @@ not read) and a PIR's external-input wiring is hidden. Top-level (`[013]` → `(
 Values to check first at the keypad: main bell partitions `[007][000]` read `fe` (partitions 2-8,
 not 1: suspicious), `[024]` option 1 (50 Hz) read off on a South African panel, PGM 2 attributes
 `f9 ff` (option 16 set, unnamed for type 156).
+
+## 12. Phase 1e: keypad user menus (read-only)
+
+Phase 1d covered the installer sections (`[*][8]`) only; the keypad's user menus are read with
+their own ITv2 configuration commands, not section reads. Planned in this order (user,
+2026-12-12): Users, event log, schedules and clock, labels and system info, troubles and alarm
+memory, enrolled modules and devices. Still read-only.
+
+**Users (`[*][5]`), tab Users.** Per user: name (label request, collection `0xD9`; the panel
+already broadcast these, the integration ignored them), code type (user code configuration,
+`0x073C`: not programmed / PIN / proximity tag), partitions (access code partition assignment,
+`0x0738`) and attributes (access code attributes, `0x0737`: supervisor, duress, bypass, remote
+access, bell squawk, one-time use). Only programmed users get a card; user 1 is the master code.
+The coordinator's `async_read_config` runs these in one read-only installer session (control read
+first, one reply per request matched by message type, a panel refusal code or `None` per
+request). The answers use pseudo addresses (negative first number, never sent as a section
+read), so snapshots and compare handle users like any area. ⚠️ Unverified on the panel: whether
+the installer session may read users, and the reply layouts (from the library's DLS5/NeoHub-based
+definitions).
+
+**User codes** are not read for the Users tab. The Codes tab reads them (access code read,
+`0x0736`, one per programmed user) in a second session, only after the installer code and the
+master code checked out, with the same safeguards as the other codes.
+
+Empty phone slots (`[301]`, `[402]`) show "not programmed" (fewer than 3 digits after the F
+padding; seen on the panel: 1-2 digits left in unused slots).

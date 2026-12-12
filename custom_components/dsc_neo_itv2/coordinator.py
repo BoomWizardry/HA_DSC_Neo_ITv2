@@ -233,11 +233,16 @@ class DscNeoCoordinator:
         self._section_waiters: dict[tuple[int, ...], asyncio.Future[bytes]] = {}
         self._section_capture: list[tuple[tuple[int, ...], bytes]] | None = None
         self._response_capture: list[int] | None = None
+        # Configuration reads other than sections (users, schedules, event
+        # log): futures waiting for the next inbound message of a type. A
+        # non-zero CommandResponse resolves them with the refusal code.
+        self._msg_waiters: dict[type, asyncio.Future[Any]] = {}
 
         self.zones: dict[int, ZoneState] = {}
         self.partitions: dict[int, PartitionState] = {}
         self.zone_labels: dict[int, str] = {}
         self.partition_labels: dict[int, str] = {}
+        self.user_labels: dict[int, str] = {}
         # System-wide trouble bitmap (from ModuleStatus_System_Trouble_Status_New).
         # The panel pushes this unsolicited; we never request it. That means
         # the bitmap stays at its default until the panel volunteers a
@@ -517,6 +522,97 @@ class DscNeoCoordinator:
             self._last_session_codes = list(self._response_capture or [])
             self._section_capture = None
             self._response_capture = None
+
+    async def _config_requests_session(
+        self,
+        installer_code: str,
+        requests: list[tuple[Any, type]],
+        timeout: float,
+    ) -> list[Any]:
+        """One read-only installer session sending configuration requests.
+
+        Each request is (message, expected reply type). Returns per request
+        the reply message, an ``int`` (the panel refused it with that
+        CommandResponse code) or ``None`` (no answer). A control section
+        read ([001][001]) goes first: no answer to it raises
+        ``RuntimeError("no_answer")`` (wrong installer code). Never writes.
+        """
+        self._section_capture = []
+        self._response_capture = []
+        results: list[Any] = []
+        try:
+            async with self._bypass_lock:
+                conn = self._require_connected()
+                loop = asyncio.get_running_loop()
+                pause = CONFIG_SESSION_GAP - (time.monotonic() - self._last_config_exit)
+                if pause > 0:
+                    await asyncio.sleep(pause)
+                await conn.send_message(ConfigurationEnter(
+                    command_sequence=0, partition=1,
+                    programming_mode=int(ProgrammingMode.InstallersProgramming),
+                    access_code=installer_code,
+                    read_write=0,   # ReadOnlyMode: never writes
+                ))
+                try:
+                    await asyncio.sleep(0.5)
+                    control: asyncio.Future[bytes] = loop.create_future()
+                    self._section_waiters[(1, 1)] = control
+                    await conn.send_message(SectionRead(
+                        command_sequence=0, section_address=(1, 1), count=1,
+                    ))
+                    try:
+                        await asyncio.wait_for(control, timeout)
+                    except TimeoutError as err:
+                        raise RuntimeError("no_answer") from err
+                    finally:
+                        self._section_waiters.pop((1, 1), None)
+                    for request, reply_type in requests:
+                        if not conn.is_open:
+                            break
+                        future: asyncio.Future[Any] = loop.create_future()
+                        self._msg_waiters[reply_type] = future
+                        await conn.send_message(request)
+                        try:
+                            reply = await asyncio.wait_for(future, timeout)
+                        except TimeoutError:
+                            reply = None
+                        finally:
+                            self._msg_waiters.pop(reply_type, None)
+                        results.append(reply)
+                finally:
+                    if conn.is_open:
+                        await conn.send_message(ConfigurationExit(
+                            command_sequence=0, partition=1,
+                        ))
+                    self._last_config_exit = time.monotonic()
+            return results + [None] * (len(requests) - len(results))
+        finally:
+            self._last_session_codes = list(self._response_capture or [])
+            self._section_capture = None
+            self._response_capture = None
+
+    async def async_read_config(
+        self,
+        installer_code: str,
+        requests: list[tuple[Any, type]],
+        *,
+        timeout: float = 2.0,
+    ) -> list[Any]:
+        """Configuration requests (users, schedules, ...) in one read-only session.
+
+        Same rules as :meth:`async_read_sections`: refused while armed,
+        retried once after "not in the correct programming mode" (code 16).
+        """
+        self._check_maintenance_allowed()
+        try:
+            return await self._config_requests_session(installer_code, requests, timeout)
+        except RuntimeError as err:
+            if str(err) != "no_answer" or 16 not in self._last_session_codes:
+                raise
+            _LOGGER.info("Panel not ready for installer mode yet (code 16); retrying")
+            await asyncio.sleep(CONFIG_RETRY_PAUSE)
+            self._check_maintenance_allowed()
+            return await self._config_requests_session(installer_code, requests, timeout)
 
     async def async_read_sections(
         self,
@@ -1644,6 +1740,9 @@ class DscNeoCoordinator:
                 )
                 self._handle_notification(sub_event)
             return
+        waiter = self._msg_waiters.get(type(msg))
+        if waiter is not None and not waiter.done():
+            waiter.set_result(msg)   # and handled as usual below
         if isinstance(msg, ConnectionSystemCapabilities):
             self.max_zones = msg.max_zones
             self.max_partitions = msg.max_partitions
@@ -1756,6 +1855,10 @@ class DscNeoCoordinator:
         if isinstance(msg, CommandResponse):
             if msg.response_code and self._response_capture is not None:
                 self._response_capture.append(msg.response_code)
+            if msg.response_code:
+                for pending in self._msg_waiters.values():
+                    if not pending.done():
+                        pending.set_result(msg.response_code)
             # A non-zero code is the panel rejecting a command: surface it.
             (_LOGGER.warning if msg.response_code else _LOGGER.debug)(
                 "CommandResponse cmd_seq=%d code=%d",
@@ -2173,6 +2276,7 @@ class DscNeoCoordinator:
                 if number in self.partitions:
                     self.partitions[number].label = label_str
                     self._send_partition_signal(number)
-            # User labels ignored: no entity surface for them yet
+            elif msg.collection == 0xD9:  # User (DSC Panel page, Users tab)
+                self.user_labels[number] = label_str
         if changed and self.has_panel_config:
             self._schedule_label_cache_save()

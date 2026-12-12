@@ -18,7 +18,7 @@ class Area:
     # Which items the area has: "zones" (enabled zones), "partitions"
     # (enabled partitions), "keypads", "pgm" (on-board PGM outputs),
     # "receivers" (monitoring receivers 1-4) or "single" (one item,
-    # `item_title`).
+    # `item_title`), "users" (programmed users, [*][5]).
     items: str
     item_title: str = ""
     # Shown only, never offered for change (now or in phase 2).
@@ -74,6 +74,9 @@ class Setting:
 
     def decode(self, data: bytes | None) -> Any:
         """Value from the raw answer: int, or a sorted list of bit numbers."""
+        if self.kind == "text":
+            # Labels: UTF-8 text, padding collapsed (empty answer = no label).
+            return None if data is None else " ".join(data.decode("utf-8", "replace").split())
         if data is None or len(data) < self.offset + 1:
             return None
         chunk = data[self.offset:self.offset + self.size]
@@ -107,6 +110,8 @@ class Setting:
             return "no answer"
         if self.kind == "hhmm":
             return "not used (99:99)" if value == "99:99" else value
+        if self.kind == "text":
+            return value or "(no name)"
         if self.kind == "bits":
             assert self.bits is not None
             return ", ".join(self.bits[n] for n in value) or "none"
