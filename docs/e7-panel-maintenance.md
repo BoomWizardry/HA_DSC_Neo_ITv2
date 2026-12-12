@@ -330,7 +330,8 @@ not 1: suspicious), `[024]` option 1 (50 Hz) read off on a South African panel, 
 Phase 1d covered the installer sections (`[*][8]`) only; the keypad's user menus are read with
 their own ITv2 configuration commands, not section reads. Planned in this order (user,
 2026-12-12): Users, event log, schedules and clock, labels and system info, troubles and alarm
-memory, enrolled modules and devices. Still read-only.
+memory, enrolled modules and devices. Still read-only. The full list of what is left, checked against the manual, is in
+[Section 13](#13-coverage-check-against-the-manual-2026-12-12).
 
 **Users (`[*][5]`), tab Users.** Per user: name (label request, collection `0xD9`; the panel
 already broadcast these, the integration ignored them), code type (user code configuration,
@@ -372,3 +373,45 @@ from a backup copy, both codes together cannot. Opening a secure snapshot ("Secu
 decrypts it in HA with both codes, no panel traffic; values are masked, cleared after
 2 minutes, and wrong codes count towards the lock. Compare ignores the `secure` part. Each
 snapshot can be deleted (on-page confirmation; only snapshot file names are accepted).
+
+## 13. Coverage check against the manual (2026-12-12)
+
+The user asked whether any menu or submenu was still missing. Checked against the Reference
+Manual V1.35: every keypad command `[*][0]`-`[*][9]` with its submenus, and every installer
+section in the table of contents, compared with the catalog. This table is the agreed reference
+for what is left.
+
+**A. Still to show (read-only)**
+
+| # | Menu / section | Content | Note |
+|---|---|---|---|
+| 1 | Event log `[*][6]` | Event buffer | Phase 1e list |
+| 2 | Clock and schedules `[*][6]` | Time/date, auto-arm on/off and times, late-to-open on/off and times | Phase 1e list |
+| 3 | Labels `[000]` | Partition labels, system label `[100]`, keypad labels `[801]`, HSM2HOST label `[806]`, alternate communicator label `[815]`, zone tamper/fault labels `[051]`/`[052]`, event messages `[064]`-`[067]` (CO alarm, fire alarm, fail to arm, alarm when armed) | Phase 1e list, wider than first planned |
+| 4 | System info `[900]` | Firmware versions | Phase 1e list |
+| 5 | Troubles and alarm memory `[*][2]`/`[*][3]` | Current troubles, last alarms | Phase 1e list |
+| 6 | Enrolled modules and devices | Modules and PowerG devices | Phase 1e list; only read-only sources, never the `[902]`/`[903]` actions |
+| 7 | DLS / system service window `[*][6]` 05 | Whether the user opened installer/DLS access | New: status, if the panel reports it |
+| 8 | Door chime `[*][4]` | Chime on/off per partition | New: status |
+| 9 | Keypad brightness, contrast, buzzer `[*][6]` 12-14 | Stored in each keypad | New: ⚠️ probably not readable over ITv2, test first |
+| 10 | Keypad slot `[860]` | Keypad's slot number | New: probably keypad-only |
+| 11 | Call waiting cancel string `[304]` | Phone-line setting | New: low priority (no phone line) |
+| 12 | SMS programming `[*][6]` | SMS numbers | Not applicable (no cellular) |
+
+**B. Actions, not settings** (nothing to show; at most a button, so a command or write: Phase 2
+at the earliest, or never): system test, user call-up, user walk test, authorize firmware
+update, interactive services (`[*][6]`); installer walk test `[901]`, add/remove modules
+`[902]`, confirm module `[903]`, wireless placement test `[904]`, soak test `[912]`; template
+programming `[899]`. Bypass `[*][1]`, command outputs `[*][7]` and sensor reset are already HA
+entities and buttons.
+
+**C. Never** (in `FORBIDDEN_SECTIONS`, user 2026-12-12): default master code `[989]`, installer
+lockout `[990]`, defaults `[991]`-`[999]` (keypads, alternate communicator, wireless receiver,
+HSM2955, system). They are not codes but must never be touched in any phase.
+
+**D. Not installed on this panel:** audio verification module `[802]`, HSM2955 label `[808]`,
+cellular signal strength `[850]`.
+
+**Already covered:** the PGM output types 101-184 (choices of the PGM settings, all in the
+catalog), user authentication `[040]` (code or tag / code and tag), proximity tags (a user's code
+type).

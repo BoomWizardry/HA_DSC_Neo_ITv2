@@ -243,3 +243,8 @@ def test_phone_numbers_show_not_programmed():
     assert code_text(phone, bytes([0x0D, 0xFF])) == "not programmed"
     assert code_text(phone, bytes([0x01, 0x23, 0x45, 0xFF])) == "012345"
     assert code_text(account, bytes([0x12, 0x34])) == "1234"
+
+
+@pytest.mark.parametrize("section", [989, 990, 991, 993, 996, 998, 999])
+def test_factory_reset_and_lockout_sections_are_forbidden(section):
+    assert (section,) in FORBIDDEN_SECTIONS

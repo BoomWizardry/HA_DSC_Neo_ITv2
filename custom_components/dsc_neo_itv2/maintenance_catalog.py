@@ -95,6 +95,12 @@ FORBIDDEN_SECTIONS: tuple[tuple[int, ...], ...] = (
     (851, 477), (851, 478), (851, 504), (851, 505),
     (851, 531), (851, 532),                 # integration access codes, groups 3 and 4
     (851, 700), (851, 701),                 # Type 2 integration keys
+    # Factory resets and lockout (user, 2026-12-12): not codes, but sections
+    # that must never be touched in any phase, read or write.
+    (989,),                                 # default master code
+    (990,),                                 # installer lockout enable/disable
+    (991,), (992,), (993,), (994,), (995,),
+    (996,), (997,), (998,), (999,),         # defaults (keypads, communicator, receiver, system)
 )
 
 
