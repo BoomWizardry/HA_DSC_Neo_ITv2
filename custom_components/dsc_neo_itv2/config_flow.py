@@ -61,10 +61,12 @@ from .maintenance import (
     MaintenanceSnapshot,
     function_key_label,
     function_key_options,
+    section_key,
     zone_title,
     zone_type_label,
     zone_type_options,
 )
+from .maintenance_catalog import AREAS, Setting, reads_for, settings_for
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -522,6 +524,10 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
     _maint_code: str = ""
     _maint_snapshot: MaintenanceSnapshot | None = None
     _maint_edit: dict[str, Any] | None = None
+    _maint_area: str = ""
+    _maint_item: int = 0
+    _maint_reads: dict[tuple[str, int], list[bytes | None]] | None = None
+    _maint_item_edits: dict[tuple[str, int], dict[str, Any]] | None = None
 
     async def async_step_init(self, user_input: dict | None = None) -> FlowResult:
         """Menu: the settings form, or the read-only panel maintenance."""
@@ -600,7 +606,7 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
             elif error := await self._maint_read():
                 errors["base"] = error
             else:
-                return await self.async_step_maintenance_view()
+                return await self.async_step_maintenance_menu()
         schema = vol.Schema({
             vol.Optional(CONF_INSTALLER_CODE): _PIN_SELECTOR,
         })
@@ -661,8 +667,10 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
         snap = self._maint_snapshot
         assert snap is not None
         if user_input is not None:
-            action = user_input.pop("action", "review")
+            action = user_input.pop("action", "menu")
             self._maint_edit = user_input
+            if action == "menu":
+                return await self.async_step_maintenance_menu()
             if action == "read_again":
                 return await self.async_step_maintenance_reread()
             if action == "close":
@@ -698,9 +706,9 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
                 NumberSelectorConfig(min=0, max=255, step=1, mode=NumberSelectorMode.BOX,
                                      unit_of_measurement="s"),
             )
-        fields[vol.Required("action", default="review")] = SelectSelector(
+        fields[vol.Required("action", default="menu")] = SelectSelector(
             SelectSelectorConfig(
-                options=["review", "read_again", "probe", "close"],
+                options=["menu", "review", "read_again", "probe", "close"],
                 mode=SelectSelectorMode.LIST, translation_key="maintenance_action",
             ),
         )
@@ -736,6 +744,7 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
                 )
             elif name in TIME_FIELDS:
                 changes.append(f"{name.replace('_', ' ').capitalize()}: {old} s → {int(new)} s")
+        changes += self._maint_item_changes()
         return changes
 
     async def async_step_maintenance_review(
@@ -745,7 +754,7 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
         return self.async_show_menu(
             step_id="maintenance_review",
             menu_options=[
-                "maintenance_view", "maintenance_save",
+                "maintenance_menu", "maintenance_save",
                 "maintenance_reread", "maintenance_close",
             ],
             description_placeholders={
@@ -778,7 +787,7 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
     ) -> FlowResult:
         """Read-only probe of wireless and communicator sections."""
         if user_input is not None:
-            return await self.async_step_maintenance_view()
+            return await self.async_step_maintenance_menu()
         coordinator = getattr(self.config_entry, "runtime_data", None)
         if coordinator is None:
             return self.async_abort(reason="maintenance_not_connected")
@@ -798,6 +807,218 @@ class DscNeoOptionsFlow(config_entries.OptionsFlow):
                 "table": "\n".join(rows), "extra": extra, "codes": codes,
             },
         )
+
+    # ---- Phase 1b: keypad-like menu over the catalog ----
+
+    async def async_step_maintenance_menu(
+        self, user_input: dict | None = None,
+    ) -> FlowResult:
+        return self.async_show_menu(
+            step_id="maintenance_menu",
+            menu_options=[
+                "maintenance_view", *(f"maint_{area}" for area in AREAS),
+                "maintenance_probe", "maintenance_review", "maintenance_close",
+            ],
+        )
+
+    async def async_step_maint_zones(self, user_input: dict | None = None) -> FlowResult:
+        return await self._maint_open_area("zones")
+
+    async def async_step_maint_wireless(self, user_input: dict | None = None) -> FlowResult:
+        return await self._maint_open_area("wireless")
+
+    async def async_step_maint_keypads(self, user_input: dict | None = None) -> FlowResult:
+        return await self._maint_open_area("keypads")
+
+    async def async_step_maint_times(self, user_input: dict | None = None) -> FlowResult:
+        return await self._maint_open_area("times")
+
+    def _maint_items(self, area: str) -> list[int]:
+        """Items of an area: enabled zones, keypad 1, enabled partitions."""
+        if area in ("zones", "wireless"):
+            snap = self._maint_snapshot
+            zones = snap.zone_types if snap else {}
+            return sorted(z for z, v in zones.items() if v)
+        if area == "times":
+            coordinator = getattr(self.config_entry, "runtime_data", None)
+            enabled = getattr(coordinator, "partition_enabled", None) or {}
+            return sorted(p for p, on in enabled.items() if on is True) or [1]
+        return [1]
+
+    def _maint_item_title(self, area: str, item: int) -> str:
+        if area in ("zones", "wireless"):
+            coordinator = getattr(self.config_entry, "runtime_data", None)
+            labels = getattr(coordinator, "zone_labels", {}) or {}
+            return zone_title(item, labels.get(item, ""))
+        if area == "keypads":
+            return f"Keypad {item}"
+        return f"Partition {item}"
+
+    async def _maint_open_area(self, area: str) -> FlowResult:
+        self._maint_area = area
+        items = self._maint_items(area)
+        if len(items) == 1:
+            self._maint_item = items[0]
+            return await self.async_step_maint_item()
+        return await self.async_step_maint_pick()
+
+    async def async_step_maint_pick(self, user_input: dict | None = None) -> FlowResult:
+        area = self._maint_area
+        items = self._maint_items(area)
+        if user_input is not None:
+            self._maint_item = int(user_input["item"])
+            return await self.async_step_maint_item()
+        default = str(self._maint_item if self._maint_item in items else items[0])
+        schema = vol.Schema({vol.Required("item", default=default): SelectSelector(
+            SelectSelectorConfig(
+                options=[{"value": str(i), "label": self._maint_item_title(area, i)}
+                         for i in items],
+                mode=SelectSelectorMode.LIST,
+            ),
+        )})
+        return self.async_show_form(
+            step_id="maint_pick", data_schema=schema,
+            description_placeholders={"area": area},
+        )
+
+    async def _maint_read_item(self, area: str, item: int) -> str | None:
+        coordinator = getattr(self.config_entry, "runtime_data", None)
+        if coordinator is None:
+            return "not_connected"
+        try:
+            data = await coordinator.async_read_sections(
+                self._maint_code, reads_for(area, item),
+            )
+        except RuntimeError as err:
+            return str(err) if str(err) in ("not_connected", "armed") else "no_answer"
+        if self._maint_reads is None:
+            self._maint_reads = {}
+        self._maint_reads[(area, item)] = data
+        if self._maint_item_edits is not None:
+            self._maint_item_edits.pop((area, item), None)
+        return None
+
+    def _maint_item_values(self, area: str, item: int) -> dict[str, Any]:
+        """Decoded panel values of one item, by setting key."""
+        data = (self._maint_reads or {}).get((area, item)) or []
+        reads = reads_for(area, item)
+        values: dict[str, Any] = {}
+        for setting in settings_for(area):
+            raw = data[reads.index(setting.read(item))] if data else None
+            values[setting.key] = setting.decode(raw)
+        return values
+
+    @staticmethod
+    def _maint_field(setting: Setting, value: Any, default: Any) -> Any:
+        if setting.kind == "number":
+            return NumberSelector(NumberSelectorConfig(
+                min=setting.minimum, max=setting.maximum, step=1,
+                mode=NumberSelectorMode.BOX, unit_of_measurement=setting.unit,
+            ))
+        if setting.kind == "bits":
+            assert setting.bits is not None
+            return SelectSelector(SelectSelectorConfig(
+                options=[{"value": str(n), "label": f"{n:02d} {name}"}
+                         for n, name in setting.bits.items()],
+                multiple=True, mode=SelectSelectorMode.LIST,
+            ))
+        assert setting.choices is not None
+        keys = sorted({*setting.choices, value})
+        return SelectSelector(SelectSelectorConfig(
+            options=[{"value": str(k), "label": setting.describe(k)} for k in keys],
+            mode=SelectSelectorMode.DROPDOWN,
+        ))
+
+    @staticmethod
+    def _maint_form_value(setting: Setting, value: Any) -> Any:
+        if setting.kind == "bits":
+            return [str(n) for n in value]
+        if setting.kind == "number":
+            return value
+        return str(value)
+
+    async def async_step_maint_item(self, user_input: dict | None = None) -> FlowResult:
+        area, item = self._maint_area, self._maint_item
+        if user_input is not None:
+            action = user_input.pop("action", "menu")
+            if self._maint_item_edits is None:
+                self._maint_item_edits = {}
+            self._maint_item_edits[(area, item)] = user_input
+            if action == "another":
+                return await self.async_step_maint_pick()
+            if action == "review":
+                return await self.async_step_maintenance_review()
+            if action == "close":
+                return await self.async_step_maintenance_close()
+            if action == "read_again":
+                if error := await self._maint_read_item(area, item):
+                    return self.async_abort(reason=f"maintenance_{error}")
+                return await self.async_step_maint_item()
+            return await self.async_step_maintenance_menu()
+
+        if (area, item) not in (self._maint_reads or {}):
+            if error := await self._maint_read_item(area, item):
+                return self.async_abort(reason=f"maintenance_{error}")
+        values = self._maint_item_values(area, item)
+        edits = (self._maint_item_edits or {}).get((area, item), {})
+        data = (self._maint_reads or {}).get((area, item)) or []
+        reads = reads_for(area, item)
+        rows = ["| Setting | On the panel | Section | Raw |", "|---|---|---|---|"]
+        fields: dict[Any, Any] = {}
+        for setting in settings_for(area):
+            value = values[setting.key]
+            address, count = setting.read(item)
+            raw = data[reads.index((address, count))] if data else None
+            raw_text = raw.hex(" ") if raw else "no answer"
+            title = setting.title + ("" if setting.verified or "⚠️" in setting.title else " ⚠️")
+            rows.append(
+                f"| {title} | {setting.describe(value)} | {section_key(address)} | {raw_text} |"
+            )
+            if value is None:
+                continue
+            default = edits.get(setting.key, self._maint_form_value(setting, value))
+            fields[vol.Required(setting.key, default=default)] = self._maint_field(
+                setting, value, default,
+            )
+        fields[vol.Required("action", default="menu")] = SelectSelector(
+            SelectSelectorConfig(
+                options=["menu", "another", "review", "read_again", "close"],
+                mode=SelectSelectorMode.LIST, translation_key="maintenance_item_action",
+            ),
+        )
+        note = "" if any(v is not None for v in values.values()) else (
+            "**The panel did not answer any setting here** (for example, a wired zone "
+            "has no wireless options)."
+        )
+        return self.async_show_form(
+            step_id="maint_item", data_schema=vol.Schema(fields),
+            description_placeholders={
+                "title": self._maint_item_title(area, item),
+                "area": area,
+                "table": "\n".join(rows),
+                "note": note,
+            },
+        )
+
+    def _maint_item_changes(self) -> list[str]:
+        changes: list[str] = []
+        for (area, item), edits in (self._maint_item_edits or {}).items():
+            values = self._maint_item_values(area, item)
+            for setting in settings_for(area):
+                if setting.key not in edits or values.get(setting.key) is None:
+                    continue
+                old, new = values[setting.key], edits[setting.key]
+                new = (
+                    sorted(int(n) for n in new) if setting.kind == "bits"
+                    else int(float(new))  # number fields come back as floats
+                )
+                if new == old:
+                    continue
+                changes.append(
+                    f"{self._maint_item_title(area, item)}, {setting.title}: "
+                    f"{setting.describe(old)} → {setting.describe(new)}"
+                )
+        return changes
 
     async def async_step_maintenance_close(
         self, user_input: dict | None = None,

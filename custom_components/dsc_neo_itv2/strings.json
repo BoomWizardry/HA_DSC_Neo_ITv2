@@ -361,7 +361,7 @@
         "title": "Planned changes (not written)",
         "description": "**{count} change(s)** compared with the panel:\n\n{changes}\n\nNothing has been written. Saving to the panel comes in a later version.",
         "menu_options": {
-          "maintenance_view": "Back to the values",
+          "maintenance_menu": "Back to the menu",
           "maintenance_save": "Save to the panel (disabled in this version)",
           "maintenance_reread": "Read again from the panel",
           "maintenance_close": "Close (nothing is written)"
@@ -373,7 +373,49 @@
       },
       "maintenance_probe": {
         "title": "Probe: wireless and communicator (read-only)",
-        "description": "Read from the panel at **{read_at}**. Nothing was written.\n\n{table}\n\n* Answers with another section address: {extra}\n* Panel rejection codes: {codes}\n\n\"no answer\" means the panel did not return that section over this connection. Press Submit to go back to the values."
+        "description": "Read from the panel at **{read_at}**. Nothing was written.\n\n{table}\n\n* Answers with another section address: {extra}\n* Panel rejection codes: {codes}\n\n\"no answer\" means the panel did not return that section over this connection. Press Submit to go back to the menu."
+      },
+      "maintenance_menu": {
+        "title": "Panel maintenance (read-only)",
+        "description": "Choose an area, like the keypad's installer menu. **Nothing is written to the panel.**",
+        "menu_options": {
+          "maintenance_view": "Overview: all zone types, function keys and delays",
+          "maint_zones": "Zones: type and attributes [001] [002]",
+          "maint_wireless": "Wireless devices: PIR options [804]",
+          "maint_keypads": "Keypads: function keys [861]",
+          "maint_times": "System times: delays [005]",
+          "maintenance_probe": "Probe: wireless and communicator (raw)",
+          "maintenance_review": "Review changes",
+          "maintenance_close": "Close (nothing is written)"
+        }
+      },
+      "maint_pick": {
+        "title": "Choose one ({area})",
+        "description": "Choose which one to read from the panel.",
+        "data": {
+          "item": "Item"
+        }
+      },
+      "maint_item": {
+        "title": "{title}",
+        "description": "Read from the panel ({area}). Nothing is written.\n\n{table}\n\n{note}\n\nChange a value to see it in *Review changes*. ⚠️ = decoding not yet confirmed at the keypad.",
+        "data": {
+          "zone_type": "Zone type",
+          "zone_attributes": "Zone attributes ⚠️",
+          "wl_device_options": "Device options ⚠️",
+          "wl_disarm_activity": "Active while disarmed",
+          "wl_event_counter": "Event counter",
+          "fkey_1": "Function key 1",
+          "fkey_2": "Function key 2",
+          "fkey_3": "Function key 3",
+          "fkey_4": "Function key 4",
+          "fkey_5": "Function key 5",
+          "entry_delay_1": "Entry delay 1",
+          "entry_delay_2": "Entry delay 2",
+          "exit_delay": "Exit delay",
+          "settle_delay": "Settle delay",
+          "action": "Next"
+        }
       }
     },
     "error": {
@@ -683,7 +725,17 @@
         "review": "Review changes",
         "read_again": "Read again from the panel (discards changes)",
         "close": "Close (nothing is written)",
-        "probe": "Probe wireless and communicator settings (read-only)"
+        "probe": "Probe wireless and communicator settings (read-only)",
+        "menu": "Back to the menu"
+      }
+    },
+    "maintenance_item_action": {
+      "options": {
+        "menu": "Back to the menu",
+        "another": "Choose another one in this area",
+        "review": "Review changes",
+        "read_again": "Read again from the panel (discards changes here)",
+        "close": "Close (nothing is written)"
       }
     }
   }

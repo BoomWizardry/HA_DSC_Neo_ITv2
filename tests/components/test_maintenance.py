@@ -280,8 +280,13 @@ async def _open_view(hass, entry, code="5555"):
         result["flow_id"], {"next_step_id": "maintenance"},
     )
     assert result["step_id"] == "maintenance"
-    return await hass.config_entries.options.async_configure(
+    result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"installer_code": code},
+    )
+    if result.get("step_id") != "maintenance_menu":
+        return result  # an error stays on the code form
+    return await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "maintenance_view"},
     )
 
 
@@ -350,6 +355,9 @@ async def test_back_keeps_the_edits(hass, mock_config_entry, panel):
     result = await hass.config_entries.options.async_configure(result["flow_id"], values)
 
     result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "maintenance_menu"},
+    )
+    result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"next_step_id": "maintenance_view"},
     )
 
@@ -400,7 +408,7 @@ async def test_an_empty_code_falls_back_to_the_stored_one(hass, mock_config_entr
 
     result = await hass.config_entries.options.async_configure(result["flow_id"], {})
 
-    assert result["step_id"] == "maintenance_view"
+    assert result["step_id"] == "maintenance_menu"
     panel.async_read_maintenance.assert_awaited_once_with("4321")
 
 
@@ -519,7 +527,7 @@ async def test_the_probe_step_shows_the_table(hass, mock_config_entry, panel):
     assert placeholders["extra"] == "[804][006]: 07"
     assert placeholders["codes"] == "23"
     result = await hass.config_entries.options.async_configure(result["flow_id"], {})
-    assert result["step_id"] == "maintenance_view"
+    assert result["step_id"] == "maintenance_menu"
 
 
 async def test_a_probe_error_closes_without_writing(hass, mock_config_entry, panel):
@@ -532,3 +540,15 @@ async def test_a_probe_error_closes_without_writing(hass, mock_config_entry, pan
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "maintenance_no_answer"
+
+
+async def test_read_sections_puts_a_control_read_first(coordinator):
+    coord, connection = coordinator
+
+    data = await coord.async_read_sections(
+        "5555", [((804, 6, 3), 1), ((5, 1), 4)], timeout=0.05,
+    )
+
+    reads = [m.section_address for m in _sent(connection) if isinstance(m, SectionRead)]
+    assert reads == [(1, 1), (804, 6, 3), (5, 1)]
+    assert data == [None, bytes([30, 45, 120, 10])]

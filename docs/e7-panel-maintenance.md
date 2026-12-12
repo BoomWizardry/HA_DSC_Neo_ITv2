@@ -1,6 +1,6 @@
 # E7: Panel maintenance (design)
 
-Status: **phase 1 (read-only) in test** on `feat/e1-disarm-pin-arm-code` (1.0.7). This document
+Status: **phase 1 (read-only) in test; phase 1b (menu + catalog: zones, wireless, keypads, times) built** on `feat/e1-disarm-pin-arm-code` (1.0.7). This document
 is the design for the next steps. Decided with the user on 2026-12-12; review before building.
 
 ## 1. Goal

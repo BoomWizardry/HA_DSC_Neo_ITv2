@@ -1,0 +1,200 @@
+"""Panel maintenance catalog (E7 phase 1b): installer settings per area.
+
+Each :class:`Setting` describes one installer setting: where it lives
+(section address per item), how to decode it and how to show it. The
+options flow is generic over this catalog; adding an area means adding
+entries here, not new flow code.
+
+Read-only: nothing in this module writes. Access codes and keys are
+never part of the catalog (see ``FORBIDDEN_SECTIONS``; a test checks it).
+
+Sources (LocalHomeServer ``Infrastructure/Hardware/manuals/``):
+  * Neo Reference Manual V1.35, 29009812R005 ("RM"): [001], [002], [005].
+  * HSM2HOST V1.1 worksheet ("HSM2HOST"): [804] wireless zone options.
+  * PG9914/8914/4914 installation guide ("PG"): PIR option meanings.
+  * HS2LCD installation sheet ("HS2LCD"): [861] function keys.
+
+``verified=True`` means the decoding was confirmed against the keypad
+on the reference system (README, "Tested hardware and firmware").
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from .maintenance import FUNCTION_KEY_NAMES, zone_type_label
+from .zone_definitions import ZoneDefinition
+
+AREAS: tuple[str, ...] = ("zones", "wireless", "keypads", "times")
+
+# Never read, never shown: TL280 access codes, installer/master codes,
+# user codes (sections [006], [851][450]/[451] and their session copies).
+FORBIDDEN_SECTIONS: tuple[tuple[int, ...], ...] = (
+    (6,), (851, 450), (851, 451), (851, 477), (851, 478), (851, 504), (851, 505),
+    (851, 531), (851, 532),
+)
+
+ZONE_TYPE_CHOICES: dict[int, str] = {
+    int(v): zone_type_label(int(v))[4:] for v in ZoneDefinition
+}
+
+ZONE_ATTRIBUTE_BITS: dict[int, str] = {
+    1: "Bell Audible",
+    2: "Bell Steady",
+    3: "Chime Function",
+    4: "Bypass Enabled",
+    5: "Force Arm",
+    6: "Swinger Shutdown",
+    7: "Transmission Delay",
+    8: "Burglary Verification",
+    9: "Normally Closed",
+    10: "Single EOL",
+    11: "Double EOL",
+    12: "Fast Loop Response",
+    13: "2-Way Audio Activation",
+    14: "Hold Up Verification",
+}
+
+WIRELESS_OPTION_BITS: dict[int, str] = {
+    1: "Alarm LED",
+    2: "Reed Switch",
+    3: "External Input On",
+    4: "Supervision",
+    9: "Shock Accumulator",
+    11: "24hr/Night",
+    12: "Piezo Siren",
+    14: "Fire Alarm",
+}
+
+# PG guide: 11 settings. The HSM2HOST worksheet lists only 10 (with
+# "15s" twice), so the numbering from 07 on is not certain.
+DISARM_ACTIVITY_CHOICES: dict[int, str] = {
+    1: "Not Active (default)",
+    2: "Yes - No Delay",
+    3: "Yes - 5s Delay",
+    4: "Yes - 15s Delay",
+    5: "Yes - 30s Delay",
+    6: "Yes - 1m Delay",
+    7: "Yes - 2m Delay ⚠️",
+    8: "Yes - 5m Delay ⚠️",
+    9: "Yes - 10m Delay ⚠️",
+    10: "Yes - 20m Delay ⚠️",
+    11: "Yes - 60m Delay ⚠️",
+}
+
+EVENT_COUNTER_CHOICES: dict[int, str] = {
+    1: "001 High sensitivity (one motion event)",
+    2: "002 Low sensitivity (default, continued motion)",
+}
+
+
+@dataclass(frozen=True)
+class Setting:
+    """One installer setting of an area item (a zone, keypad or partition)."""
+
+    key: str
+    title: str
+    area: str
+    section: Callable[[int], tuple[int, ...]]
+    kind: str                   # "choice" | "number" | "bits"
+    size: int = 1               # bytes this setting occupies
+    read_count: int = 1         # count to request (block reads)
+    offset: int = 0             # position inside the returned block
+    choices: Mapping[int, str] | None = None
+    bits: Mapping[int, str] | None = None
+    minimum: int = 0
+    maximum: int = 255
+    unit: str | None = None
+    digits: int = 2             # value prefix width for choices; 0 = name only
+    verified: bool = False
+    source: str = ""
+
+    def read(self, item: int) -> tuple[tuple[int, ...], int]:
+        """The (section address, count) to request for ``item``."""
+        return self.section(item), self.read_count
+
+    def decode(self, data: bytes | None) -> Any:
+        """Value from the raw answer: int, or a sorted list of bit numbers."""
+        if data is None or len(data) < self.offset + 1:
+            return None
+        chunk = data[self.offset:self.offset + self.size]
+        if self.kind == "bits":
+            # Option N = bit N-1, LSB first, one byte per 8 options (proven on
+            # [851][452]; for [002] and [804][001] still to confirm).
+            assert self.bits is not None
+            return sorted(
+                n for n in self.bits
+                if (n - 1) // 8 < len(chunk) and chunk[(n - 1) // 8] & (1 << ((n - 1) % 8))
+            )
+        if self.size == 1:
+            return chunk[0]
+        return int.from_bytes(chunk, "big")
+
+    def describe(self, value: Any) -> str:
+        """Human text for a decoded value."""
+        if value is None:
+            return "no answer"
+        if self.kind == "bits":
+            assert self.bits is not None
+            return ", ".join(self.bits[n] for n in value) or "none"
+        if self.kind == "choice":
+            assert self.choices is not None
+            name = self.choices.get(value)
+            if self.digits == 0:
+                return name or f"{value} (unknown)"
+            prefix = f"{value:0{self.digits}d}"
+            return f"{prefix} {name}" if name else f"{prefix} (unknown)"
+        return f"{value} {self.unit}" if self.unit else str(value)
+
+
+CATALOG: tuple[Setting, ...] = (
+    # --- Zones -----------------------------------------------------------
+    Setting("zone_type", "Zone type", "zones", lambda z: (1, z), "choice",
+            choices=ZONE_TYPE_CHOICES, digits=3, verified=True, source="RM [001]"),
+    Setting("zone_attributes", "Zone attributes ⚠️", "zones", lambda z: (2, z), "bits",
+            size=2, bits=ZONE_ATTRIBUTE_BITS, source="RM [002]"),
+    # --- Wireless devices (per zone, via the PowerG receiver) -------------
+    Setting("wl_device_options", "Device options ⚠️", "wireless",
+            lambda z: (804, z, 1), "bits", size=2, bits=WIRELESS_OPTION_BITS,
+            source="HSM2HOST [804][zone][001]"),
+    Setting("wl_disarm_activity", "Active while disarmed", "wireless",
+            lambda z: (804, z, 3), "choice", choices=DISARM_ACTIVITY_CHOICES,
+            verified=True, source="HSM2HOST [804][zone][003], PG guide"),
+    Setting("wl_event_counter", "Event counter", "wireless",
+            lambda z: (804, z, 16), "choice", choices=EVENT_COUNTER_CHOICES,
+            digits=0, verified=True, source="HSM2HOST [804][zone][016], PG guide"),
+    # --- Keypads (item = keypad number 1-16) -----------------------------
+    *(
+        Setting(f"fkey_{k}", f"Function key {k}", "keypads",
+                (lambda n, k=k: (860 + n, k)), "choice", choices=FUNCTION_KEY_NAMES,
+                verified=True, source="HS2LCD [861]-[876]")
+        for k in range(1, 6)
+    ),
+    # --- System times (item = partition 1-8): one block read of 4 bytes ---
+    *(
+        Setting(name, title, "times", lambda p: (5, p), "number",
+                read_count=4, offset=i, minimum=0, maximum=255, unit="s",
+                verified=True, source="RM [005][001]-[008]")
+        for i, (name, title) in enumerate((
+            ("entry_delay_1", "Entry delay 1"),
+            ("entry_delay_2", "Entry delay 2"),
+            ("exit_delay", "Exit delay"),
+            ("settle_delay", "Settle delay"),
+        ))
+    ),
+)
+
+
+def settings_for(area: str) -> list[Setting]:
+    return [s for s in CATALOG if s.area == area]
+
+
+def reads_for(area: str, item: int) -> list[tuple[tuple[int, ...], int]]:
+    """Unique (address, count) reads needed for one item of an area."""
+    seen: list[tuple[tuple[int, ...], int]] = []
+    for setting in settings_for(area):
+        read = setting.read(item)
+        if read not in seen:
+            seen.append(read)
+    return seen

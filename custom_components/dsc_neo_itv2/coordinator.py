@@ -565,6 +565,27 @@ class DscNeoCoordinator:
                 )
         return snapshot
 
+    async def async_read_sections(
+        self,
+        installer_code: str,
+        reads: list[tuple[tuple[int, ...], int]],
+        *,
+        timeout: float = 2.0,
+    ) -> list[bytes | None]:
+        """Read arbitrary catalog sections in one read-only session.
+
+        A known-good control read (zone 1 type) goes first, so a section
+        the panel does not answer (e.g. wireless options of a wired zone)
+        shows as ``None`` instead of looking like a wrong installer code.
+        Same rules as :meth:`async_read_maintenance`; never writes.
+        """
+        self._check_maintenance_allowed()
+        results, _extra, _codes = await self._read_sections_session(
+            installer_code, [((1, 1), 1), *reads], timeout,
+        )
+        results = results[1:]
+        return results + [None] * (len(reads) - len(results))
+
     async def async_probe_sections(
         self, installer_code: str, *, timeout: float = 2.0,
     ) -> ProbeResult:

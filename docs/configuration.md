@@ -73,6 +73,16 @@ E7 phase 1) reads installer settings from the panel and shows them in an editabl
   lists "before -> after"; *Save to the panel* is present but disabled in this version;
   *Read again* re-reads with the same code (to follow a change made at the keypad).
 * Fresh zone types also refresh HA's cached zone details (no stored installer code needed).
+* **Menu (phase 1b):** after the code, a keypad-like menu: *Overview* (the table above), *Zones*
+  (`[001]` type, `[002]` attributes), *Wireless devices* (`[804][zone]` `[001]` options, `[003]`
+  active while disarmed, `[016]` event counter), *Keypads* (`[861]` function keys), *System times*
+  (`[005][partition]`, one 4-byte block read), *Probe*, *Review changes*, *Close*. Areas with more
+  than one item (zones, partitions) ask which one first; each item is read in its own short
+  read-only session (with a zone-1 control read first, so an unanswered section, e.g. wireless
+  options of a wired zone, shows as "no answer"). The screens come from `maintenance_catalog.py`
+  (one `Setting` per installer setting: address, kind, names, source, `verified`); settings not
+  yet confirmed at the keypad carry ⚠️. Edits from all screens are listed in *Review changes*;
+  Save stays disabled.
 
 ### Reconfigure: `async_step_reconfigure`
 
