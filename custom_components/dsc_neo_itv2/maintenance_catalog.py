@@ -23,20 +23,75 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from .catalog_comms import COMMS_SETTINGS
+from .catalog_devices import DEVICE_SETTINGS
+from .catalog_partitions import PARTITION_SETTINGS
+from .catalog_pgm import PGM_SETTINGS
+from .catalog_system import SYSTEM_SETTINGS
+from .catalog_types import Area, Setting
 from .maintenance import FUNCTION_KEY_NAMES, zone_type_label
 from .zone_definitions import ZoneDefinition
 
-AREAS: tuple[str, ...] = ("zones", "wireless", "keypads", "times")
-# The sidebar page (phase 1c) also shows the communicator, read-only.
-PAGE_AREAS: tuple[str, ...] = (*AREAS, "communicator")
-# Areas that are shown only, never offered for change (now or in phase 2).
-LOCKED_AREAS: frozenset[str] = frozenset({"communicator"})
+__all__ = ["Area", "Setting"]
 
-# Never read, never shown: TL280 access codes, installer/master codes,
-# user codes (sections [006], [851][450]/[451] and their session copies).
+_COMMS_NOTE = ("Shown only, never writable from HA: these decide how alarms reach the "
+               "monitoring station. Phone numbers and account codes are never read.")
+
+AREA_LIST: tuple[Area, ...] = (
+    Area("zones", "Zones", "mdi:door", "zones"),
+    Area("wireless", "Wireless devices", "mdi:wifi", "zones", merged_into="zones"),
+    Area("partitions", "Partitions", "mdi:home-group", "partitions"),
+    Area("times", "Partition times", "mdi:timer-outline", "partitions",
+         merged_into="partitions"),
+    Area("system", "System", "mdi:cog-outline", "single", item_title="System"),
+    Area("system_times", "System times", "mdi:timer-cog-outline", "single",
+         item_title="System", merged_into="system"),
+    Area("pgm_system", "Main bell", "mdi:bullhorn-outline", "single",
+         item_title="System", merged_into="system"),
+    Area("pgm", "PGM outputs", "mdi:electric-switch", "pgm"),
+    Area("keypads", "Keypads", "mdi:dialpad", "keypads"),
+    Area("wireless_system", "Wireless system", "mdi:radio-tower", "single",
+         item_title="PowerG receiver"),
+    # No wireless sirens or keys are enrolled on the reference system: these
+    # areas have no items (and no tab) until enrolment detection is added.
+    Area("wireless_sirens", "Wireless sirens", "mdi:bullhorn", "none"),
+    Area("wireless_keys", "Wireless keys", "mdi:remote", "none"),
+    Area("communicator", "Communicator", "mdi:access-point-network", "single",
+         item_title="TL280", locked=True,
+         lock_note="Shown only, never writable from HA: a wrong value here cuts HA off "
+                   "from the panel. Access codes are never read."),
+    Area("event_reporting", "Reporting", "mdi:phone-outgoing-outline", "single",
+         item_title="System", locked=True, lock_note=_COMMS_NOTE),
+    Area("comm_options", "Communicator options", "mdi:tune-variant", "single",
+         item_title="System", locked=True, merged_into="event_reporting",
+         lock_note=_COMMS_NOTE),
+    Area("dls", "DLS / SA", "mdi:laptop", "single", item_title="System", locked=True,
+         merged_into="event_reporting", lock_note=_COMMS_NOTE),
+    Area("receivers", "Receivers", "mdi:server-network-outline", "receivers",
+         locked=True, lock_note=_COMMS_NOTE),
+    Area("zone_reporting", "Zone reporting", "mdi:format-list-checks", "zones",
+         locked=True, lock_note=_COMMS_NOTE),
+)
+AREA_BY_KEY: dict[str, Area] = {a.key: a for a in AREA_LIST}
+# Read order of the sidebar page (and of snapshots).
+PAGE_AREAS: tuple[str, ...] = tuple(a.key for a in AREA_LIST)
+AREAS: tuple[str, ...] = tuple(a.key for a in AREA_LIST if not a.locked)
+LOCKED_AREAS: frozenset[str] = frozenset(a.key for a in AREA_LIST if a.locked)
+AREA_TITLES: dict[str, str] = {a.key: a.title for a in AREA_LIST}
+
+# Never read, never shown (a prefix match: (851, 450) also covers deeper
+# addresses). Codes, keys, identifiers and phone numbers:
 FORBIDDEN_SECTIONS: tuple[tuple[int, ...], ...] = (
-    (6,), (851, 450), (851, 451), (851, 477), (851, 478), (851, 504), (851, 505),
-    (851, 531), (851, 532),
+    (6,),                                   # installer / master / maintenance codes
+    (301,), (402,),                         # monitoring and DLS phone numbers
+    (310,),                                 # account codes
+    (403,), (404,), (407,),                 # DLS access code, DLS/SA panel ID, SA access code
+    (851, 422),                             # TL280 integration identification number
+    (851, 423),                             # integration access code (Type 1 key), group 1
+    (851, 450), (851, 451),                 # integration access codes, group 2
+    (851, 477), (851, 478), (851, 504), (851, 505),
+    (851, 531), (851, 532),                 # integration access codes, groups 3 and 4
+    (851, 700), (851, 701),                 # Type 2 integration keys
 )
 
 ZONE_TYPE_CHOICES: dict[int, str] = {
@@ -95,76 +150,10 @@ EVENT_COUNTER_CHOICES: dict[int, str] = {
 }
 
 
-@dataclass(frozen=True)
-class Setting:
-    """One installer setting of an area item (a zone, keypad or partition)."""
-
-    key: str
-    title: str
-    area: str
-    section: Callable[[int], tuple[int, ...]]
-    kind: str                   # "choice" | "number" | "bits" | "ip"
-    size: int = 1               # bytes this setting occupies
-    read_count: int = 1         # count to request (block reads)
-    offset: int = 0             # position inside the returned block
-    choices: Mapping[int, str] | None = None
-    bits: Mapping[int, str] | None = None
-    minimum: int = 0
-    maximum: int = 255
-    unit: str | None = None
-    digits: int = 2             # value prefix width for choices; 0 = name only
-    verified: bool = False
-    source: str = ""
-    help: str = ""
-
-    def read(self, item: int) -> tuple[tuple[int, ...], int]:
-        """The (section address, count) to request for ``item``."""
-        return self.section(item), self.read_count
-
-    def decode(self, data: bytes | None) -> Any:
-        """Value from the raw answer: int, or a sorted list of bit numbers."""
-        if data is None or len(data) < self.offset + 1:
-            return None
-        chunk = data[self.offset:self.offset + self.size]
-        if self.kind == "bits":
-            # Option N = bit N-1, LSB first, one byte per 8 options (confirmed
-            # at the keypad on [002] zone 6: 0xad 0x00 = 1, 3, 4, 6, 8).
-            assert self.bits is not None
-            return sorted(
-                n for n in self.bits
-                if (n - 1) // 8 < len(chunk) and chunk[(n - 1) // 8] & (1 << ((n - 1) % 8))
-            )
-        if self.kind == "ip":
-            if len(chunk) < 4:
-                return None
-            return ".".join(str(b) for b in chunk[:4])
-        if len(chunk) < self.size:
-            return None
-        if self.size == 1:
-            return chunk[0]
-        return int.from_bytes(chunk, "big")
-
-    def describe(self, value: Any) -> str:
-        """Human text for a decoded value."""
-        if value is None:
-            return "no answer"
-        if self.kind == "bits":
-            assert self.bits is not None
-            return ", ".join(self.bits[n] for n in value) or "none"
-        if self.kind == "choice":
-            assert self.choices is not None
-            name = self.choices.get(value)
-            if self.digits == 0:
-                return name or f"{value} (unknown)"
-            prefix = f"{value:0{self.digits}d}"
-            return f"{prefix} {name}" if name else f"{prefix} (unknown)"
-        return f"{value} {self.unit}" if self.unit else str(value)
-
-
 _OPTION_BITS: dict[int, str] = {n: f"Option {n}" for n in range(1, 9)}
 
 
-CATALOG: tuple[Setting, ...] = (
+_BASE_CATALOG: tuple[Setting, ...] = (
     # --- Zones -----------------------------------------------------------
     Setting("zone_type", "Zone type", "zones", lambda z: (1, z), "choice",
             choices=ZONE_TYPE_CHOICES, digits=3, verified=True, source="RM [001]"),
@@ -212,6 +201,11 @@ CATALOG: tuple[Setting, ...] = (
     Setting("comm_port", "Integration port", "communicator",
             lambda _i: (851, 456), "number", size=2, read_count=2, maximum=65535,
             verified=True, source="TL280 [851][456]"),
+)
+
+CATALOG: tuple[Setting, ...] = (
+    *_BASE_CATALOG, *PARTITION_SETTINGS, *SYSTEM_SETTINGS, *PGM_SETTINGS, *DEVICE_SETTINGS,
+    *COMMS_SETTINGS,
 )
 
 

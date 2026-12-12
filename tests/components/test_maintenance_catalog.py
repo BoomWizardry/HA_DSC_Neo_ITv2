@@ -128,3 +128,45 @@ def test_hidden_keys_follow_the_device_kind(options, hidden):
     values = {"wl_device_options": {"value": options}}
     assert hidden_keys("wireless", values) == hidden
     assert hidden_keys("zones", values) == []
+
+
+def test_every_setting_is_safe_for_every_item():
+    """No setting, for any item its area can have, reaches a never-read section."""
+    from custom_components.dsc_neo_itv2.maintenance_catalog import AREA_BY_KEY
+
+    # Largest item number per item kind (HS2128 limits; sirens 16, keys 32).
+    most = {"zones": 128, "partitions": 8, "keypads": 16, "pgm": 164, "receivers": 4,
+            "single": 1}
+    most_none = {"wireless_sirens": 16, "wireless_keys": 32}
+
+    keys = [s.key for s in CATALOG]
+    assert len(keys) == len(set(keys)), "setting keys must be unique"
+    for setting in CATALOG:
+        assert setting.area in AREA_BY_KEY, setting.key
+        assert setting.kind in ("choice", "number", "bits", "ip", "hhmm"), setting.key
+        meta = AREA_BY_KEY[setting.area]
+        last = most_none[meta.key] if meta.items == "none" else most[meta.items]
+        for item in range(1, last + 1):
+            address = setting.section(item)
+            assert not any(
+                address[: len(f)] == f for f in FORBIDDEN_SECTIONS
+            ), (setting.key, item, address)
+
+
+@pytest.mark.parametrize("raw,text", [
+    (bytes([0x09, 0x30]), "09:30"),     # BCD
+    (bytes([0x99, 0x99]), "not used (99:99)"),
+    (bytes([0x17, 0x2D]), "23:45"),     # binary (0x2D is not BCD)
+    (bytes([0x09]), "no answer"),
+])
+def test_hhmm_kind(raw, text):
+    setting = next(s for s in CATALOG if s.kind == "hhmm")
+    assert setting.describe(setting.decode(raw)) == text
+
+
+def test_pgm_attribute_names_follow_the_pgm_type():
+    attrs = next(s for s in CATALOG if s.key == "pgm_attributes")
+    value = attrs.decode(bytes([0x03, 0x00]))  # options 1 and 2
+    assert value == [1, 2]
+    assert attrs.describe_in(value, {"pgm_type": 121}) == "True Output, Timed Output"
+    assert attrs.describe_in(value, {"pgm_type": 999}) == attrs.describe(value)

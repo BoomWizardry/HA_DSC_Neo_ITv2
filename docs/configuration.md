@@ -131,6 +131,12 @@ sharing.
 
 ## DSC Panel sidebar page (read-only)
 
+Since phase 1d the page shows every stored installer setting of the panel (zones, partitions,
+system options and times, main bell, PGM outputs, keypads, wireless system, TL280 communicator,
+reporting, receivers, zone reporting), all read-only; see
+[e7-panel-maintenance.md Section 11](e7-panel-maintenance.md#11-phase-1d-every-installer-section-read-only).
+Settings marked ⚠️ are not yet compared with the keypad. A full read takes a few minutes.
+
 An admin-only **DSC Panel** entry in HA's sidebar (shield icon), added when the integration
 loads. Start a read-only session with the installer code (empty = the stored code; the code is
 kept only for that page visit and never stored or logged). Tabs: **Zones** (cards; a click opens

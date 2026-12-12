@@ -227,7 +227,61 @@ revisited.
 | `[851][477]` / `[478]` | The same code pair, integration session 2 |
 | `[851][504]` / `[505]` | The same code pair, integration session 3 |
 | `[851][531]` / `[532]` | The same code pair, integration session 4 |
+| `[301]`, `[402]` | Monitoring and DLS phone numbers |
+| `[310]` | Account codes |
+| `[403]`, `[404]`, `[407]` | DLS access code, DLS/SA panel ID, SA access code |
+| `[851][422]` | TL280 integration identification number |
+| `[851][423]` | Integration access code (Type 1 key), group 1 |
+| `[851][700]` / `[701]` | Type 2 integration keys |
 
 Other secrets never reach the page: user codes are not installer-programming sections; the
 installer code typed on the page is kept only in memory for that page session; the stored user
 PIN and keys live in the HA config entry and are never read or written by the page or snapshots.
+
+## 11. Phase 1d: every installer section (read-only)
+
+All stored installer settings of the Neo reference manual V1.35 (plus the HS2LCD, HSM2HOST and
+TL280 sheets) are in the catalog, except codes, identifiers, phone numbers and actions. Still
+**read-only**; writing stays phase 2. Every new entry is `verified=False` (⚠️ on the page) until it
+is compared with the keypad; that review goes area by area.
+
+| Tab | Areas (catalog) | Items | Settings | Locked |
+|---|---|---|---|---|
+| Zones | `zones` (+ door chime sound `[861][1xx]`), `wireless` (+ `[804][z][002]`, camera/shock subsections) | enabled zones | 3 + 10 | no |
+| Partitions | `partitions` (auto-arm timers, holidays, zone assignment `[201]`-`[208]`), `times` | enabled partitions | 13 + 4 | no |
+| System | `system` (`[012]`, `[013]`-`[025]`, `[040]`-`[042]`, `[982]`, partition mask `[200]`), `system_times` (`[005][000]`, `[005][900]`), `pgm_system` (main bell `[007]`/`[008]`/`[010]` `[000]`) | 1 | 26 + 7 + 3 | no |
+| PGM outputs | `pgm` (`[007]`-`[011]` per PGM; attribute names follow the PGM type) | PGM 1-4 (on board) | 7 | no |
+| Keypads | `keypads` (`[86x]` function keys, partition, options, PGM pulse) | keypad 1 | 15 | no |
+| Wireless system | `wireless_system` (`[804][801]`/`[802]`/`[810]`/`[841]`) | 1 | 6 | no |
+| Communicator | `communicator` (TL280 `[851]`: Ethernet, system options, receivers 1-2, integration sessions 1-2, timeouts) | 1 | 73 | yes |
+| Reporting | `event_reporting` (`[308]`, `[309]`), `comm_options` (`[377]`, `[380]`-`[385]`), `dls` (`[401]`, `[405]`, `[406]`, `[410]`) | 1 | 28 + 23 + 8 | yes |
+| Receivers | `receivers` (`[300]` path, `[350]` format) | receivers 1-4 | 2 | yes |
+| Zone reporting | `zone_reporting` (`[307]`) | enabled zones | 1 | yes |
+| (no tab) | `wireless_sirens` `[804][551+]`, `wireless_keys` `[804][601+]` | none until enrolment detection exists (none enrolled here) | 6 + 8 | no |
+
+In total 243 settings. Structure: types in `catalog_types.py` (`Area`, `Setting`; new kind `hhmm`
+for HH:MM entries, ⚠️ BCD or binary unproven; `bits_by` for option names that depend on another
+setting); one module per group (`catalog_system.py`, `catalog_partitions.py`, `catalog_pgm.py`,
+`catalog_devices.py`, `catalog_comms.py`); `maintenance_catalog.py` lists the areas and joins the
+catalog. The page builds its tabs and read order from the area list; areas merged into another
+tab show as titled parts of each item card.
+
+**Never read** grew with this phase (Section 10 table): phone numbers `[301]`/`[402]`, account codes
+`[310]`, DLS/SA codes and panel ID `[403]`/`[404]`/`[407]`, TL280 integration ID `[851][422]`,
+group 1 key `[851][423]`, Type 2 keys `[851][700]`/`[701]`. A test runs every setting for every
+item its area can have and checks none reaches a never-read section.
+
+**Open questions to settle on the panel** (details per setting in `docs/catalog-notes/`):
+
+* Top-level addresses such as `[013]` → `(13,)` and sub-section `000` → `(5, 0)` are unproven.
+* Block sizes: `[005][000]` 6 values, `[012]` 4, `[042]` 3 (or 3 sub-sections), `[377][001]` 3,
+  `[377][002]` 6, `[011]` per PGM 3 (prox user may need 2 bytes).
+* HH:MM encoding (BCD or binary) for `[377][004]`, `[410][003]`, `[410][007]`.
+* Units that depend on other settings (PGM timer base, burglary verification mode, test cycle).
+* TL280 runs V05.03, the manual is V5.5: some `[851]` sections may not answer.
+* Defaults where the manuals disagree (listed per group in the notes).
+
+Not included on purpose: actions (`[899]`, `[901]`-`[904]`, `[912]`, `[989]`-`[999]`, `[804]`
+enrolment), labels (need a `text` kind), `[900]` system information (needs a version kind), BCD,
+temperature and text kinds in `[851]`/`[804]`, cellular sections (no cellular communicator here),
+partition call directions `[311]`-`[318]`, module PGMs beyond 1-4.

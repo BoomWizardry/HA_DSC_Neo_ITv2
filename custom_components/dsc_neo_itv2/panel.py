@@ -25,6 +25,8 @@ import voluptuous as vol
 from .const import CONF_INSTALLER_CODE, DOMAIN
 from .maintenance import zone_title
 from .maintenance_catalog import (
+    AREA_BY_KEY,
+    AREA_TITLES,
     FORBIDDEN_SECTIONS,
     LOCKED_AREAS,
     PAGE_AREAS,
@@ -55,13 +57,6 @@ SNAPSHOT_FORMAT = "dsc_neo_itv2.snapshot/1"
 SNAPSHOT_MAX_AGE = _dt.timedelta(seconds=60)
 _SNAPSHOT_NAME = re.compile(r"^snapshot-\d{8}-\d{6}\.json$")
 
-AREA_TITLES = {
-    "zones": "Zones",
-    "wireless": "Wireless devices",
-    "keypads": "Keypads",
-    "times": "System times",
-    "communicator": "Communicator",
-}
 ERRORS = {
     "not_connected": "The panel is not connected.",
     "armed": "The system is armed or in exit delay: reading is blocked.",
@@ -100,18 +95,25 @@ def _armed(coordinator: Any) -> bool:
 
 
 def _items(coordinator: Any, area: str) -> list[dict[str, Any]]:
+    meta = AREA_BY_KEY[area]
     labels = getattr(coordinator, "zone_labels", {}) or {}
-    if area in ("zones", "wireless"):
+    if meta.items == "zones":
         definitions = getattr(coordinator, "zone_definitions", {}) or {}
         zones = sorted(z for z, d in definitions.items() if d)
         return [{"item": z, "title": zone_title(z, labels.get(z, ""))} for z in zones]
-    if area == "times":
+    if meta.items == "partitions":
         enabled = getattr(coordinator, "partition_enabled", {}) or {}
         parts = sorted(p for p, on in enabled.items() if on is True) or [1]
         return [{"item": p, "title": f"Partition {p}"} for p in parts]
-    if area == "keypads":
+    if meta.items == "keypads":
         return [{"item": 1, "title": "Keypad 1"}]
-    return [{"item": 1, "title": "TL280"}]
+    if meta.items == "pgm":  # on-board outputs; module PGMs are not listed yet
+        return [{"item": p, "title": f"PGM {p}"} for p in range(1, 5)]
+    if meta.items == "none":
+        return []
+    if meta.items == "receivers":
+        return [{"item": r, "title": f"Receiver {r}"} for r in range(1, 5)]
+    return [{"item": 1, "title": meta.item_title or meta.title}]
 
 
 def _setting_info(setting: Setting) -> dict[str, Any]:
@@ -181,6 +183,9 @@ def ws_info(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
             {
                 "area": area,
                 "title": AREA_TITLES[area],
+                "icon": AREA_BY_KEY[area].icon,
+                "merged_into": AREA_BY_KEY[area].merged_into,
+                "lock_note": AREA_BY_KEY[area].lock_note,
                 "locked": area in LOCKED_AREAS,
                 "items": _items(coordinator, area),
                 "settings": [_setting_info(s) for s in settings_for(area)],
@@ -271,7 +276,8 @@ async def _read_area(
                 continue
             if read not in reads:
                 reads.append(read)
-    data = await coordinator.async_read_sections(session["code"], reads)
+    # An area without items (nothing enrolled) needs no panel session.
+    data = await coordinator.async_read_sections(session["code"], reads) if reads else []
     answers = dict(zip(reads, data, strict=False))
     result: dict[str, Any] = {}
     hidden: dict[str, list[str]] = {}
@@ -285,6 +291,14 @@ async def _read_area(
                 "text": setting.describe(value),
                 "raw": raw.hex(" ") if raw else None,
             }
+        # Option names that depend on another setting (PGM attributes by type).
+        plain = {k: v["value"] for k, v in values.items()}
+        for setting in settings_for(area):
+            if setting.bits_by:
+                values[setting.key]["text"] = setting.describe_in(plain[setting.key], plain)
+                names = setting.bits_by[1].get(plain.get(setting.bits_by[0]))
+                if names is not None:
+                    values[setting.key]["names"] = {str(n): t for n, t in names.items()}
         hide = hidden_keys(area, values)
         for key in hide:
             del values[key]

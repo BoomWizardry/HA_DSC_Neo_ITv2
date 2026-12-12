@@ -221,7 +221,7 @@ class DscNeoPanel extends HTMLElement {
       this.s.busy = false;
       this.s.reads = {};
       this._loadSnapshots();
-      await this._readRun(["zones", "wireless", "keypads", "times", "communicator"]);
+      await this._readRun(this._areaOrder());
     } catch (err) {
       this.s.busy = false; this.s.error = err.message || String(err); this._render();
     }
@@ -265,9 +265,12 @@ class DscNeoPanel extends HTMLElement {
     this._render();
   }
 
+  // Areas in reading order, as the integration lists them (catalog order).
+  // Areas without items (nothing enrolled) are skipped.
+  _areaOrder() { return (this.s.info?.areas || []).filter((a) => a.items.length).map((a) => a.area); }
+
   async _rereadAll() {
-    const order = ["zones", "wireless", "keypads", "times", "communicator"];
-    await this._readRun(order.filter((a) => a in this.s.reads));
+    await this._readRun(this._areaOrder().filter((a) => a in this.s.reads));
   }
 
   async _loadSnapshots() {
@@ -284,7 +287,7 @@ class DscNeoPanel extends HTMLElement {
     const session = this.s.session;
     this.s.saving = true; this.s.saved = ""; this.s.error = ""; this._render();
     try {
-      await this._readRun(["zones", "wireless", "keypads", "times", "communicator"]);
+      await this._readRun(this._areaOrder());
       if (session !== this.s.session) return;
       if (this.s.failed.length) {
         throw new Error(`Not saved: reading ${this.s.failed.map((a) => this._area(a)?.title || a).join(", ")} failed (${this.s.error}). Try again.`);
@@ -497,7 +500,8 @@ class DscNeoPanel extends HTMLElement {
       return `<div class="field"><span class="t">${title}</span><span>no answer</span></div>`;
     }
     if (readOnly || setting.locked) {
-      return `<div class="field"><span class="t">${title}</span><span>${esc(this._describe(setting, value))}</span>${raw}</div>`;
+      const text = !changed && read?.text ? read.text : this._describe(setting, value);
+      return `<div class="field"><span class="t">${title}</span>${help}<span>${esc(text)}</span>${raw}</div>`;
     }
     const dis = this.s.info.armed ? "disabled" : "";
     const cls = changed ? "chg" : "";
@@ -511,7 +515,10 @@ class DscNeoPanel extends HTMLElement {
       control = `<span style="display:flex;align-items:center;gap:8px"><input type="number" class="${cls}" data-k="${esc(k)}" value="${value}" min="${setting.minimum}" max="${setting.maximum}" style="max-width:120px" ${dis}>${setting.unit ? `<span>${esc(setting.unit === "s" ? "seconds" : setting.unit)}</span>` : ""}</span>`;
     } else if (setting.kind === "bits") {
       const panel = read?.value || [];
-      control = `<div class="chips">${setting.bits.map((b) => {
+      // Option names that depend on another setting (PGM attributes by type).
+      const names = read?.names;
+      const bits = names ? Object.entries(names).map(([v, label]) => ({ value: Number(v), label })) : setting.bits;
+      control = `<div class="chips">${bits.map((b) => {
         const on = value.includes(b.value);
         const c = "chip" + (on ? " on" : "") + (on !== panel.includes(b.value) ? " chg" : "");
         return `<button class="${c}" data-action="bit" data-k="${esc(k)}" data-bit="${b.value}" aria-pressed="${on}" ${dis}>${esc(b.label)}</button>`;
@@ -568,29 +575,33 @@ class DscNeoPanel extends HTMLElement {
     </aside>`;
   }
 
+  // One tab: the area plus the areas merged into it (same items), each as
+  // a titled part of every item card. Locked parts are shown read-only.
   _itemsTab(areaName) {
     const area = this._area(areaName);
-    const loading = this.s.loading[areaName];
-    const lockNote = area.locked
-      ? `<div class="banner warn" style="margin:0"><ha-icon icon="mdi:lock"></ha-icon> Shown only, never writable from HA: a wrong value here cuts HA off from the panel. Access codes are never read.</div>`
-      : "";
+    const parts = [area, ...this.s.info.areas.filter((a) => a.merged_into === areaName)];
+    const loading = parts.some((p) => this.s.loading[p.area]);
+    const notes = [...new Set(parts.filter((p) => p.locked && p.lock_note).map((p) => p.lock_note))]
+      .map((n) => `<div class="banner warn" style="margin:0"><ha-icon icon="mdi:lock"></ha-icon> ${esc(n)}</div>`).join("");
     const cards = area.items.map((it) => {
-      if (!this.s.reads[areaName]) {
-        const queued = this.s.plan.includes(areaName);
-        return `<div class="card" style="flex-direction:row;align-items:center;gap:12px">${loading || queued ? '<span class="spin md"></span>' : ""}<span class="muted">${loading ? "Reading from the panel…" : queued ? "Waiting its turn: the areas are read one after the other." : "Not read yet."}</span></div>`;
-      }
-      if (area.locked) {
-        return `<div class="rows">${area.settings.map((s) => {
-          const read = this._read(areaName, it.item, s.key);
-          return `<div class="row"><span style="flex:1 1 220px">${esc(s.title)}</span><span class="muted" style="flex:0 0 140px">${esc(s.source)}</span><span style="flex:1 1 160px">${esc(read ? read.text : "no answer")}</span></div>`;
-        }).join("")}</div>`;
-      }
-      return `<div class="card"><span style="font-size:15px;font-weight:500">${esc(it.title)}</span>
-        ${area.settings.map((s) => this._field(areaName, it.item, s)).join("")}</div>`;
+      const body = parts.map((p) => {
+        const head = parts.length > 1
+          ? `<div class="sep" style="display:flex;align-items:center;gap:8px;font-weight:500"><ha-icon icon="${p.icon}" style="--mdc-icon-size:18px"></ha-icon>${esc(p.title)}${p.locked ? ' <ha-icon icon="mdi:lock" style="--mdc-icon-size:14px;color:var(--secondary-text-color)"></ha-icon>' : ""}</div>`
+          : "";
+        if (!this.s.reads[p.area]) {
+          const busy = this.s.loading[p.area];
+          const queued = this.s.plan.includes(p.area);
+          return `${head}<div class="row" style="gap:12px">${busy || queued ? '<span class="spin sm"></span>' : ""}<span class="muted">${busy ? "Reading from the panel…" : queued ? "Waiting its turn: the areas are read one after the other." : "Not read yet."}</span></div>`;
+        }
+        return head + p.settings.map((st) => this._field(p.area, it.item, st, p.locked)).join("");
+      }).join("");
+      return `<div class="card"><span style="font-size:15px;font-weight:500">${esc(it.title)}</span>${body}</div>`;
     }).join("");
+    const many = area.items.length > 1;
     return `<div class="head"><h2>${esc(area.title)}</h2><span class="muted">${loading ? "Reading from the panel…" : ""}</span></div>
-      ${lockNote}<div class="${area.locked ? "" : "grid wide"}">${cards}</div>`;
+      ${notes}<div class="${many ? "grid wide" : ""}">${cards}</div>`;
   }
+
 
   _snapshotsTab() {
     const s = this.s;
@@ -604,7 +615,7 @@ class DscNeoPanel extends HTMLElement {
         : list.map((f) => `<div class="row" style="align-items:center"><span style="flex:1 1 200px">${esc(fmt(f.name))}${f.name === s.saved ? ' <span class="changed" style="color:var(--success-color,#43a047)">NEW</span>' : ""}</span><span class="muted" style="flex:1 1 220px">${esc(f.name)} · ${(f.size / 1024).toFixed(1)} kB</span><button class="btn ghost" data-action="download" data-name="${esc(f.name)}"><ha-icon icon="mdi:download"></ha-icon>Download</button></div>`).join("");
     const busy = s.plan.length > 0 || s.saving || s.info?.armed;
     const names = (list || []).map((f) => f.name);
-    const readAll = ["zones", "wireless", "keypads", "times", "communicator"].every((x) => x in s.reads);
+    const readAll = this._areaOrder().every((x) => x in s.reads);
     const cmpA = s.cmpA || names[0] || "";
     const cmpB = s.cmpB || "current";
     const option = (value, label, sel) => `<option value="${esc(value)}" ${value === sel ? "selected" : ""}>${esc(label)}</option>`;
@@ -629,7 +640,7 @@ class DscNeoPanel extends HTMLElement {
       </div>${cmpOut}</div>`;
     return `<div class="head"><h2>Snapshots</h2><span class="muted">A read-only copy of every installer setting shown here, saved as a file.</span></div>
       <div class="card" style="min-height:0;gap:12px">
-        <span style="line-height:1.5">First reads <b>every</b> setting fresh from the panel (about 20 seconds, whatever tabs you opened), then saves them to
+        <span style="line-height:1.5">First reads <b>every</b> setting fresh from the panel (a minute or two, whatever tabs you opened), then saves them to
         <b>/config/${esc(s.snapFolder || "dsc_neo_itv2/snapshots")}</b>. Being in Home Assistant's config folder, the files are part of the
         daily backups. Access codes are never read, so they are never in a snapshot. Save one before and after keypad changes to compare.</span>
         <button class="btn pri" data-action="snapshot" style="align-self:flex-start" ${busy ? "disabled" : ""}>${s.saving ? `<span class="spin sm"></span>${s.plan.length ? "Reading all settings…" : "Saving…"}` : '<ha-icon icon="mdi:content-save-outline"></ha-icon>Save snapshot'}</button>
@@ -668,7 +679,9 @@ class DscNeoPanel extends HTMLElement {
         <button class="btn pri" data-action="start" style="align-self:flex-start" ${info.armed || !connected || s.busy ? "disabled" : ""}>${s.busy ? "Checking…" : connected ? "Start read-only session" : "Waiting for the panel…"}</button>
       </div></div>`;
     } else {
-      const tabs = ["zones", "keypads", "times", "communicator", "snapshots"].map((t) => {
+      // Areas merged into another tab (wireless is shown inside the zone cards).
+      const tabNames = [...info.areas.filter((a) => !a.merged_into && a.items.length).map((a) => a.area), "snapshots"];
+      const tabs = tabNames.map((t) => {
         if (t === "snapshots") {
           const n = s.snapshots ? s.snapshots.length : "";
           return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}" style="margin-top:12px"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">Snapshots</span>${s.saving ? '<span class="spin sm"></span>' : `<span class="muted">${n}</span>`}</button>`;
@@ -681,7 +694,7 @@ class DscNeoPanel extends HTMLElement {
           : queued ? '<span class="muted" aria-label="waiting">…</span>'
             : area.locked ? '<ha-icon icon="mdi:lock" style="--mdc-icon-size:16px;color:var(--secondary-text-color)"></ha-icon>'
               : `<span class="muted">${count}</span>`;
-        return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">${esc(area.title)}</span>${status}</button>`;
+        return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}"><ha-icon icon="${area.icon || TAB_ICONS[t] || "mdi:cog-outline"}"></ha-icon><span class="grow">${esc(area.title)}</span>${status}</button>`;
       }).join("");
       const content = s.tab === "zones" ? this._zonesTab()
         : s.tab === "snapshots" ? this._snapshotsTab() : this._itemsTab(s.tab);
@@ -689,10 +702,10 @@ class DscNeoPanel extends HTMLElement {
       const changes = this._changes();
       const review = s.review ? `<div class="review"><h2 style="margin:0;font-size:16px;font-weight:500">Review changes</h2>
         ${changes.length ? changes.map((c) => `<div class="change"><span style="flex:1 1 160px">${esc(c.where)}</span><span style="flex:2 1 260px" class="muted">${esc(c.what)}: ${esc(c.from)} → <span class="was" style="font-size:14px">${esc(c.to)}</span></span><button class="btn ghost" data-action="undo" data-k="${esc(c.k)}"><ha-icon icon="mdi:undo"></ha-icon>Undo</button></div>`).join("") : '<p class="muted" style="margin:0">No changes: everything matches the panel.</p>'}</div>` : "";
-      const STEP_TITLES = { zones: "Zones", wireless: "Wireless devices", keypads: "Keypads", times: "System times", communicator: "Communicator" };
+      const STEP_TITLES = Object.fromEntries(info.areas.map((a) => [a.area, a.title]));
       const now = s.plan.find((a) => !s.done.includes(a));
       const progress = s.plan.length ? `<div class="progress" role="status" aria-live="polite">
-        <span style="font-size:14px"><b>Reading from the panel</b>, step ${s.done.length + 1} of ${s.plan.length}: ${esc(STEP_TITLES[now] || "")}. This takes about 20 seconds; the keypad stays silent.</span>
+        <span style="font-size:14px"><b>Reading from the panel</b>, step ${s.done.length + 1} of ${s.plan.length}: ${esc(STEP_TITLES[now] || "")}. This takes a minute or two; the keypad stays silent.</span>
         <div class="track"><span style="width:${Math.round((s.done.length / s.plan.length) * 100)}%"></span></div>
         <div class="steps">${s.plan.map((a) => {
           const done = s.done.includes(a);

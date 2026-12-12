@@ -293,8 +293,9 @@ async def test_snapshot_saves_every_area_without_codes(hass, hass_ws_client, pan
     assert msg["success"], msg
     name = msg["result"]["name"]
     assert re.match(r"snapshot-\d{8}-\d{6}\.json$", name)
-    # Zones came from the session; the four other areas were read now.
-    assert panel.async_read_sections.await_count == reads_before + 4
+    # Zones came from the session; every other area with items was read now
+    # (wireless sirens and keys have none: no panel session for them).
+    assert panel.async_read_sections.await_count == reads_before + len(PAGE_AREAS) - 3
     content = json.loads((snap_dir / name).read_text(encoding="utf-8"))
     assert content["format"] == "dsc_neo_itv2.snapshot/1"
     assert list(content["areas"]) == list(PAGE_AREAS)
@@ -411,3 +412,32 @@ async def test_snapshot_records_hidden_settings(hass, hass_ws_client, panel, sna
     assert door["hidden"] == ["wl_event_counter"]
     assert "wl_event_counter" not in door["settings"]
     assert "hidden" not in content["areas"]["wireless"]["items"]["6"]
+
+
+async def test_info_lists_every_area_with_icon_and_items(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+
+    info = (await _call(client, "info"))["result"]
+
+    by_area = {a["area"]: a for a in info["areas"]}
+    assert list(by_area) == list(PAGE_AREAS)
+    assert all(a["icon"].startswith("mdi:") for a in info["areas"])
+    assert [i["title"] for i in by_area["pgm"]["items"]] == ["PGM 1", "PGM 2", "PGM 3", "PGM 4"]
+    assert len(by_area["receivers"]["items"]) == 4
+    assert by_area["wireless_keys"]["items"] == []          # nothing enrolled: no tab
+    assert by_area["times"]["merged_into"] == "partitions"
+    assert by_area["event_reporting"]["locked"] and by_area["event_reporting"]["lock_note"]
+
+
+async def test_pgm_attributes_get_names_for_the_pgm_type(hass, hass_ws_client, panel):
+    ANSWERS[((9, 1), 1)] = bytes([121])            # PGM 1: command output 1
+    ANSWERS[((10, 1), 1)] = bytes([0x03, 0x00])    # options 1, 2
+    try:
+        client = await hass_ws_client(hass)
+        session = await _session(client)
+        res = (await _call(client, "read", session_id=session, area="pgm"))["result"]
+    finally:
+        del ANSWERS[((9, 1), 1)], ANSWERS[((10, 1), 1)]
+    attrs = res["items"]["1"]["pgm_attributes"]
+    assert attrs["text"] == "True Output, Timed Output"
+    assert attrs["names"] == {"1": "True Output", "2": "Timed Output", "3": "Code Required"}
