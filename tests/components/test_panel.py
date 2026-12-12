@@ -130,6 +130,14 @@ def panel(hass: HomeAssistant, mock_config_entry):
     return coordinator
 
 
+def _has_code(text: str, code: str) -> bool:
+    """The code as a value of its own: not a run of digits inside a timestamp
+    (a read time such as 19:39:40.224681 contains 2468)."""
+    import re
+
+    return re.search(rf"(?<![0-9]){code}(?![0-9])", text) is not None
+
+
 async def _call(client, msg_type, **data):
     await client.send_json_auto_id({"type": f"dsc_neo_itv2/panel/{msg_type}", **data})
     return await client.receive_json()
@@ -386,7 +394,7 @@ async def test_snapshot_saves_every_area_without_codes(hass, hass_ws_client, pan
     comm = content["areas"]["communicator"]["items"]["1"]["settings"]
     assert comm["comm_port"]["value"] == 3072
     text = (snap_dir / name).read_text(encoding="utf-8")
-    assert "4321" not in text and "5555" not in text
+    assert not _has_code(text, "4321") and not _has_code(text, "5555")
     assert msg["result"]["snapshots"] == [
         {"name": name, "size": len(text.encode()), "secure": False}]
 
@@ -621,11 +629,11 @@ async def test_revealed_codes_stay_out_of_session_and_snapshot(
     assert (await _call(client, "reveal_codes", session_id=session, code="9999", master_code="2468"))["success"]
 
     stored = json.dumps(hass.data[panel_mod._DATA_SESSIONS][session], default=str)
-    assert "12345678" not in stored and "9999" not in stored
+    assert not _has_code(stored, "12345678") and not _has_code(stored, "9999")
     msg = await _call(client, "snapshot", session_id=session)
     assert msg["success"], msg
     content = next(snap_dir.iterdir()).read_text("utf-8")
-    assert "12345678" not in content and "0123" not in content
+    assert not _has_code(content, "12345678") and not _has_code(content, "0123")
 
 
 async def test_reveal_needs_the_master_code(hass, hass_ws_client, code_panel):
@@ -749,7 +757,7 @@ async def test_users_are_read_in_the_user_menu_with_the_master_code(
     assert call.args[0] == "2468"
     assert call.kwargs["mode"] == ProgrammingMode.AccessCodeProgramming
     stored = json.dumps(hass.data[panel_mod._DATA_SESSIONS][session], default=str)
-    assert "2468" not in stored
+    assert not _has_code(stored, "2468")
 
 
 async def test_a_snapshot_never_reads_users_itself(hass, hass_ws_client, panel, snap_dir):
@@ -836,7 +844,7 @@ async def test_a_secure_snapshot_holds_only_encrypted_codes(
     assert content["secure"]["cipher"] == "AES-256-GCM"
     assert "users" in content["areas"]                 # read fresh with the master code
     for value in ("12345678", "2277", "9999", "2468", "0123"):
-        assert value not in text
+        assert not _has_code(text, value)
     assert [s["secure"] for s in res["result"]["snapshots"]] == [True]
 
     opened = await _call(client, "snapshot_unlock", session_id=session,

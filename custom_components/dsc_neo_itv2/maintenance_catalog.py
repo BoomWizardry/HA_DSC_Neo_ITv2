@@ -59,10 +59,10 @@ AREA_LIST: tuple[Area, ...] = (
     Area("pgm", "PGM outputs", "mdi:electric-switch", "pgm"),
     Area("schedules", "PGM schedules", "mdi:calendar-clock", "schedules"),
     Area("holidays", "Holidays", "mdi:calendar-star", "holidays"),
-    # [900] system information: a slot that answers is an enrolled module.
-    # Read before Keypads: the keypad list follows it.
-    Area("modules", "Modules", "mdi:expansion-card-variant", "modules", locked=True,
-         lock_note="System information is read-only on the panel itself."),
+    # [900] system information (Modules) is not in the read: the panel
+    # rejected every [900] read (Command_Error, invalid length, 2026-12-12)
+    # and each cost a 2 s timeout. catalog_more.MODULE_SLOTS stays for a
+    # later request shape that works.
     Area("keypads", "Keypads", "mdi:dialpad", "keypads"),
     Area("wireless_system", "Wireless system", "mdi:radio-tower", "single",
          item_title="PowerG receiver"),

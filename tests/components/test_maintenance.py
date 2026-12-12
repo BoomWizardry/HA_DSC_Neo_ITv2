@@ -396,6 +396,8 @@ async def test_probe_runs_each_group_in_its_own_way(coordinator):
             notify(m.ModuleStatusDoorChimeStatus(raw_body=b"\x01\x01"))
         elif isinstance(message, m.ConfigurationReadAutoArmTime):
             notify(m.CommandResponse(command_sequence=0, response_code=16))
+        elif isinstance(message, m.LoggingGetEventBufferInformation) and message.raw_body == b"\x01":
+            notify(m.CommandError(nack_command=0x0100, nack_code=1))
 
     connection.send_message.side_effect = send_message
     steps = probe.probe_steps()
@@ -409,11 +411,13 @@ async def test_probe_runs_each_group_in_its_own_way(coordinator):
     assert {"command": "0x0819", "type": "ModuleStatusDoorChimeStatus", "body": "01 01"} in (
         coord.probe_inbound)
     assert coord._probe_capture is None
-    assert replies["auto_arm_uf"] == 16
-    assert replies["event_info"] is None
+    assert replies["auto_arm_uf_01"] == 16
+    assert replies["event_info_01"] == ("nack", 1)       # rejected at once
+    assert replies["event_info_0101"] is None
     enters = [c for c in _sent(connection) if isinstance(c, ConfigurationEnter)]
+    # Round 2 runs in the user functions menu only (master code), read-only.
     assert [(e.programming_mode, e.access_code, e.read_write) for e in enters] == [
-        (2, "1234", 0), (0, "5555", 0)]       # user functions, then installer; read-only
+        (2, "1234", 0)]
     assert not coord._msg_waiters
 
 

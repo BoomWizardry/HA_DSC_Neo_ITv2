@@ -1950,6 +1950,13 @@ class DscNeoCoordinator:
                     self.hass, f"{SIGNAL_CONNECTION_UPDATE}_{self.entry_id}",
                 )
             return
+        # During the probe a Command_Error (the panel rejecting a request,
+        # e.g. a wrong body length) answers the waiting step at once.
+        if isinstance(msg, CommandError) and self._probe_capture is not None:
+            for pending in self._msg_waiters.values():
+                if not pending.done():
+                    pending.set_result(("nack", msg.nack_code))
+            return
         # Known-but-uninteresting noise: silently absorb so we don't
         # spam the log with "Unhandled" warnings.
         if isinstance(

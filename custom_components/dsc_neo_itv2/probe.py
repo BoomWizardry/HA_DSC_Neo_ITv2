@@ -19,7 +19,7 @@ from typing import Any
 
 from .dsc_itv2 import messages as m
 from .dsc_itv2.commands import Command
-from .dsc_itv2.enums import ProgrammingMode
+from .dsc_itv2.enums import ITv2NackCode, ProgrammingMode
 
 # Reads and status requests only. CommandRequest (0x0800) is allowed only
 # for the ModuleStatus requests listed in ALLOWED_STATUS_REQUESTS.
@@ -78,63 +78,58 @@ _P1 = b"\x01"          # partition 1 (CompactInt)
 _P1_DAY1 = b"\x01\x01"  # partition 1, day 1
 
 
+# Round 2 (2026-12-12): round 1 showed the panel rejects these requests
+# with Command_Error "invalid command length" (code 1): it knows them, the
+# guessed bodies were the wrong size. So each is tried with a range of
+# body lengths; a length the panel accepts answers or is refused for
+# another reason. 0x01 bytes = partition 1 / item 1 / count 1.
+_BODIES: tuple[bytes, ...] = (
+    b"\x01", b"\x01\x01", b"\x01\x01\x01", b"\x01\x01\x01\x01", b"\x01" * 5, b"\x01" * 6,
+    b"\x00\x01", b"\x00\x01\x01", b"\x00\x01\x00\x01", b"\x00\x00\x00\x01\x01",
+)
+_STATUS_BODIES: tuple[bytes, ...] = (
+    b"\x01\x01", b"\x01\x08", b"\x01\x01\x01", b"\x00\x01", b"\x01\x00\x01",
+    b"\x01\x01\x01\x01", b"\x01\x00\x08\x01",
+)
+
+
+def _sweep(key: str, title: str, where: str, cls: type, reply: type,
+           bodies: tuple[bytes, ...] = _BODIES) -> list[ProbeStep]:
+    return [_read(f"{key}_{b.hex()}", f"{title} [{b.hex(' ')}]", where, cls, reply, b)
+            for b in bodies]
+
+
+def _status_sweep(key: str, title: str, cls: type) -> list[ProbeStep]:
+    return [_status(f"{key}_{b.hex()}", f"{title} [{b.hex(' ')}]", cls, b)
+            for b in _STATUS_BODIES]
+
+
 def probe_steps() -> list[ProbeStep]:
-    """The fixed probe plan: a few request shapes per unknown menu."""
+    """The probe plan (round 2): body-length sweeps per unknown request."""
     steps: list[ProbeStep] = [
-        # --- Status requests, no session ([*][2], [*][3], [*][4]) ---
-        _status("alarm_memory", "Alarm memory", m.ModuleStatusAlarmMemoryInformation),
-        _status("alarm_memory_p1", "Alarm memory, partition 1",
-                m.ModuleStatusAlarmMemoryInformation, _P1),
-        _status("trouble_detail", "Trouble detail", m.ModuleStatusTroubleDetail),
+        # Controls: answered in round 1.
         _status("door_chime", "Door chime", m.ModuleStatusDoorChimeStatus),
-        _status("door_chime_p1", "Door chime, partition 1", m.ModuleStatusDoorChimeStatus, _P1),
-        _status("bus_status", "Bus status (modules)", m.ModuleStatusBusStatus),
-        _status("diagnostic", "Diagnostic status", m.ModuleStatusDiagnosticStatus),
-        _status("zone_alarms", "Zone alarm status", m.ModuleStatusZoneAlarmStatus),
-        _status("misc_alarms", "Other alarm status", m.ModuleStatusMiscNonZoneAlarmStatus),
-        _read("event_info", "Event buffer information", NO_SESSION,
-              m.LoggingGetEventBufferInformation, m.ResponseGetEventBufferInformation),
+        _read("late_open_uf", "Late to open", USER_FUNCTIONS,
+              m.ConfigurationReadLateToOpen, m.ResponseLateToOpen),
+        # Status requests without a session ([*][2], [*][3]).
+        *_status_sweep("alarm_memory", "Alarm memory", m.ModuleStatusAlarmMemoryInformation),
+        *_status_sweep("trouble_detail", "Trouble detail", m.ModuleStatusTroubleDetail),
+        *_status_sweep("zone_alarms", "Zone alarm status", m.ModuleStatusZoneAlarmStatus),
+        *_status_sweep("misc_alarms", "Other alarm status", m.ModuleStatusMiscNonZoneAlarmStatus),
+        *_status_sweep("diagnostic", "Diagnostic status", m.ModuleStatusDiagnosticStatus),
+        # Event buffer ([*][6] + master code shows it at the keypad).
+        *_sweep("event_info", "Event buffer information", NO_SESSION,
+                m.LoggingGetEventBufferInformation, m.ResponseGetEventBufferInformation),
+        *_sweep("event_info_uf", "Event buffer information", USER_FUNCTIONS,
+                m.LoggingGetEventBufferInformation, m.ResponseGetEventBufferInformation),
+        *_sweep("event_read_uf", "Events by number", USER_FUNCTIONS,
+                m.LoggingEventBufferReadByEventNumber, m.ResponseEventBufferReadByEventNumber),
+        # Schedules in the user functions menu.
+        *_sweep("auto_arm_uf", "Auto-arm times", USER_FUNCTIONS,
+                m.ConfigurationReadAutoArmTime, m.ResponseAutoArmTime),
+        *_sweep("late_open_time_uf", "Late to open times", USER_FUNCTIONS,
+                m.ConfigurationReadLateToOpenTime, m.ResponseLateToOpenTime),
     ]
-    for where in (USER_FUNCTIONS, INSTALLER):
-        tag = "uf" if where == USER_FUNCTIONS else "inst"
-        steps += [
-            _read(f"event_info_{tag}", "Event buffer information", where,
-                  m.LoggingGetEventBufferInformation, m.ResponseGetEventBufferInformation),
-            _read(f"event_1_{tag}", "Event 1 (start 1, count 1)", where,
-                  m.LoggingEventBufferReadByEventNumber,
-                  m.ResponseEventBufferReadByEventNumber, b"\x01\x01"),
-            _read(f"event_single_{tag}", "Single event 1", where,
-                  m.LoggingSingleEventBufferRead, m.ResponseSingleEventBufferRead, b"\x01"),
-            _read(f"auto_arm_{tag}", "Auto-arm times", where,
-                  m.ConfigurationReadAutoArmTime, m.ResponseAutoArmTime),
-            _read(f"auto_arm_p1_{tag}", "Auto-arm times, partition 1", where,
-                  m.ConfigurationReadAutoArmTime, m.ResponseAutoArmTime, _P1),
-            _read(f"auto_arm_day_{tag}", "Auto-arm time, partition 1 day 1", where,
-                  m.ConfigurationReadAutoArmTimeReadSingleDay,
-                  m.ResponseAutoArmTimeReadSingleDay, _P1_DAY1),
-            _read(f"late_open_{tag}", "Late to open", where,
-                  m.ConfigurationReadLateToOpen, m.ResponseLateToOpen),
-            _read(f"late_open_p1_{tag}", "Late to open, partition 1", where,
-                  m.ConfigurationReadLateToOpen, m.ResponseLateToOpen, _P1),
-            _read(f"late_open_time_p1_{tag}", "Late to open times, partition 1", where,
-                  m.ConfigurationReadLateToOpenTime, m.ResponseLateToOpenTime, _P1),
-            _read(f"late_open_day_{tag}", "Late to open time, partition 1 day 1", where,
-                  m.ConfigurationReadLateToOpenTimeSingleDay,
-                  m.ResponseLateToOpenTimeSingleDay, _P1_DAY1),
-        ]
-    # [900] system information answered nothing in the first catalog read
-    # (2026-12-12): try other address shapes in installer programming.
-    for key, title, address, count, module in (
-        ("sysinfo_0_count4", "[900][000], count 4", (900, 0), 4, None),
-        ("sysinfo_900", "[900] without subsection", (900,), 1, None),
-        ("sysinfo_0_module0", "[900][000] with module 0", (900, 0), 1, 0),
-        ("sysinfo_461", "[900][461] HSM2HOST", (900, 461), 1, None),
-        ("sysinfo_460", "[900][460] alternate communicator", (900, 460), 1, None),
-    ):
-        steps.append(ProbeStep(key, title, INSTALLER,
-                               m.SectionRead(command_sequence=0, section_address=address,
-                                             count=count, module=module),
-                               m.SectionReadResponse))
     return steps
 
 
@@ -165,6 +160,13 @@ def reply_record(step: ProbeStep, reply: Any) -> dict[str, Any]:
         row["result"] = "no answer"
     elif isinstance(reply, str):
         row["result"] = reply
+    elif isinstance(reply, tuple) and reply[:1] == ("nack",):
+        try:
+            name = ITv2NackCode(reply[1]).name
+        except ValueError:
+            name = "unknown"
+        row["result"] = f"rejected (code {reply[1]}: {name})"
+        row["code"] = reply[1]
     elif isinstance(reply, int):
         row["result"] = f"refused (code {reply})"
         row["code"] = reply

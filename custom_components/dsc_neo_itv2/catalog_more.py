@@ -159,5 +159,7 @@ MODULE_SETTINGS: tuple[Setting, ...] = (
 
 MORE_SETTINGS: tuple[Setting, ...] = (
     *LABEL_SETTINGS, *DST_SETTINGS, *COMMS_MORE_SETTINGS, *SCHEDULE_SETTINGS,
-    *HOLIDAY_SETTINGS, *MODULE_SETTINGS,
+    *HOLIDAY_SETTINGS,
 )
+# MODULE_SETTINGS is not in the catalog while [900] cannot be read
+# (maintenance_catalog: the Modules area is left out).

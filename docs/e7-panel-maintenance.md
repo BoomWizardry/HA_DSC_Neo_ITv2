@@ -488,3 +488,17 @@ as far as known; 11 built; 12 not applicable.
   replies of an unexpected type show up instead of looking like "no answer".
 - Status tab panel clock showed 2026-09-29 06:00: the keypad showed the same (decoding right);
   the user set the panel to the correct date and time at the keypad.
+
+**Second probe (2026-12-12, 21:35):** daylight saving with count 5 answers all fields
+(`03 02 00 02 01` = begin March, week 2, Sunday, 02:00, +1 h; `0b 01 00 02 01` = end November,
+week 1, Sunday, 02:00, +1 h: the factory defaults, North American rules; South Africa has no
+daylight saving). Panel clock now correct. The recorded inbound messages showed what "no answer"
+was: **27 Command_Error replies**. The panel rejected the event buffer, auto-arm, late-to-open
+time and the alarm memory / trouble detail / zone alarm / diagnostic status requests with code 1
+(invalid command length), the single-day reads with code 2 (invalid command), and every `[900]`
+read with code 1 (with a module byte: Command_Response code 3). So the panel knows these
+commands; the guessed request bodies had the wrong size. Round 3 of the probe tries a range of
+body lengths for each request, and a Command_Error now answers the waiting step at once (probe
+only). `[900]` system information is not readable over ITv2 on this panel as far as tried:
+the Modules area is left out of the read (each rejected `[900]` read cost a 2 s timeout, about
+1.5 minutes per full read); keypads stay at keypad 1.

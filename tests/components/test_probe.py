@@ -50,3 +50,9 @@ def test_section_reads_are_allowed_except_forbidden_sections():
     assert probe.is_allowed(m.SectionRead(command_sequence=0, section_address=(900, 0)))
     assert not probe.is_allowed(m.SectionRead(command_sequence=0, section_address=(6, 2)))
     assert not probe.is_allowed(m.SectionRead(command_sequence=0, section_address=(0, 999)))
+
+
+def test_a_rejection_shows_the_reason():
+    step = probe.probe_steps()[0]
+    row = probe.reply_record(step, ("nack", 1))
+    assert (row["result"], row["code"]) == ("rejected (code 1: InvalidCommandLength)", 1)
