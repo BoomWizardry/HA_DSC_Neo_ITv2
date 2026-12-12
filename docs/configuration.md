@@ -143,8 +143,14 @@ refuses while debug logging is on, keeps values masked until tapped and clears t
 2 minutes. They never go into a snapshot.
 
 The **Users** tab shows the programmed users of the keypad's user menu (`[*][5]`): name, PIN or
-proximity tag, partitions and attributes (supervisor, duress, bypass, ...). The codes themselves
+proximity tag, partitions and attributes (supervisor, duress, bypass, ...). It asks for the master
+code (the panel shows its user menu only with it) and does not keep it. The codes themselves
 appear only on the Codes tab.
+
+**Snapshots** can include the secure values (option on the Snapshots tab, needs the installer code
+and the master code): they are stored encrypted with a key made from both codes, so a backup copy
+is unreadable without them; "Secure values" on a saved snapshot opens them with the same codes.
+Snapshots can be deleted from the list.
 
 An admin-only **DSC Panel** entry in HA's sidebar (shield icon), added when the integration
 loads. Start a read-only session with the installer code (empty = the stored code; the code is

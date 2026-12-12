@@ -10,6 +10,7 @@ typed again, and keeps nothing.
 """
 from __future__ import annotations
 
+import asyncio
 import datetime as _dt
 import json
 import logging
@@ -25,6 +26,7 @@ from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
 from .const import CONF_INSTALLER_CODE, DOMAIN
+from .dsc_itv2.enums import ProgrammingMode
 from .maintenance import zone_title
 from .maintenance_catalog import (
     ACCESS_CODE_LENGTH,
@@ -41,10 +43,10 @@ from .maintenance_catalog import (
     reads_for,
     settings_for,
 )
+from .secure_box import WrongCodes, open_box, seal
 from .users import (
     DEFAULT_MAX_USERS,
     UserScan,
-    answered_users,
     user_answers,
     user_code_requests,
     user_code_values,
@@ -70,6 +72,10 @@ SNAPSHOT_DIR = (DOMAIN, "snapshots")  # under HA's config folder (in HA backups)
 SNAPSHOT_FORMAT = "dsc_neo_itv2.snapshot/1"
 # A snapshot never stores a read older than this: such areas are read again.
 SNAPSHOT_MAX_AGE = _dt.timedelta(seconds=60)
+# Pause before retrying a user menu read the panel refused with code 16.
+USERS_RETRY_PAUSE = 2.0
+# Areas read only with the master code: never re-read for a snapshot.
+MASTER_CODE_AREAS = ("users",)
 # Wrong master codes before the Codes tab locks for the session.
 REVEAL_MAX_FAILURES = 3
 _SNAPSHOT_NAME = re.compile(r"^snapshot-\d{8}-\d{6}\.json$")
@@ -90,6 +96,11 @@ ERRORS = {
     "Nothing is shown.",
     "reveal_locked": "Three wrong master codes: the Codes tab is locked until you start a "
     "new session.",
+    "master_code_for_users": "Type the master code: the panel shows its user menu only "
+    "with the master code (as the keypad's [*][5]).",
+    "users_refused": "The panel did not open its user menu: check the master code. Nothing "
+    "was read or changed.",
+    "not_secure": "This snapshot has no secure values.",
     "debug_logging": "Debug logging is on for the DSC integration or the websocket API: "
     "it would write the codes to Home Assistant's log. Set it back to warning first.",
 }
@@ -160,11 +171,11 @@ def _items(coordinator: Any, area: str) -> list[dict[str, Any]]:
     if meta.items == "receivers":
         return [{"item": r, "title": f"Receiver {r}"} for r in range(1, 5)]
     if meta.items == "users":
-        # Programmed users once read; before that every possible user.
+        # Programmed users from the last Users read (needs the master code).
         known = getattr(coordinator, "panel_users", None)
         names = getattr(coordinator, "user_labels", None)
         names = names if isinstance(names, dict) else {}
-        numbers = known if isinstance(known, list) else range(1, _max_users(coordinator) + 1)
+        numbers = known if isinstance(known, list) else []
         return [{"item": u, "title": user_title(u, names.get(u, ""))} for u in numbers]
     return [{"item": 1, "title": meta.item_title or meta.title}]
 
@@ -175,21 +186,32 @@ def _max_users(coordinator: Any) -> int:
 
 
 async def _user_answers(
-    coordinator: Any, session: dict[str, Any],
-) -> tuple[dict[tuple[tuple[int, ...], int], bytes], list[int] | None]:
-    """Read the user menu; remember which users are programmed."""
+    coordinator: Any, master_code: str,
+) -> tuple[dict[tuple[tuple[int, ...], int], bytes], list[int]]:
+    """Read the user menu with the master code; remember the programmed users.
+
+    The panel answers these reads only in access code programming (the
+    keypad's [*][5], master code); in an installer session it refuses them
+    with code 16 (seen 2026-12-12). Code 16 right after another session is
+    the panel still leaving it: one retry after a pause.
+    """
     max_users = _max_users(coordinator)
-    scan = UserScan(max_users)
-    replies = await coordinator.async_read_config(session["code"], scan)
+    for attempt in (1, 2):
+        scan = UserScan(max_users)
+        replies = await coordinator.async_read_config(
+            master_code, scan, mode=ProgrammingMode.AccessCodeProgramming)
+        if scan.types_answered or attempt == 2 or not replies or replies[0] != 16:
+            break
+        await asyncio.sleep(USERS_RETRY_PAUSE)
     answers, refused = user_answers(replies)
+    if not scan.types_answered:
+        _LOGGER.warning("User menu refused by the panel (codes %s)", sorted(set(refused)))
+        raise RuntimeError("users_refused")
     if refused:
-        _LOGGER.info("User menu reads refused by the panel: codes %s", sorted(set(refused)))
-    if scan.types_answered:
-        present = scan.programmed
-        coordinator.panel_users = present
-    else:   # no code types: show the users that answered at all
-        present = answered_users(answers)
-    return answers, present
+        _LOGGER.info("Some user menu reads refused by the panel: codes %s",
+                     sorted(set(refused)))
+    coordinator.panel_users = scan.programmed
+    return answers, scan.programmed
 
 
 def _setting_info(setting: Setting) -> dict[str, Any]:
@@ -228,7 +250,8 @@ def _error(connection: websocket_api.ActiveConnection, msg_id: int, code: str) -
 
 
 def _runtime_code(err: RuntimeError) -> str:
-    return str(err) if str(err) in ("not_connected", "armed") else "no_answer"
+    known = ("not_connected", "armed", "users_refused", "master_code_for_users")
+    return str(err) if str(err) in known else "no_answer"
 
 
 # ---------------------------------------------------------------------------
@@ -341,16 +364,19 @@ async def ws_read(hass: HomeAssistant, connection: websocket_api.ActiveConnectio
 
 async def _read_area(
     coordinator: Any, session: dict[str, Any], area: str, wanted: list[int] | None,
+    master_code: str | None = None,
 ) -> dict[str, Any]:
     """Read one area, remember it in the session (for snapshots), return it."""
     titles = {i["item"]: i["title"] for i in _items(coordinator, area)}
     items = [i for i in (wanted if wanted is not None else titles) if i in titles]
     item_list: list[dict[str, Any]] | None = None
     if AREA_BY_KEY[area].items == "users":
-        # Users are not sections: their own read-only requests (users.py).
-        answers, present = await _user_answers(coordinator, session)
-        if present is not None:
-            items = [u for u in present if wanted is None or u in wanted]
+        # Users are not sections: their own read-only requests (users.py),
+        # in the panel's user menu, which needs the master code.
+        if not master_code:
+            raise RuntimeError("master_code_for_users")
+        answers, present = await _user_answers(coordinator, master_code)
+        items = [u for u in present if wanted is None or u in wanted]
         titles = {
             u: user_title(u, (answers.get(((-4, u), 1)) or b"").decode("utf-8", "replace"))
             for u in items
@@ -421,18 +447,27 @@ def _list_snapshots(folder: Path) -> list[dict[str, Any]]:
         (f for f in folder.iterdir() if _SNAPSHOT_NAME.match(f.name)),
         key=lambda f: f.name, reverse=True,
     )
-    return [{"name": f.name, "size": f.stat().st_size} for f in files]
+    return [{"name": f.name, "size": f.stat().st_size,
+             "secure": '"secure": {' in f.read_text("utf-8")} for f in files]
 
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/panel/snapshot",
     vol.Required("session_id"): str,
+    vol.Optional("secure", default=False): bool,
+    vol.Optional("code", default=""): str,
+    vol.Optional("master_code", default=""): str,
 })
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
                       msg: dict[str, Any]) -> None:
-    """Save every area to a JSON file. No codes.
+    """Save every area to a JSON file. Codes only encrypted, when asked.
+
+    ``secure``: also the Codes tab values (installer code typed again and
+    master code, same checks as the Codes tab; Users read fresh with the
+    master code), encrypted with a key from both codes (secure_box.py).
+    Neither code is stored; the file holds only the ciphertext.
 
     Every area must have been read in this session within the last
     ``SNAPSHOT_MAX_AGE``; areas not read, or read earlier, are read again
@@ -448,9 +483,26 @@ async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConne
     if coordinator is None:
         _error(connection, msg["id"], "not_found")
         return
+    sealed: dict[str, Any] | None = None
+    if msg["secure"]:
+        code, master = msg["code"].strip(), msg["master_code"].strip()
+        try:
+            _check_codes(session, code, master)
+            await _read_area(coordinator, session, "users", None, master)
+            codes, _users_known = await _read_codes(coordinator, session, code, master)
+        except CodesError as err:
+            _error(connection, msg["id"], err.code)
+            return
+        except RuntimeError as err:
+            _error(connection, msg["id"], _runtime_code(err))
+            return
+        sealed = await hass.async_add_executor_job(seal, code, master, {"codes": codes})
+        del codes
     try:
         now_utc = _dt.datetime.now(_dt.UTC)
         for area in PAGE_AREAS:
+            if area in MASTER_CODE_AREAS:   # needs the master code: as last read
+                continue
             read = session.get("reads", {}).get(area)
             if read is None or now_utc - _dt.datetime.fromisoformat(read["read_at"]) > SNAPSHOT_MAX_AGE:
                 await _read_area(coordinator, session, area, None)
@@ -461,7 +513,9 @@ async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConne
     now = dt_util.now()
     areas: dict[str, Any] = {}
     for area in PAGE_AREAS:
-        read = session["reads"][area]
+        read = session["reads"].get(area)
+        if read is None:   # Users not read in this session (master code)
+            continue
         by_key = {s.key: s for s in settings_for(area)}
         areas[area] = {
             "title": AREA_TITLES[area],
@@ -487,13 +541,18 @@ async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConne
         "format": SNAPSHOT_FORMAT,
         "created_at": now.isoformat(),
         "integration_version": str(integration.version),
-        "note": "Read-only copy of the panel's installer settings. Access codes are never read.",
+        "note": "Read-only copy of the panel's installer settings. Access codes are never read. "
+                "Users only when read in the session (master code), with their own read time.",
         "areas": areas,
     }
+    if sealed is not None:
+        content["note"] += (" Secure values (codes) are in 'secure', encrypted with a key "
+                            "from the installer code and the master code.")
+        content["secure"] = sealed
     name = f"snapshot-{now:%Y%m%d-%H%M%S}.json"
     folder = _snapshot_dir(hass)
     await hass.async_add_executor_job(_write_snapshot, folder, name, content)
-    _LOGGER.info("DSC panel snapshot saved: %s", name)
+    _LOGGER.info("DSC panel snapshot saved: %s%s", name, " (secure)" if sealed else "")
     connection.send_result(msg["id"], {
         "name": name, "folder": "/".join(SNAPSHOT_DIR),
         "snapshots": await hass.async_add_executor_job(_list_snapshots, folder),
@@ -533,6 +592,188 @@ async def ws_snapshot_get(hass: HomeAssistant, connection: websocket_api.ActiveC
 
 
 @websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/panel/snapshot_unlock",
+    vol.Required("session_id"): str,
+    vol.Required("name"): str,
+    vol.Required("code"): str,
+    vol.Required("master_code"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_snapshot_unlock(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+                             msg: dict[str, Any]) -> None:
+    """Decrypt a secure snapshot's codes for this answer only (no panel traffic).
+
+    Wrong codes count towards the same three-try lock as the Codes tab.
+    Refused while debug logging is on. Nothing is kept or logged.
+    """
+    session = _sessions(hass).get(msg["session_id"])
+    user_id = connection.user.id if connection.user else None
+    if session is None or session["user_id"] != user_id:
+        _error(connection, msg["id"], "no_session")
+        return
+    name = msg["name"]
+    path = _snapshot_dir(hass) / name
+    if not _SNAPSHOT_NAME.match(name) or not await hass.async_add_executor_job(path.is_file):
+        _error(connection, msg["id"], "bad_name")
+        return
+    code, master = msg["code"].strip(), msg["master_code"].strip()
+    try:
+        _check_codes(session, code, master)
+    except CodesError as err:
+        _error(connection, msg["id"], err.code)
+        return
+    content = json.loads(await hass.async_add_executor_job(path.read_text, "utf-8"))
+    box = content.get("secure")
+    if not isinstance(box, dict):
+        _error(connection, msg["id"], "not_secure")
+        return
+    try:
+        payload = await hass.async_add_executor_job(open_box, code, master, box)
+    except WrongCodes:
+        _error(connection, msg["id"], _master_failed(session, "Secure snapshot").code)
+        return
+    session["reveal_failures"] = 0
+    _LOGGER.info("Secure snapshot %s opened on the DSC Panel page (values not logged)", name)
+    connection.send_result(msg["id"], {"name": name, "codes": payload.get("codes", [])})
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/panel/snapshot_delete",
+    vol.Required("name"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_snapshot_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+                             msg: dict[str, Any]) -> None:
+    """Delete one snapshot file (only snapshot names); returns the new list."""
+    name = msg["name"]
+    folder = _snapshot_dir(hass)
+    path = folder / name
+    if not _SNAPSHOT_NAME.match(name) or not await hass.async_add_executor_job(path.is_file):
+        _error(connection, msg["id"], "bad_name")
+        return
+    await hass.async_add_executor_job(path.unlink)
+    _LOGGER.info("DSC panel snapshot deleted: %s", name)
+    connection.send_result(msg["id"], {
+        "snapshots": await hass.async_add_executor_job(_list_snapshots, folder),
+    })
+
+
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/panel/read_users",
+    vol.Required("session_id"): str,
+    vol.Required("master_code"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_read_users(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+                        msg: dict[str, Any]) -> None:
+    """Read the Users tab with the master code (the panel's user menu).
+
+    The master code is used for this one read and not kept. No access code
+    is read: user codes are only on the Codes tab.
+    """
+    session = _sessions(hass).get(msg["session_id"])
+    user_id = connection.user.id if connection.user else None
+    if session is None or session["user_id"] != user_id:
+        _error(connection, msg["id"], "no_session")
+        return
+    master = msg["master_code"].strip()
+    if not master:
+        _error(connection, msg["id"], "master_code_for_users")
+        return
+    _entry, coordinator = _coordinator(hass, session["entry_id"])
+    if coordinator is None:
+        _error(connection, msg["id"], "not_found")
+        return
+    try:
+        result = await _read_area(coordinator, session, "users", None, master)
+    except RuntimeError as err:
+        _error(connection, msg["id"], _runtime_code(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+class CodesError(Exception):
+    """A refused code read; ``code`` is the websocket error code."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _check_codes(session: dict[str, Any], code: str, master: str) -> None:
+    if session.get("reveal_failures", 0) >= REVEAL_MAX_FAILURES:
+        raise CodesError("reveal_locked")
+    if not code:
+        raise CodesError("installer_code_needed")
+    if not master:
+        raise CodesError("master_code_needed")
+    if _debug_logging_on():
+        raise CodesError("debug_logging")
+
+
+def _master_failed(session: dict[str, Any], where: str) -> CodesError:
+    session["reveal_failures"] = session.get("reveal_failures", 0) + 1
+    _LOGGER.warning("%s: wrong codes (%d of %d)", where,
+                    session["reveal_failures"], REVEAL_MAX_FAILURES)
+    return CodesError("reveal_locked" if session["reveal_failures"] >= REVEAL_MAX_FAILURES
+                      else "wrong_master_code")
+
+
+async def _read_codes(
+    coordinator: Any, session: dict[str, Any], code: str, master: str,
+) -> tuple[list[dict[str, Any]], bool]:
+    """The Codes tab values (code sections and user codes), for one answer.
+
+    The installer code typed again (never the stored one) is checked by the
+    panel when it opens the installer session; the master code is compared
+    with the first [041] digits of ``[006][002]`` read in the same session.
+    Three mismatches lock codes for the session. User codes are read only
+    afterwards, in the user menu with the master code, for the programmed
+    users known from a Users read. Nothing is kept or logged; refused while
+    debug logging is on. Raises ``CodesError``.
+    """
+    code, master = code.strip(), master.strip()
+    _check_codes(session, code, master)
+    reads = [(c.address, 1) for c in CODE_SECTIONS]
+    length_read = ((41,), 1)   # [041] access code digits, for the master check
+    try:
+        data = await coordinator.async_read_sections(code, [*reads, length_read])
+    except RuntimeError as err:
+        raise CodesError(_runtime_code(err)) from err
+    length_raw = data[-1] if len(data) > len(reads) else None
+    data = data[: len(reads)]
+    digits = ACCESS_CODE_LENGTH.get(length_raw[0]) if length_raw else None
+    stored_master = dict(zip(reads, data, strict=False)).get(((6, 2), 1))
+    if not stored_master or digits is None:
+        raise CodesError("master_code_unreadable")
+    if not access_code_matches(master, stored_master, digits):
+        raise _master_failed(session, "Codes")
+    session["reveal_failures"] = 0
+    users = getattr(coordinator, "panel_users", None)
+    users = users if isinstance(users, list) else []
+    user_codes: dict[int, str | None] = {}
+    if users:
+        try:
+            replies = await coordinator.async_read_config(
+                master, user_code_requests(users), mode=ProgrammingMode.AccessCodeProgramming)
+        except RuntimeError as err:
+            raise CodesError(_runtime_code(err)) from err
+        user_codes = user_code_values(users, replies)
+    names = getattr(coordinator, "user_labels", None)
+    names = names if isinstance(names, dict) else {}
+    codes = [
+        *({"key": c.key, "title": c.title, "source": c.source, "value": code_text(c, raw)}
+          for c, raw in zip(CODE_SECTIONS, data, strict=False)),
+        *({"key": f"user_code_{u}", "title": f"{user_title(u, names.get(u, ''))} code",
+           "source": "[*][5]", "value": value} for u, value in user_codes.items()),
+    ]
+    return codes, bool(users)
+
+
+@websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/panel/reveal_codes",
     vol.Required("session_id"): str,
     vol.Required("code"): str,
@@ -556,69 +797,18 @@ async def ws_reveal_codes(hass: HomeAssistant, connection: websocket_api.ActiveC
     if session is None or session["user_id"] != user_id:
         _error(connection, msg["id"], "no_session")
         return
-    if session.get("reveal_failures", 0) >= REVEAL_MAX_FAILURES:
-        _error(connection, msg["id"], "reveal_locked")
-        return
-    code = msg["code"].strip()
-    master = msg["master_code"].strip()
-    if not code:
-        _error(connection, msg["id"], "installer_code_needed")
-        return
-    if not master:
-        _error(connection, msg["id"], "master_code_needed")
-        return
-    if _debug_logging_on():
-        _error(connection, msg["id"], "debug_logging")
-        return
     _entry, coordinator = _coordinator(hass, session["entry_id"])
     if coordinator is None:
         _error(connection, msg["id"], "not_found")
         return
-    reads = [(c.address, 1) for c in CODE_SECTIONS]
-    length_read = ((41,), 1)   # [041] access code digits, for the master check
     try:
-        data = await coordinator.async_read_sections(code, [*reads, length_read])
-    except RuntimeError as err:
-        _error(connection, msg["id"], _runtime_code(err))
+        codes, users_known = await _read_codes(
+            coordinator, session, msg["code"], msg["master_code"])
+    except CodesError as err:
+        _error(connection, msg["id"], err.code)
         return
-    length_raw = data[-1] if len(data) > len(reads) else None
-    data = data[: len(reads)]
-    digits = ACCESS_CODE_LENGTH.get(length_raw[0]) if length_raw else None
-    stored_master = dict(zip(reads, data, strict=False)).get(((6, 2), 1))
-    if not stored_master or digits is None:
-        del data
-        _error(connection, msg["id"], "master_code_unreadable")
-        return
-    if not access_code_matches(master, stored_master, digits):
-        session["reveal_failures"] = session.get("reveal_failures", 0) + 1
-        _LOGGER.warning("Codes tab: wrong master code (%d of %d)",
-                        session["reveal_failures"], REVEAL_MAX_FAILURES)
-        del data, stored_master
-        _error(connection, msg["id"], "reveal_locked"
-               if session["reveal_failures"] >= REVEAL_MAX_FAILURES else "wrong_master_code")
-        return
-    session["reveal_failures"] = 0
-    # User codes ([*][5]) only now, after both codes: a second read-only
-    # session for the programmed users (known from a Users read).
-    users = getattr(coordinator, "panel_users", None)
-    users = users if isinstance(users, list) else []
-    user_codes: dict[int, str | None] = {}
-    if users:
-        try:
-            replies = await coordinator.async_read_config(code, user_code_requests(users))
-        except RuntimeError as err:
-            _error(connection, msg["id"], _runtime_code(err))
-            return
-        user_codes = user_code_values(users, replies)
-    names = getattr(coordinator, "user_labels", None)
-    names = names if isinstance(names, dict) else {}
     _LOGGER.info("Code sections revealed on the DSC Panel page (values not logged)")
-    connection.send_result(msg["id"], {"codes": [
-        *({"key": c.key, "title": c.title, "source": c.source, "value": code_text(c, raw)}
-          for c, raw in zip(CODE_SECTIONS, data, strict=False)),
-        *({"key": f"user_code_{u}", "title": f"{user_title(u, names.get(u, ''))} code",
-           "source": "[*][5]", "value": value} for u, value in user_codes.items()),
-    ], "users_known": bool(users)})
+    connection.send_result(msg["id"], {"codes": codes, "users_known": users_known})
 
 
 @websocket_api.websocket_command({
@@ -639,7 +829,8 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     if hass.data.get(_DATA_WS):
         return
     for command in (ws_info, ws_start, ws_read, ws_snapshot, ws_snapshots,
-                    ws_snapshot_get, ws_reveal_codes, ws_end):
+                    ws_snapshot_get, ws_snapshot_unlock, ws_snapshot_delete,
+                    ws_read_users, ws_reveal_codes, ws_end):
         websocket_api.async_register_command(hass, command)
     hass.data[_DATA_WS] = True
 

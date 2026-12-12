@@ -205,11 +205,6 @@ def user_answers(replies: list[Any]) -> tuple[dict[tuple[tuple[int, ...], int], 
     return answers, refused
 
 
-def answered_users(answers: dict[tuple[tuple[int, ...], int], bytes]) -> list[int]:
-    """Users with any answer (fallback list when code types were refused)."""
-    return sorted({address[1] for (address, _count) in answers})
-
-
 def user_title(user: int, label: str = "") -> str:
     base = f"User {user}" + (" (master code)" if user == 1 else "")
     clean = label.strip()

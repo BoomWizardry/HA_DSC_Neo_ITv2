@@ -336,8 +336,9 @@ async def test_non_admins_are_refused(hass, hass_ws_client, panel, hass_read_onl
 async def test_there_is_no_write_command():
     commands = [c for c in vars(panel_mod) if c.startswith("ws_")]
     assert sorted(commands) == [
-        "ws_end", "ws_info", "ws_read", "ws_reveal_codes", "ws_snapshot",
-        "ws_snapshot_get", "ws_snapshots", "ws_start",
+        "ws_end", "ws_info", "ws_read", "ws_read_users", "ws_reveal_codes",
+        "ws_snapshot", "ws_snapshot_delete", "ws_snapshot_get", "ws_snapshot_unlock",
+        "ws_snapshots", "ws_start",
     ]
 
 
@@ -372,10 +373,10 @@ async def test_snapshot_saves_every_area_without_codes(hass, hass_ws_client, pan
     assert re.match(r"snapshot-\d{8}-\d{6}\.json$", name)
     # Zones came from the session; every other area with items was read now
     # (wireless sirens and keys have none: no panel session for them).
-    assert panel.async_read_sections.await_count == reads_before + len(PAGE_AREAS) - 4  # no sessions: sirens, keys; users: own reads
+    assert panel.async_read_sections.await_count == reads_before + len(PAGE_AREAS) - 4  # sirens, keys: none; users: master
     content = json.loads((snap_dir / name).read_text(encoding="utf-8"))
     assert content["format"] == "dsc_neo_itv2.snapshot/1"
-    assert list(content["areas"]) == list(PAGE_AREAS)
+    assert list(content["areas"]) == [a for a in PAGE_AREAS if a != "users"]  # master code
     zone6 = content["areas"]["zones"]["items"]["6"]
     assert zone6["title"] == "Zone 6 Alice Slaapkamer 6"
     assert zone6["settings"]["zone_attributes"]["value"] == [1, 3, 4, 6, 8]
@@ -386,7 +387,8 @@ async def test_snapshot_saves_every_area_without_codes(hass, hass_ws_client, pan
     assert comm["comm_port"]["value"] == 3072
     text = (snap_dir / name).read_text(encoding="utf-8")
     assert "4321" not in text and "5555" not in text
-    assert msg["result"]["snapshots"] == [{"name": name, "size": len(text.encode())}]
+    assert msg["result"]["snapshots"] == [
+        {"name": name, "size": len(text.encode()), "secure": False}]
 
 
 async def test_snapshot_needs_a_session(hass, hass_ws_client, panel, snap_dir):
@@ -682,7 +684,7 @@ async def test_users_lists_programmed_users_with_names_and_roles(
     client = await hass_ws_client(hass)
     session = await _session(client)
 
-    res = (await _call(client, "read", session_id=session, area="users"))["result"]
+    res = (await _call(client, "read_users", session_id=session, master_code="2468"))["result"]
 
     assert [i["item"] for i in res["item_list"]] == [1, 2, 3]
     assert [i["title"] for i in res["item_list"]] == [
@@ -706,18 +708,60 @@ async def test_users_lists_programmed_users_with_names_and_roles(
     assert [i["item"] for i in users["items"]] == [1, 2, 3]
 
 
-async def test_users_without_code_types_shows_the_first_users(
+async def test_users_refused_by_the_panel_shows_an_error(
     hass, hass_ws_client, panel, monkeypatch,
 ):
     monkeypatch.delitem(USER_REPLIES, msg.UserCodeConfigurationReadRequest)
     client = await hass_ws_client(hass)
     session = await _session(client)
 
-    res = (await _call(client, "read", session_id=session, area="users"))["result"]
+    res = await _call(client, "read_users", session_id=session, master_code="2468")
 
-    assert [i["item"] for i in res["item_list"]] == list(range(1, 17))
-    assert res["items"]["2"]["user_code_type"]["text"] == "no answer"
+    assert res["error"]["code"] == "users_refused"
     assert panel.panel_users is None
+
+
+async def test_users_need_the_master_code(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    info = (await _call(client, "info"))["result"]
+    users = next(a for a in info["areas"] if a["area"] == "users")
+    assert users["items"] == []          # nothing listed before a Users read
+
+    assert (await _call(client, "read", session_id=session, area="users"))[
+        "error"]["code"] == "master_code_for_users"
+    assert (await _call(client, "read_users", session_id=session, master_code=" "))[
+        "error"]["code"] == "master_code_for_users"
+    panel.async_read_config.assert_not_called()
+
+
+async def test_users_are_read_in_the_user_menu_with_the_master_code(
+    hass, hass_ws_client, panel,
+):
+    from custom_components.dsc_neo_itv2.dsc_itv2.enums import ProgrammingMode
+
+    client = await hass_ws_client(hass)
+    session = await _session(client, code="4321")
+
+    await _call(client, "read_users", session_id=session, master_code="2468")
+
+    call = panel.async_read_config.await_args
+    assert call.args[0] == "2468"
+    assert call.kwargs["mode"] == ProgrammingMode.AccessCodeProgramming
+    stored = json.dumps(hass.data[panel_mod._DATA_SESSIONS][session], default=str)
+    assert "2468" not in stored
+
+
+async def test_a_snapshot_never_reads_users_itself(hass, hass_ws_client, panel, snap_dir):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    msg_ = await _call(client, "snapshot", session_id=session)
+
+    assert msg_["success"], msg_
+    panel.async_read_config.assert_not_called()
+    content = json.loads(next(snap_dir.iterdir()).read_text("utf-8"))
+    assert "users" not in content["areas"]
 
 
 async def test_a_programmed_user_after_a_gap_restarts_the_count(
@@ -728,7 +772,7 @@ async def test_a_programmed_user_after_a_gap_restarts_the_count(
     client = await hass_ws_client(hass)
     session = await _session(client)
 
-    res = (await _call(client, "read", session_id=session, area="users"))["result"]
+    res = (await _call(client, "read_users", session_id=session, master_code="2468"))["result"]
 
     assert [i["item"] for i in res["item_list"]] == [1, 2, 3, 12]
 
@@ -736,7 +780,7 @@ async def test_a_programmed_user_after_a_gap_restarts_the_count(
 async def test_codes_tab_adds_user_codes_after_both_codes(hass, hass_ws_client, code_panel):
     client = await hass_ws_client(hass)
     session = await _session(client)
-    await _call(client, "read", session_id=session, area="users")
+    await _call(client, "read_users", session_id=session, master_code="2468")
 
     msg_ = await _call(client, "reveal_codes", session_id=session, code="9999",
                        master_code="2468")
@@ -744,6 +788,11 @@ async def test_codes_tab_adds_user_codes_after_both_codes(hass, hass_ws_client, 
     assert msg_["success"], msg_
     codes = {c["key"]: c["value"] for c in msg_["result"]["codes"]}
     assert codes["user_code_2"] == "2277"
+    from custom_components.dsc_neo_itv2.dsc_itv2.enums import ProgrammingMode
+
+    last = code_panel.async_read_config.await_args
+    assert last.args[0] == "2468"     # user codes: master code, user menu mode
+    assert last.kwargs["mode"] == ProgrammingMode.AccessCodeProgramming
     assert msg_["result"]["users_known"] is True
     stored = json.dumps(hass.data[panel_mod._DATA_SESSIONS][session], default=str)
     assert "2277" not in stored
@@ -752,7 +801,7 @@ async def test_codes_tab_adds_user_codes_after_both_codes(hass, hass_ws_client, 
 async def test_a_wrong_master_code_reads_no_user_codes(hass, hass_ws_client, code_panel):
     client = await hass_ws_client(hass)
     session = await _session(client)
-    await _call(client, "read", session_id=session, area="users")
+    await _call(client, "read_users", session_id=session, master_code="2468")
 
     await _call(client, "reveal_codes", session_id=session, code="9999", master_code="1357")
 
@@ -761,3 +810,106 @@ async def test_a_wrong_master_code_reads_no_user_codes(hass, hass_ws_client, cod
         if not callable(requests):
             assert all(type(r) is not msg.AccessCodeReadRequest for r, _t in requests)
     assert msg.AccessCodeReadRequest not in [type(r) for r in code_panel.sent_config]
+
+
+# --- Secure snapshots and deleting ---------------------------------------------
+
+@pytest.fixture
+def fast_scrypt(monkeypatch):
+    from custom_components.dsc_neo_itv2 import secure_box
+
+    monkeypatch.setattr(secure_box, "SCRYPT_N", 2**10)
+
+
+async def test_a_secure_snapshot_holds_only_encrypted_codes(
+    hass, hass_ws_client, code_panel, snap_dir, fast_scrypt,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    res = await _call(client, "snapshot", session_id=session, secure=True, code="9999",
+                      master_code="2468")
+
+    assert res["success"], res
+    text = next(snap_dir.iterdir()).read_text("utf-8")
+    content = json.loads(text)
+    assert content["secure"]["cipher"] == "AES-256-GCM"
+    assert "users" in content["areas"]                 # read fresh with the master code
+    for value in ("12345678", "2277", "9999", "2468", "0123"):
+        assert value not in text
+    assert [s["secure"] for s in res["result"]["snapshots"]] == [True]
+
+    opened = await _call(client, "snapshot_unlock", session_id=session,
+                         name=res["result"]["name"], code="9999",
+                         master_code="2468")
+    assert opened["success"], opened
+    codes = {c["key"]: c["value"] for c in opened["result"]["codes"]}
+    assert codes["installer_code"] == "12345678"
+    assert codes["user_code_2"] == "2277"
+
+
+async def test_a_secure_snapshot_with_a_wrong_master_code_is_not_saved(
+    hass, hass_ws_client, code_panel, snap_dir, fast_scrypt,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    res = await _call(client, "snapshot", session_id=session, secure=True, code="9999",
+                      master_code="1357")
+
+    assert res["error"]["code"] == "wrong_master_code"
+    assert not snap_dir.exists() or not list(snap_dir.iterdir())
+
+
+async def test_a_secure_snapshot_needs_both_codes(
+    hass, hass_ws_client, code_panel, snap_dir, fast_scrypt,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+
+    res = await _call(client, "snapshot", session_id=session, secure=True, code="9999")
+
+    assert res["error"]["code"] == "master_code_needed"
+
+
+async def test_opening_with_wrong_codes_counts_towards_the_lock(
+    hass, hass_ws_client, code_panel, snap_dir, fast_scrypt,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    name = (await _call(client, "snapshot", session_id=session, secure=True, code="9999",
+                        master_code="2468"))["result"]["name"]
+
+    for attempt in (1, 2, 3):
+        res = await _call(client, "snapshot_unlock", session_id=session, name=name,
+                          code="9999", master_code="0000")
+        assert res["error"]["code"] == ("reveal_locked" if attempt == 3
+                                        else "wrong_master_code")
+    res = await _call(client, "snapshot_unlock", session_id=session, name=name,
+                      code="9999", master_code="2468")
+    assert res["error"]["code"] == "reveal_locked"
+
+
+async def test_a_plain_snapshot_has_nothing_to_open(hass, hass_ws_client, panel, snap_dir):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    res = await _call(client, "snapshot", session_id=session)
+    assert res["result"]["snapshots"][0]["secure"] is False
+
+    opened = await _call(client, "snapshot_unlock", session_id=session,
+                         name=res["result"]["name"], code="9999", master_code="2468")
+
+    assert opened["error"]["code"] == "not_secure"
+
+
+async def test_deleting_a_snapshot(hass, hass_ws_client, panel, snap_dir):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    name = (await _call(client, "snapshot", session_id=session))["result"]["name"]
+
+    res = await _call(client, "snapshot_delete", name=name)
+
+    assert res["success"] and res["result"]["snapshots"] == []
+    assert not (snap_dir / name).exists()
+    for bad in (name, "../configuration.yaml", "snapshot-x.json"):
+        assert (await _call(client, "snapshot_delete", name=bad))["error"]["code"] == "bad_name"

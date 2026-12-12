@@ -529,8 +529,14 @@ class DscNeoCoordinator:
         installer_code: str,
         requests: list[tuple[Any, type]] | Callable[[list[Any]], tuple[Any, type] | None],
         timeout: float,
+        mode: ProgrammingMode = ProgrammingMode.InstallersProgramming,
     ) -> list[Any]:
-        """One read-only installer session sending configuration requests.
+        """One read-only programming session sending configuration requests.
+
+        ``mode``: installer programming (installer code) or access code
+        programming (master code, the keypad's [*][5]: the panel refuses
+        the user-menu reads with code 16 in an installer session, seen
+        2026-12-12). The control read is made in installer mode only.
 
         ``requests`` is a list of (message, expected reply type), or a
         planner called with the replies so far that returns the next
@@ -553,23 +559,14 @@ class DscNeoCoordinator:
                     await asyncio.sleep(pause)
                 await conn.send_message(ConfigurationEnter(
                     command_sequence=0, partition=1,
-                    programming_mode=int(ProgrammingMode.InstallersProgramming),
+                    programming_mode=int(mode),
                     access_code=installer_code,
                     read_write=0,   # ReadOnlyMode: never writes
                 ))
                 try:
                     await asyncio.sleep(0.5)
-                    control: asyncio.Future[bytes] = loop.create_future()
-                    self._section_waiters[(1, 1)] = control
-                    await conn.send_message(SectionRead(
-                        command_sequence=0, section_address=(1, 1), count=1,
-                    ))
-                    try:
-                        await asyncio.wait_for(control, timeout)
-                    except TimeoutError as err:
-                        raise RuntimeError("no_answer") from err
-                    finally:
-                        self._section_waiters.pop((1, 1), None)
+                    if mode == ProgrammingMode.InstallersProgramming:
+                        await self._control_read(conn, loop.create_future(), timeout)
                     planned = list(requests) if not callable(requests) else None
                     while conn.is_open:
                         if planned is not None:
@@ -605,28 +602,48 @@ class DscNeoCoordinator:
             self._section_capture = None
             self._response_capture = None
 
+    async def _control_read(self, conn: Any, control: asyncio.Future[bytes],
+                            timeout: float) -> None:
+        """[001][001] must answer, else the installer code was wrong."""
+        self._section_waiters[(1, 1)] = control
+        await conn.send_message(SectionRead(
+            command_sequence=0, section_address=(1, 1), count=1,
+        ))
+        try:
+            await asyncio.wait_for(control, timeout)
+        except TimeoutError as err:
+            raise RuntimeError("no_answer") from err
+        finally:
+            self._section_waiters.pop((1, 1), None)
+
     async def async_read_config(
         self,
         installer_code: str,
         requests: list[tuple[Any, type]] | Callable[[list[Any]], tuple[Any, type] | None],
         *,
         timeout: float = 2.0,
+        mode: ProgrammingMode = ProgrammingMode.InstallersProgramming,
     ) -> list[Any]:
         """Configuration requests (users, schedules, ...) in one read-only session.
+
+        ``installer_code`` is the code for ``mode``: the master code for
+        access code programming.
 
         Same rules as :meth:`async_read_sections`: refused while armed,
         retried once after "not in the correct programming mode" (code 16).
         """
         self._check_maintenance_allowed()
         try:
-            return await self._config_requests_session(installer_code, requests, timeout)
+            return await self._config_requests_session(
+                installer_code, requests, timeout, mode)
         except RuntimeError as err:
             if str(err) != "no_answer" or 16 not in self._last_session_codes:
                 raise
             _LOGGER.info("Panel not ready for installer mode yet (code 16); retrying")
             await asyncio.sleep(CONFIG_RETRY_PAUSE)
             self._check_maintenance_allowed()
-            return await self._config_requests_session(installer_code, requests, timeout)
+            return await self._config_requests_session(
+                installer_code, requests, timeout, mode)
 
     async def async_read_sections(
         self,

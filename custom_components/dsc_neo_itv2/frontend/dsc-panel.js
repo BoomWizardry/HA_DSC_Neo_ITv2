@@ -161,6 +161,12 @@ class DscNeoPanel extends HTMLElement {
       if (e.target.id === "code") this.s.code = e.target.value;
       if (e.target.id === "revealCode") this._revealCode = e.target.value;
       if (e.target.id === "revealMaster") this._revealMaster = e.target.value;
+      if (e.target.id === "usersMaster") this._usersMaster = e.target.value;
+      // Codes for secure snapshots: kept on the page object only, never in this.s.
+      if (e.target.id === "snapInstaller") this._snapInstaller = e.target.value;
+      if (e.target.id === "snapMaster") this._snapMaster = e.target.value;
+      if (e.target.id === "unlockInstaller") this._unlockInstaller = e.target.value;
+      if (e.target.id === "unlockMaster") this._unlockMaster = e.target.value;
     });
   }
 
@@ -187,6 +193,7 @@ class DscNeoPanel extends HTMLElement {
   disconnectedCallback() {
     clearInterval(this._timer);
     this._clearCodes(false);
+    this._clearUnlocked(false);
     if (this.s.session) this._ws("end", { session_id: this.s.session }).catch(() => {});
     this.s.session = null;
   }
@@ -279,7 +286,50 @@ class DscNeoPanel extends HTMLElement {
 
   // Areas in reading order, as the integration lists them (catalog order).
   // Areas without items (nothing enrolled) are skipped.
-  _areaOrder() { return (this.s.info?.areas || []).filter((a) => a.items.length).map((a) => a.area); }
+  // Users need the master code: read from their own tab, not in the run.
+  _areaOrder() {
+    return (this.s.info?.areas || []).filter((a) => a.items.length && a.area !== "users").map((a) => a.area);
+  }
+
+  async _readUsers() {
+    const master = (this._usersMaster || "").trim();
+    this._usersMaster = "";
+    if (!master) { this.s.usersError = "Type the master code."; this._render(); return; }
+    const session = this.s.session;
+    this.s.usersError = ""; this.s.loading.users = true; this._render();
+    try {
+      const res = await this._ws("read_users", { session_id: session, master_code: master });
+      if (session !== this.s.session) return;
+      this.s.reads.users = res.items;
+      this.s.hidden = { ...(this.s.hidden || {}), users: res.hidden || {} };
+      const a = this._area("users");
+      if (a && res.item_list) a.items = res.item_list;
+      for (const key of Object.keys(this.s.edits)) {
+        if (key.startsWith("users|")) delete this.s.edits[key];
+      }
+    } catch (err) {
+      this.s.usersError = err.message || String(err);
+    }
+    delete this.s.loading.users;
+    this._render();
+  }
+
+  _usersTab() {
+    const s = this.s;
+    const read = !!s.reads.users;
+    const form = `<div class="card" style="max-width:440px;min-height:0;margin-bottom:16px">
+      <span class="muted" style="line-height:1.5">The panel shows its user menu only with the master code, like the keypad's [*][5]. Used for this read only: not stored, not logged. No user codes are read here (they are on the Codes tab).</span>
+      <label class="field">Master code<input id="usersMaster" type="password" autocomplete="off" placeholder="Type the master code" value="${esc(this._usersMaster || "")}"></label>
+      ${s.usersError ? `<div class="banner err" style="margin:0">${esc(s.usersError)}</div>` : ""}
+      <button class="btn pri" data-action="readusers" style="align-self:flex-start" ${s.info?.armed || s.plan.length || s.loading.users ? "disabled" : ""}>${s.loading.users ? "Reading…" : read ? "Read users again" : "Read users"}</button></div>`;
+    if (!read) {
+      return `<div class="head"><h2>Users</h2></div>${form}`;
+    }
+    if (!this._area("users").items.length) {
+      return `<div class="head"><h2>Users</h2></div>${form}<p class="muted">No programmed users found.</p>`;
+    }
+    return form + this._itemsTab("users");
+  }
 
   async _rereadAll() {
     await this._readRun(this._areaOrder().filter((a) => a in this.s.reads));
@@ -304,13 +354,75 @@ class DscNeoPanel extends HTMLElement {
       if (this.s.failed.length) {
         throw new Error(`Not saved: reading ${this.s.failed.map((a) => this._area(a)?.title || a).join(", ")} failed (${this.s.error}). Try again.`);
       }
-      const res = await this._ws("snapshot", { session_id: session });
+      const secure = !!this.s.snapSecure;
+      const code = (this._snapInstaller || "").trim();
+      const master = (this._snapMaster || "").trim();
+      this._snapInstaller = ""; this._snapMaster = "";
+      if (secure && (!code || !master)) throw new Error("Type the installer code and the master code for a secure snapshot.");
+      const res = await this._ws("snapshot", secure
+        ? { session_id: session, secure: true, code, master_code: master }
+        : { session_id: session });
       if (session !== this.s.session) return;
       Object.assign(this.s, { snapshots: res.snapshots, snapFolder: res.folder, saved: res.name });
     } catch (err) {
       if (session === this.s.session) this.s.error = err.message || String(err);
     }
     this.s.saving = false; this._render();
+  }
+
+  async _unlockSnapshot(name) {
+    const code = (this._unlockInstaller || "").trim();
+    const master = (this._unlockMaster || "").trim();
+    this._unlockInstaller = ""; this._unlockMaster = "";
+    if (!code || !master) { this.s.unlockError = "Type the installer code and the master code."; this._render(); return; }
+    this.s.unlockBusy = true; this.s.unlockError = ""; this._render();
+    try {
+      const res = await this._ws("snapshot_unlock", { session_id: this.s.session, name, code, master_code: master });
+      this._unlocked = { name: res.name, codes: res.codes };
+      this._unlockShown = new Set();
+      this._unlockUntil = new Date(Date.now() + CODES_SHOW_MS);
+      clearTimeout(this._unlockTimer);
+      this._unlockTimer = setTimeout(() => this._clearUnlocked(true), CODES_SHOW_MS);
+      this.s.unlockName = "";
+    } catch (err) {
+      this.s.unlockError = err.message || String(err);
+    }
+    this.s.unlockBusy = false;
+    this._render();
+  }
+
+  _clearUnlocked(render) {
+    clearTimeout(this._unlockTimer);
+    this._unlocked = null; this._unlockShown = null; this._unlockUntil = null;
+    this._unlockInstaller = ""; this._unlockMaster = "";
+    if (render) this._render();
+  }
+
+  async _deleteSnapshot(name) {
+    try {
+      const res = await this._ws("snapshot_delete", { name });
+      this.s.snapshots = res.snapshots;
+      if (this._unlocked?.name === name) this._clearUnlocked(false);
+      if (this.s.cmpA === name) this.s.cmpA = "";
+      if (this.s.cmpB === name) this.s.cmpB = "";
+      this.s.cmp = null;
+    } catch (err) { this.s.error = err.message || String(err); }
+    this.s.confirmDelete = "";
+    this._render();
+  }
+
+  // Masked code rows (Codes tab and opened secure snapshots).
+  _codeRows(codes, shown, action) {
+    return codes.map((c) => {
+      const open = shown.has(c.key);
+      const empty = c.value === null || c.value === "not programmed";
+      const val = c.value === null ? '<span class="muted">no answer</span>'
+        : c.value === "not programmed" ? '<span class="muted">not programmed</span>'
+          : open ? `<span style="font-family:monospace;font-size:15px">${esc(c.value)}</span>`
+            : '<span class="muted" style="letter-spacing:2px">••••••</span>';
+      const btn = empty ? "" : `<button class="btn ghost" data-action="${action}" data-k="${esc(c.key)}" aria-pressed="${open}"><ha-icon icon="${open ? "mdi:eye-off" : "mdi:eye"}"></ha-icon>${open ? "Hide" : "Show"}</button>`;
+      return `<div class="change"><span style="flex:1 1 200px">${esc(c.title)} <span class="muted" style="font-size:12px">${esc(c.source)}</span></span><span style="flex:1 1 160px">${val}</span>${btn}</div>`;
+    }).join("");
   }
 
   async _download(name) {
@@ -366,6 +478,9 @@ class DscNeoPanel extends HTMLElement {
 
   async _end() {
     this._clearCodes(false);
+    this._clearUnlocked(false);
+    this._snapInstaller = ""; this._snapMaster = "";
+    this._usersMaster = ""; this.s.usersError = "";
     const session = this.s.session;
     this.s.run++;
     Object.assign(this.s, {
@@ -467,6 +582,18 @@ class DscNeoPanel extends HTMLElement {
     else if (a === "discard") { this.s.edits = {}; this._render(); }
     else if (a === "snapshot") this._saveSnapshot();
     else if (a === "reveal") this._revealCodes();
+    else if (a === "readusers") this._readUsers();
+    else if (a === "unlockform") { this.s.unlockName = el.dataset.name; this.s.unlockError = ""; this._render(); }
+    else if (a === "unlock") this._unlockSnapshot(el.dataset.name);
+    else if (a === "hideunlocked") this._clearUnlocked(true);
+    else if (a === "showsnapcode") {
+      const shown = this._unlockShown || (this._unlockShown = new Set());
+      if (shown.has(el.dataset.k)) shown.delete(el.dataset.k); else shown.add(el.dataset.k);
+      this._render();
+    }
+    else if (a === "askdelete") { this.s.confirmDelete = el.dataset.name; this._render(); }
+    else if (a === "canceldelete") { this.s.confirmDelete = ""; this._render(); }
+    else if (a === "delete") this._deleteSnapshot(el.dataset.name);
     else if (a === "hidecodes") this._clearCodes(true);
     else if (a === "showcode") {
       const shown = this._codesShown || (this._codesShown = new Set());
@@ -486,6 +613,7 @@ class DscNeoPanel extends HTMLElement {
 
   _onChange(e) {
     const el = e.target;
+    if (el.id === "snapSecure") { this.s.snapSecure = el.checked; this._render(); return; }
     if (el.dataset.cmp) {
       this.s[el.dataset.cmp === "a" ? "cmpA" : "cmpB"] = el.value;
       this.s.cmp = null;
@@ -670,16 +798,7 @@ class DscNeoPanel extends HTMLElement {
         ${s.codesError ? `<div class="banner err" style="margin:0">${esc(s.codesError)}</div>` : ""}
         <button class="btn pri" data-action="reveal" style="align-self:flex-start" ${s.info?.armed || s.plan.length || s.codesBusy ? "disabled" : ""}>${s.codesBusy ? "Checking…" : "Verify and show"}</button></div>`;
     }
-    const shown = this._codesShown || new Set();
-    const rows = this._codes.map((c) => {
-      const open = shown.has(c.key);
-      const val = c.value === null ? '<span class="muted">no answer</span>'
-        : c.value === "not programmed" ? '<span class="muted">not programmed</span>'
-        : open ? `<span style="font-family:monospace;font-size:15px">${esc(c.value)}</span>`
-          : '<span class="muted" style="letter-spacing:2px">••••••</span>';
-      const btn = c.value === null || c.value === "not programmed" ? "" : `<button class="btn ghost" data-action="showcode" data-k="${esc(c.key)}" aria-pressed="${open}"><ha-icon icon="${open ? "mdi:eye-off" : "mdi:eye"}"></ha-icon>${open ? "Hide" : "Show"}</button>`;
-      return `<div class="change"><span style="flex:1 1 200px">${esc(c.title)} <span class="muted" style="font-size:12px">${esc(c.source)}</span></span><span style="flex:1 1 160px">${val}</span>${btn}</div>`;
-    }).join("");
+    const rows = this._codeRows(this._codes, this._codesShown || new Set(), "showcode");
     const usersNote = this._codesUsersKnown ? "" : '<div class="banner info" style="margin:0 0 12px">User codes appear once the Users tab has been read in this session.</div>';
     return `${head}${usersNote}<div class="banner warn" style="margin:0 0 12px">Shown until ${this._codesUntil.toLocaleTimeString()}. Do not screenshot or share this screen.</div>
       ${rows}<div style="margin-top:12px"><button class="btn" data-action="hidecodes"><ha-icon icon="mdi:eye-off"></ha-icon>Hide all now</button></div>`;
@@ -694,7 +813,20 @@ class DscNeoPanel extends HTMLElement {
     };
     const rows = list === null ? '<div class="row"><span class="spin sm"></span><span class="muted">Loading the list…</span></div>'
       : list.length === 0 ? '<div class="row muted">No snapshots yet.</div>'
-        : list.map((f) => `<div class="row" style="align-items:center"><span style="flex:1 1 200px">${esc(fmt(f.name))}${f.name === s.saved ? ' <span class="changed" style="color:var(--success-color,#43a047)">NEW</span>' : ""}</span><span class="muted" style="flex:1 1 220px">${esc(f.name)} · ${(f.size / 1024).toFixed(1)} kB</span><button class="btn ghost" data-action="download" data-name="${esc(f.name)}"><ha-icon icon="mdi:download"></ha-icon>Download</button></div>`).join("");
+        : list.map((f) => {
+          const lock = f.secure ? ' <ha-icon icon="mdi:lock" title="Secure: holds encrypted codes" style="--mdc-icon-size:16px;color:var(--warning-color,#ff9800)"></ha-icon>' : "";
+          const confirm = s.confirmDelete === f.name
+            ? `<span class="banner warn" style="margin:0;padding:6px 10px">Delete ${esc(f.name)}? This cannot be undone (HA backups keep older copies).</span><button class="btn" data-action="delete" data-name="${esc(f.name)}"><ha-icon icon="mdi:delete"></ha-icon>Delete</button><button class="btn ghost" data-action="canceldelete">Cancel</button>`
+            : `${f.secure ? `<button class="btn ghost" data-action="unlockform" data-name="${esc(f.name)}"><ha-icon icon="mdi:lock-open-variant"></ha-icon>Secure values</button>` : ""}<button class="btn ghost" data-action="download" data-name="${esc(f.name)}"><ha-icon icon="mdi:download"></ha-icon>Download</button><button class="btn ghost" data-action="askdelete" data-name="${esc(f.name)}" aria-label="Delete ${esc(f.name)}"><ha-icon icon="mdi:delete-outline"></ha-icon>Delete</button>`;
+          const unlockForm = s.unlockName === f.name ? `<div class="card" style="min-height:0;flex:1 1 100%;max-width:440px">
+            <label class="field">Installer code<input id="unlockInstaller" type="password" autocomplete="off" value="${esc(this._unlockInstaller || "")}"></label>
+            <label class="field">Master code<input id="unlockMaster" type="password" autocomplete="off" value="${esc(this._unlockMaster || "")}"></label>
+            <span class="muted" style="font-size:12px">The codes decrypt the file here in Home Assistant; nothing is read from the panel. Three wrong tries lock codes for this session.</span>
+            ${s.unlockError ? `<div class="banner err" style="margin:0">${esc(s.unlockError)}</div>` : ""}
+            <button class="btn pri" data-action="unlock" data-name="${esc(f.name)}" style="align-self:flex-start" ${s.unlockBusy ? "disabled" : ""}>${s.unlockBusy ? "Opening…" : "Open secure values"}</button></div>` : "";
+          const opened = this._unlocked?.name === f.name ? `<div style="flex:1 1 100%"><div class="banner warn" style="margin:0 0 8px">Shown until ${this._unlockUntil.toLocaleTimeString()}. Do not screenshot or share this screen.</div>${this._codeRows(this._unlocked.codes, this._unlockShown || new Set(), "showsnapcode")}<div style="margin-top:8px"><button class="btn" data-action="hideunlocked"><ha-icon icon="mdi:eye-off"></ha-icon>Hide all now</button></div></div>` : "";
+          return `<div class="row" style="align-items:center;flex-wrap:wrap"><span style="flex:1 1 200px">${esc(fmt(f.name))}${lock}${f.name === s.saved ? ' <span class="changed" style="color:var(--success-color,#43a047)">NEW</span>' : ""}</span><span class="muted" style="flex:1 1 220px">${esc(f.name)} · ${(f.size / 1024).toFixed(1)} kB</span>${confirm}${unlockForm}${opened}</div>`;
+        }).join("");
     const busy = s.plan.length > 0 || s.saving || s.info?.armed;
     const names = (list || []).map((f) => f.name);
     const readAll = this._areaOrder().every((x) => x in s.reads);
@@ -724,7 +856,12 @@ class DscNeoPanel extends HTMLElement {
       <div class="card" style="min-height:0;gap:12px">
         <span style="line-height:1.5">First reads <b>every</b> setting fresh from the panel (a minute or two, whatever tabs you opened), then saves them to
         <b>/config/${esc(s.snapFolder || "dsc_neo_itv2/snapshots")}</b>. Being in Home Assistant's config folder, the files are part of the
-        daily backups. Access codes are never read, so they are never in a snapshot. Save one before and after keypad changes to compare.</span>
+        daily backups. Without the option below, no codes are read. Save one before and after keypad changes to compare.</span>
+        <label style="display:flex;gap:8px;align-items:center"><input id="snapSecure" type="checkbox" ${s.snapSecure ? "checked" : ""}> Include secure values (the Codes tab: access codes, user codes, TL280 keys…)</label>
+        ${s.snapSecure ? `<div style="display:flex;flex-direction:column;gap:10px;max-width:440px">
+          <label class="field">Installer code<input id="snapInstaller" type="password" autocomplete="off" value="${esc(this._snapInstaller || "")}"></label>
+          <label class="field">Master code<input id="snapMaster" type="password" autocomplete="off" value="${esc(this._snapMaster || "")}"></label>
+          <span class="muted" style="font-size:12px">Checked like the Codes tab. The values are encrypted with a key made from both codes; neither code is stored, so the file in a backup is unreadable without them. Users are read fresh with the master code. Refused while debug logging is on.</span></div>` : ""}
         <button class="btn pri" data-action="snapshot" style="align-self:flex-start" ${busy ? "disabled" : ""}>${s.saving ? `<span class="spin sm"></span>${s.plan.length ? "Reading all settings…" : "Saving…"}` : '<ha-icon icon="mdi:content-save-outline"></ha-icon>Save snapshot'}</button>
         ${s.saved ? `<span style="color:var(--success-color,#43a047)">Saved ${esc(s.saved)}.</span>` : ""}
       </div>
@@ -762,7 +899,7 @@ class DscNeoPanel extends HTMLElement {
       </div></div>`;
     } else {
       // Areas merged into another tab (wireless is shown inside the zone cards).
-      const tabNames = [...info.areas.filter((a) => !a.merged_into && a.items.length).map((a) => a.area), "snapshots", "codes"];
+      const tabNames = [...info.areas.filter((a) => !a.merged_into && (a.items.length || a.area === "users")).map((a) => a.area), "snapshots", "codes"];
       const tabs = tabNames.map((t) => {
         if (t === "codes") {
           return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">Codes</span>${this._codes ? '<ha-icon icon="mdi:eye" style="--mdc-icon-size:16px;color:var(--warning-color,#ff9800)"></ha-icon>' : '<ha-icon icon="mdi:lock" style="--mdc-icon-size:16px;color:var(--secondary-text-color)"></ha-icon>'}</button>`;
@@ -783,7 +920,8 @@ class DscNeoPanel extends HTMLElement {
       }).join("");
       const content = s.tab === "zones" ? this._zonesTab()
         : s.tab === "snapshots" ? this._snapshotsTab()
-          : s.tab === "codes" ? this._codesTab() : this._itemsTab(s.tab);
+          : s.tab === "codes" ? this._codesTab()
+            : s.tab === "users" ? this._usersTab() : this._itemsTab(s.tab);
       const detail = s.tab === "zones" && s.sel !== null ? this._detail() : "";
       const changes = this._changes();
       const review = s.review ? `<div class="review"><h2 style="margin:0;font-size:16px;font-weight:500">Review changes</h2>

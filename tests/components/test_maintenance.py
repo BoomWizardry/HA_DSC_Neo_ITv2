@@ -357,3 +357,21 @@ async def test_config_requests_follow_a_planner(coordinator):
     assert replies == [None, None]
     assert calls == [0, 1, 2]
     assert isinstance(_sent(connection)[-1], ConfigurationExit)
+
+
+async def test_user_menu_session_uses_the_master_code_without_a_control_read(coordinator):
+    from custom_components.dsc_neo_itv2.dsc_itv2 import messages as m
+
+    coord, connection = coordinator
+
+    await coord.async_read_config("2468", [
+        (m.AccessCodeAttributeReadRequest(command_sequence=0, access_code_start=1,
+                                          access_code_count=1),
+         m.AccessCodeAttributeReadResponse)],
+        timeout=0.05, mode=ProgrammingMode.AccessCodeProgramming)
+
+    sent = _sent(connection)
+    assert sent[0].programming_mode == int(ProgrammingMode.AccessCodeProgramming)
+    assert sent[0].access_code == "2468" and sent[0].read_write == 0
+    assert not any(isinstance(x, SectionRead) for x in sent)
+    assert isinstance(sent[-1], ConfigurationExit)

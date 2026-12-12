@@ -340,17 +340,35 @@ access, bell squawk, one-time use). Only programmed users get a card; user 1 is 
 users, so the read scans (user, 2026-12-12): code types from user 1 in batches of 8, stopping
 after the first empty user and 10 more empty users in a row (a programmed user in between starts
 the count again); names, partitions and attributes are then read for the programmed users only.
-If the panel refuses the code types, users 1-16 are shown with whatever answered.
-The coordinator's `async_read_config` runs these in one read-only installer session (control read
-first, one reply per request matched by message type, a panel refusal code or `None` per
-request). The answers use pseudo addresses (negative first number, never sent as a section
+If the panel refuses the code types, the tab says so and shows nothing.
+**The panel answers these only in its user menu**: in an installer session it refused code type,
+attributes and partitions with code 16 (first test, 2026-12-12; the names did answer). So the
+Users tab asks for the **master code** and reads in access code programming mode (the keypad's
+`[*][5]`), read-only; the code is used for that read and not kept. The automatic full read and
+the snapshot re-read skip Users; a snapshot includes the session's last Users read with its own
+read time, or no Users at all. The coordinator's `async_read_config` runs the requests in one
+read-only session of the given mode (installer mode: control read first; one reply per request
+matched by message type, a panel refusal code or `None` per request; a planner may pick the next
+request from the replies so far). The answers use pseudo addresses (negative first number, never sent as a section
 read), so snapshots and compare handle users like any area. ⚠️ Unverified on the panel: whether
 the installer session may read users, and the reply layouts (from the library's DLS5/NeoHub-based
 definitions).
 
 **User codes** are not read for the Users tab. The Codes tab reads them (access code read,
-`0x0736`, one per programmed user) in a second session, only after the installer code and the
-master code checked out, with the same safeguards as the other codes.
+`0x0736`, one per programmed user known from a Users read) in a second session in the user menu
+with the master code, only after the installer code and the master code checked out, with the
+same safeguards as the other codes.
 
 Empty phone slots (`[301]`, `[402]`) show "not programmed" (fewer than 3 digits after the F
 padding; seen on the panel: 1-2 digits left in unused slots).
+
+**Secure snapshots and deleting (user, 2026-12-12).** The Snapshots tab has an "Include secure
+values" option: with the installer code and the master code (same checks and three-try lock as
+the Codes tab, refused while debug logging is on) it reads Users fresh with the master code and
+the Codes tab values, and stores those values only encrypted in the file's `secure` part
+(`secure_box.py`: scrypt n=2^15 over both codes, AES-256-GCM; neither code stored). The user chose
+both codes as the key over the master code alone: a 4-digit master code could be brute-forced
+from a backup copy, both codes together cannot. Opening a secure snapshot ("Secure values")
+decrypts it in HA with both codes, no panel traffic; values are masked, cleared after
+2 minutes, and wrong codes count towards the lock. Compare ignores the `secure` part. Each
+snapshot can be deleted (on-page confirmation; only snapshot file names are accepted).
