@@ -25,8 +25,8 @@ in HA, and later (phase 2) made from HA. One area at a time, never "all settings
 | `[001][zone]` zone type | ✅ | 1 byte |
 | `[861][001-005]` keypad 1 function keys | ✅ | 1 byte, **binary** (key 4 "22" = `0x16`) |
 | `[005][001]` partition 1 times | ✅ | count 1 → 1 byte; **count 4 → 4 bytes** (entry 1, entry 2, exit, settle; confirmed at the keypad) |
-| `[804][zone][003]` wireless "active while disarmed" | ✅ | `03` on zones 6 and 8 (set to "Yes – 5 s delay"): ⚠️ list start (00 or 01) to confirm at the keypad |
-| `[804][zone][016]` wireless event counter | ✅ | `01` = `001` HIGH |
+| `[804][zone][003]` wireless "active while disarmed" | ✅ | `03` on zones 6 and 8 = **"Yes – 5s Delay"** (HSM2HOST V1.1 worksheet: list starts at `01` Not Active) |
+| `[804][zone][016]` wireless event counter | ✅ | `01` = `001` (range 001-002, default 002; HSM2HOST worksheet) |
 | `[804][zone]` (2-level) | ❌ no answer | only the 3-level option addresses answer |
 | `[851][452]`/`[453]` TL280 integration options | ✅ | bit fields, option N = bit N-1 (`0x14` = options 3 + 5) |
 | `[851][455]` integration server IP | ✅ | 4 bytes; a larger count returns the **following** sections too |
@@ -91,7 +91,7 @@ Setting(
     scope="zone",                            # zone | partition | keypad | system
     kind="choice",                           # choice | number | bits | text | hex | ip | port
     size=1,
-    choices={1: "Not active", 2: "Yes – no delay", 3: "Yes – 5 s delay", ...},  # ⚠️ start
+    choices={1: "Not Active", 2: "Yes - No Delay", 3: "Yes - 5s Delay", ...},  # HSM2HOST
     unit=None,
     verified=False,                          # True once confirmed at the keypad
     writable=False,                          # phase 2 switch, per setting
@@ -129,9 +129,14 @@ appear.
 
 ## 8. Open points
 
-* ⚠️ `[804][zone][003]` list start: confirm at the keypad which option `03` is.
-* Needs the **PowerSeries Neo reference manual** (HS2016/2032/2064/2128 installer sections) for
-  areas 1 (`[002]`), 4 (`[005][000]`) and 6.
+* ~~`[804][zone][003]` list start~~: settled from the HSM2HOST worksheet (`01` = Not Active).
+* Sources (LocalHomeServer `Infrastructure/Hardware/manuals/`, git-ignored): **Neo Reference
+  Manual V1.35, document 29009812R005** (main source; its "Feature Changes" chapter lists V1.31,
+  the panel's firmware: only a burglary-verification fix): `[001]` zone types, `[002]` zone
+  attributes, `[005]` partition timers, `[013]`-`[025]` system options, worksheets from page 159.
+  Reference Manual V1.1 R001/R002 (older, superseded). HSM2HOST V1.1 (`[804]` options), HS2LCD
+  sheet (`[861]`), TL280 V5.0/V5.5 (`[851]`). Each area is still confirmed once against the
+  keypad before its ⚠️ is removed.
 * Labels: reading works via `NotificationLabelText`; writing labels is a different message
   (phase 2 research).
 * Phase 3 (tabs) only if the Configure menus feel limiting: needs a custom panel + websocket API.
