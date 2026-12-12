@@ -85,6 +85,16 @@ select.chg,input.chg{border-color:var(--warning-color,#ffa600)}
 .wait{display:flex;gap:12px;align-items:flex-start;padding:12px 14px;border-radius:10px;background:rgba(255,152,0,.12);font-size:13px;line-height:1.5}
 .spin{flex:0 0 18px;width:18px;height:18px;margin-top:1px;border-radius:50%;border:2px solid var(--divider-color);border-top-color:var(--warning-color,#ffa600);animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+.spin.sm{flex:0 0 14px;width:14px;height:14px;margin:0;border-top-color:var(--primary-color)}
+.spin.md{flex:0 0 20px;width:20px;height:20px;margin:0;border-top-color:var(--primary-color)}
+.shimmer{color:transparent!important;min-width:70px;background:linear-gradient(90deg,var(--secondary-background-color) 25%,var(--divider-color) 50%,var(--secondary-background-color) 75%);background-size:200% 100%;animation:shim 1.4s linear infinite}
+@keyframes shim{to{background-position:-200% 0}}
+.progress{margin:16px 24px 0;padding:14px 16px;border-radius:12px;background:var(--card-background-color);border:1px solid var(--divider-color);display:flex;flex-direction:column;gap:10px}
+.steps{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:13px}
+.step{display:inline-flex;align-items:center;gap:6px;color:var(--secondary-text-color)}
+.step.now{color:var(--primary-text-color);font-weight:500}.step.done{color:var(--primary-text-color)}
+.track{height:4px;border-radius:2px;background:var(--secondary-background-color);overflow:hidden}
+.track span{display:block;height:100%;background:var(--primary-color);transition:width .4s}
 .grow{flex-grow:1}
 `;
 
@@ -94,6 +104,7 @@ class DscNeoPanel extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this.s = {
       info: null, session: null, code: "", reads: {}, readAt: null, loading: {},
+      run: 0, plan: [], done: [],
       tab: "zones", sel: null, edits: {}, review: false, busy: false, error: "",
     };
     this.shadowRoot.addEventListener("click", (e) => this._onClick(e));
@@ -164,20 +175,34 @@ class DscNeoPanel extends HTMLElement {
       this.s.session = res.session_id;
       this.s.code = "";
       this.s.busy = false;
-      this._render();
-      for (const area of ["zones", "wireless", "keypads", "times", "communicator"]) {
-        if (!this.s.session) break;
-        await this._readArea(area);
-      }
+      this.s.reads = {};
+      await this._readRun(["zones", "wireless", "keypads", "times", "communicator"]);
     } catch (err) {
       this.s.busy = false; this.s.error = err.message || String(err); this._render();
     }
   }
 
-  async _readArea(area) {
+  // One run = the areas read in order after Start or Read from panel. Every
+  // run has its own number: answers that arrive after the run was replaced
+  // or the session ended are thrown away (no stale values from an old run).
+  async _readRun(areas) {
+    const run = ++this.s.run;
+    Object.assign(this.s, { plan: areas, done: [], loading: {} });
+    this._render();
+    for (const area of areas) {
+      if (!this.s.session || run !== this.s.run) return;
+      await this._readArea(area, run);
+      if (run === this.s.run) this.s.done.push(area);
+    }
+    if (run === this.s.run) { this.s.plan = []; this.s.done = []; this._render(); }
+  }
+
+  async _readArea(area, run) {
+    const session = this.s.session;
     this.s.loading[area] = true; this._render();
     try {
-      const res = await this._ws("read", { session_id: this.s.session, area });
+      const res = await this._ws("read", { session_id: session, area });
+      if (run !== this.s.run || session !== this.s.session) return;
       this.s.reads[area] = res.items;
       this.s.readAt = new Date(res.read_at);
       for (const key of Object.keys(this.s.edits)) {
@@ -185,6 +210,7 @@ class DscNeoPanel extends HTMLElement {
       }
       this.s.error = "";
     } catch (err) {
+      if (run !== this.s.run || session !== this.s.session) return;
       this.s.error = err.message || String(err);
       if (err.code === "no_session") this.s.session = null;
     }
@@ -193,15 +219,17 @@ class DscNeoPanel extends HTMLElement {
   }
 
   async _rereadAll() {
-    for (const area of Object.keys(this.s.reads)) {
-      if (!this.s.session) break;
-      await this._readArea(area);
-    }
+    const order = ["zones", "wireless", "keypads", "times", "communicator"];
+    await this._readRun(order.filter((a) => a in this.s.reads));
   }
 
   async _end() {
     const session = this.s.session;
-    Object.assign(this.s, { session: null, reads: {}, edits: {}, review: false, readAt: null, error: "" });
+    this.s.run++;
+    Object.assign(this.s, {
+      session: null, reads: {}, edits: {}, review: false, readAt: null, error: "",
+      loading: {}, plan: [], done: [],
+    });
     this._render();
     if (session) await this._ws("end", { session_id: session }).catch(() => {});
   }
@@ -325,6 +353,9 @@ class DscNeoPanel extends HTMLElement {
     const raw = read?.raw ? `<span class="raw">${esc(setting.source)} · raw ${esc(read.raw)}</span>` : "";
     const help = setting.help ? `<span>${esc(setting.help)}</span>` : "";
     const was = changed ? `<span class="was">On the panel: ${esc(this._describe(setting, read?.value))}</span>` : "";
+    if (!this.s.reads[area]) {
+      return `<div class="field"><span class="t">${title}</span><span class="tag shimmer">Reading…</span></div>`;
+    }
     if (value === null || value === undefined) {
       return `<div class="field"><span class="t">${title}</span><span>no answer</span></div>`;
     }
@@ -356,19 +387,22 @@ class DscNeoPanel extends HTMLElement {
 
   _zonesTab() {
     const zones = this._area("zones");
-    const loading = this.s.loading.zones || this.s.loading.wireless;
+    const loading = this.s.loading.zones || this.s.loading.wireless
+      || (this.s.plan.includes("wireless") && !this.s.reads.wireless);
     const cards = zones.items.map((z) => {
       const wireless = this._isWireless(z.item);
       const kind = this._zoneKind(z.item);
       const type = this._read("zones", z.item, "zone_type");
-      const typeText = type ? this._describe(zones.settings[0], this._value("zones", z.item, "zone_type")) : "…";
+      const typeText = type ? this._describe(zones.settings[0], this._value("zones", z.item, "zone_type")) : "Reading…";
+      // Icon only once the wireless read says what the zone is.
+      const known = !!this.s.reads.wireless;
       const changed = this._zoneChanged(z.item);
       const cls = "card" + (this.s.sel === z.item ? " sel" : "") + (changed ? " chg" : "");
       return `<button class="${cls}" data-action="sel" data-item="${z.item}" aria-pressed="${this.s.sel === z.item}">
-        <div style="display:flex;align-items:center;gap:10px"><span class="ico" title="${kind.label}">${this._kindIcon(kind)}</span>
+        <div style="display:flex;align-items:center;gap:10px"><span class="ico" title="${known ? kind.label : "reading"}">${known ? this._kindIcon(kind) : '<span class="spin md" aria-label="reading"></span>'}</span>
         <span class="muted grow">Zone ${z.item}</span>${changed ? '<span class="changed">CHANGED</span>' : ""}</div>
         <span style="font-size:15px;font-weight:500">${esc(z.title)}</span>
-        <div style="display:flex;flex-wrap:wrap;gap:6px"><span class="tag">${esc(typeText)}</span>${wireless ? '<span class="tag">Wireless</span>' : ""}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px"><span class="tag${type ? "" : " shimmer"}">${esc(typeText)}</span>${wireless ? '<span class="tag">Wireless</span>' : ""}</div>
       </button>`;
     }).join("");
     return `<div class="head"><h2>Zones</h2><span class="muted">${loading ? "Reading from the panel…" : "[001] type · [002] attributes · [804] wireless. Choose a zone."}</span></div>
@@ -389,7 +423,7 @@ class DscNeoPanel extends HTMLElement {
         ? `<div class="sep"><span style="display:flex;align-items:center;gap:8px;font-weight:500">${this._kindIcon(kind)}Wireless device</span>${wl.settings.map((s) => this._field("wireless", zone, s)).join("")}</div>`
         : `<div class="sep muted">Wired zone: no wireless settings.</div>`;
     return `<aside class="detail" aria-label="Zone details">
-      <div style="display:flex;align-items:center;gap:10px"><div class="grow"><div class="muted">Zone ${zone} · ${kind.label}</div>
+      <div style="display:flex;align-items:center;gap:10px"><div class="grow"><div class="muted">Zone ${zone} · ${this.s.reads.wireless ? kind.label : "reading…"}</div>
       <h2 style="margin:2px 0 0;font-size:19px;font-weight:500">${esc(item.title)}</h2></div>
       <button class="btn ghost" data-action="close" aria-label="Close zone details"><ha-icon icon="mdi:close"></ha-icon></button></div>
       ${zones.settings.map((s) => this._field("zones", zone, s)).join("")}
@@ -404,7 +438,10 @@ class DscNeoPanel extends HTMLElement {
       ? `<div class="banner warn" style="margin:0"><ha-icon icon="mdi:lock"></ha-icon> Shown only, never writable from HA: a wrong value here cuts HA off from the panel. Access codes are never read.</div>`
       : "";
     const cards = area.items.map((it) => {
-      if (!this.s.reads[areaName]) return `<div class="card"><span class="muted">${loading ? "Reading…" : "Not read yet."}</span></div>`;
+      if (!this.s.reads[areaName]) {
+        const queued = this.s.plan.includes(areaName);
+        return `<div class="card" style="flex-direction:row;align-items:center;gap:12px">${loading || queued ? '<span class="spin md"></span>' : ""}<span class="muted">${loading ? "Reading from the panel…" : queued ? "Waiting its turn: the areas are read one after the other." : "Not read yet."}</span></div>`;
+      }
       if (area.locked) {
         return `<div class="rows">${area.settings.map((s) => {
           const read = this._read(areaName, it.item, s.key);
@@ -426,7 +463,7 @@ class DscNeoPanel extends HTMLElement {
       ${info ? `<span class="muted"><span class="dot" style="background:${connected ? "var(--success-color,#43a047)" : "var(--error-color,#db4437)"}"></span>Panel ${connected ? "connected" : esc(info.connection_state)}</span>
       <span class="pill" style="background:${info.armed ? "rgba(255,152,0,.18)" : "rgba(67,160,71,.16)"}">${info.armed ? "Armed" : "Disarmed"}</span>` : ""}
       ${s.session ? `<span class="muted">${s.readAt ? "Read " + s.readAt.toLocaleTimeString() : ""}</span>
-      <button class="btn" data-action="reread" ${info?.armed || Object.keys(s.loading).length ? "disabled" : ""}><ha-icon icon="mdi:refresh"></ha-icon>Read from panel</button>
+      <button class="btn" data-action="reread" ${info?.armed || s.plan.length ? "disabled" : ""}><ha-icon icon="mdi:refresh"></ha-icon>Read from panel</button>
       <button class="btn ghost" data-action="end">End session</button>` : ""}</div>`;
     const error = s.error ? `<div class="banner err">${esc(s.error)}</div>` : "";
     const waitNote = info && !connected ? `<div class="wait" role="status"><span class="spin" aria-hidden="true"></span><span>
@@ -450,14 +487,32 @@ class DscNeoPanel extends HTMLElement {
       const tabs = ["zones", "keypads", "times", "communicator"].map((t) => {
         const area = this._area(t);
         const count = t === "zones" ? area.items.length : "";
-        return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">${esc(area.title)}</span>${area.locked ? '<ha-icon icon="mdi:lock" style="--mdc-icon-size:16px;color:var(--secondary-text-color)"></ha-icon>' : `<span class="muted">${count}</span>`}</button>`;
+        const busy = s.loading[t] || (t === "zones" && s.loading.wireless);
+        const queued = !busy && s.plan.includes(t) && !s.done.includes(t);
+        const status = busy ? '<span class="spin sm" aria-label="reading"></span>'
+          : queued ? '<span class="muted" aria-label="waiting">…</span>'
+            : area.locked ? '<ha-icon icon="mdi:lock" style="--mdc-icon-size:16px;color:var(--secondary-text-color)"></ha-icon>'
+              : `<span class="muted">${count}</span>`;
+        return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">${esc(area.title)}</span>${status}</button>`;
       }).join("");
       const content = s.tab === "zones" ? this._zonesTab() : this._itemsTab(s.tab);
       const detail = s.tab === "zones" && s.sel !== null ? this._detail() : "";
       const changes = this._changes();
       const review = s.review ? `<div class="review"><h2 style="margin:0;font-size:16px;font-weight:500">Review changes</h2>
         ${changes.length ? changes.map((c) => `<div class="change"><span style="flex:1 1 160px">${esc(c.where)}</span><span style="flex:2 1 260px" class="muted">${esc(c.what)}: ${esc(c.from)} → <span class="was" style="font-size:14px">${esc(c.to)}</span></span><button class="btn ghost" data-action="undo" data-k="${esc(c.k)}"><ha-icon icon="mdi:undo"></ha-icon>Undo</button></div>`).join("") : '<p class="muted" style="margin:0">No changes: everything matches the panel.</p>'}</div>` : "";
-      main = `${waitNote ? `<div style="margin:16px 24px 0">${waitNote}</div>` : ""}${info.armed ? '<div class="banner warn">The system is armed. Values are shown as last read; reading and changes are blocked until it is disarmed.</div>' : '<div class="banner info">Read-only session. Changes show in the bar below; saving to the panel comes in phase 2.</div>'}
+      const STEP_TITLES = { zones: "Zones", wireless: "Wireless devices", keypads: "Keypads", times: "System times", communicator: "Communicator" };
+      const now = s.plan.find((a) => !s.done.includes(a));
+      const progress = s.plan.length ? `<div class="progress" role="status" aria-live="polite">
+        <span style="font-size:14px"><b>Reading from the panel</b>, step ${s.done.length + 1} of ${s.plan.length}: ${esc(STEP_TITLES[now] || "")}. This takes about 20 seconds; the keypad stays silent.</span>
+        <div class="track"><span style="width:${Math.round((s.done.length / s.plan.length) * 100)}%"></span></div>
+        <div class="steps">${s.plan.map((a) => {
+          const done = s.done.includes(a);
+          const cls = done ? "step done" : a === now ? "step now" : "step";
+          const mark = done ? '<ha-icon icon="mdi:check-circle" style="--mdc-icon-size:16px;color:var(--success-color,#43a047)"></ha-icon>'
+            : a === now ? '<span class="spin sm"></span>' : '<ha-icon icon="mdi:circle-outline" style="--mdc-icon-size:16px"></ha-icon>';
+          return `<span class="${cls}">${mark}${esc(STEP_TITLES[a])}</span>`;
+        }).join("")}</div></div>` : "";
+      main = `${waitNote ? `<div style="margin:16px 24px 0">${waitNote}</div>` : ""}${progress}${info.armed ? '<div class="banner warn">The system is armed. Values are shown as last read; reading and changes are blocked until it is disarmed.</div>' : '<div class="banner info">Read-only session. Changes show in the bar below; saving to the panel comes in phase 2.</div>'}
         <div class="body grow"><div class="tabs" role="tablist" aria-label="Installer sections">${tabs}</div>
         <section class="content">${content}</section>${detail}</div>
         <div class="bar">${review}<div class="line"><span class="grow"><span class="was" style="font-size:14px;font-weight:700">${changes.length}</span> ${changes.length === 1 ? "change" : "changes"} not on the panel</span>
