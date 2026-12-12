@@ -28,6 +28,8 @@ in HA, and later (phase 2) made from HA. One area at a time, never "all settings
 | `[804][zone][003]` wireless "active while disarmed" | ✅ | `03` on zones 6 and 8 = **"Yes – 5s Delay"** (HSM2HOST V1.1 worksheet: list starts at `01` Not Active) |
 | `[804][zone][016]` wireless event counter | ✅ | `01` = `001` (range 001-002, default 002; HSM2HOST worksheet) |
 | `[804][zone]` (2-level) | ❌ no answer | only the 3-level option addresses answer |
+| `[002][zone]` zone attributes | ✅ | 2 bytes, option N = bit N-1 LSB first (zone 6 `ad 00` = 1, 3, 4, 6, 8: **confirmed at the keypad**) |
+| `[804][zone][001]` device options | ✅ | 2 bytes; byte 1 = options 1-8 (`09` = Alarm LED + Supervision); byte 2 (`24` on a PG4914) layout unknown |
 | `[851][452]`/`[453]` TL280 integration options | ✅ | bit fields, option N = bit N-1 (`0x14` = options 3 + 5) |
 | `[851][455]` integration server IP | ✅ | 4 bytes; a larger count returns the **following** sections too |
 | `[851][456]` integration port | ✅ | 2 bytes big-endian (`0C00` = 3072) |

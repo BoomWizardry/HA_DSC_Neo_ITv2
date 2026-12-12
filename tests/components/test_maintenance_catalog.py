@@ -61,6 +61,22 @@ def test_event_counter_shows_the_name_only():
     assert counter.describe(1) == "001 High sensitivity (one motion event)"
 
 
+def test_zone_6_attributes_match_the_keypad():
+    # Keypad [002][006] on 2026-12-12: 1, 3, 4, 6, 8 = Y, 9-16 = N; raw ad 00.
+    attributes = _setting("zone_attributes")
+    assert attributes.verified
+    assert attributes.decode(bytes([0xAD, 0x00])) == [1, 3, 4, 6, 8]
+    assert attributes.describe([1, 3, 4, 6, 8]) == (
+        "Bell Audible, Chime Function, Bypass Enabled, Swinger Shutdown, "
+        "Burglary Verification"
+    )
+
+
+def test_wireless_options_decode_only_the_first_byte():
+    options = _setting("wl_device_options")
+    assert options.decode(bytes([0x09, 0x24])) == [1, 4]
+
+
 def test_bits_are_lsb_first_one_byte_per_eight_options():
     attributes = _setting("zone_attributes")
     # byte 0 = options 1-8 (0x0d = 1, 3, 4), byte 1 = options 9-16 (0x02 = 10)
@@ -232,7 +248,9 @@ async def test_item_edits_appear_in_the_review(hass, mock_config_entry, panel):
         "Zone 6 Alice Slaapkamer 6, Active while disarmed: 03 Yes - 5s Delay → "
         "02 Yes - No Delay" in changes
     )
-    assert "Device options ⚠️: Alarm LED, Supervision → Supervision" in changes
+    assert "Device options (1-8; byte 2 shown raw) ⚠️: Alarm LED, Supervision → Supervision" in (
+        changes
+    )
     assert result["description_placeholders"]["count"] == "2"
 
 

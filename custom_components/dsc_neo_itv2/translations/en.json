@@ -401,8 +401,8 @@
         "description": "Read from the panel ({area}). Nothing is written.\n\n{table}\n\n{note}\n\nChange a value to see it in *Review changes*. ⚠️ = decoding not yet confirmed at the keypad.",
         "data": {
           "zone_type": "Zone type",
-          "zone_attributes": "Zone attributes ⚠️",
-          "wl_device_options": "Device options ⚠️",
+          "zone_attributes": "Zone attributes",
+          "wl_device_options": "Device options 1-8 ⚠️",
           "wl_disarm_activity": "Active while disarmed",
           "wl_event_counter": "Event counter",
           "fkey_1": "Function key 1",

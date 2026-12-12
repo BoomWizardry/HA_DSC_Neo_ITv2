@@ -54,17 +54,19 @@ ZONE_ATTRIBUTE_BITS: dict[int, str] = {
     12: "Fast Loop Response",
     13: "2-Way Audio Activation",
     14: "Hold Up Verification",
+    15: "Option 15",
+    16: "Option 16",
 }
 
+# Only options 1-8 (first byte) are decoded. On a PG4914 the second byte
+# read 0x24, which as options 9-16 would mean "24hr/Night" + "Fire
+# Alarm": not plausible for a PIR, so its layout is unknown and it is
+# shown raw only (2026-12-12).
 WIRELESS_OPTION_BITS: dict[int, str] = {
     1: "Alarm LED",
     2: "Reed Switch",
     3: "External Input On",
     4: "Supervision",
-    9: "Shock Accumulator",
-    11: "24hr/Night",
-    12: "Piezo Siren",
-    14: "Fire Alarm",
 }
 
 # PG guide: 11 settings. The HSM2HOST worksheet lists only 10 (with
@@ -120,8 +122,8 @@ class Setting:
             return None
         chunk = data[self.offset:self.offset + self.size]
         if self.kind == "bits":
-            # Option N = bit N-1, LSB first, one byte per 8 options (proven on
-            # [851][452]; for [002] and [804][001] still to confirm).
+            # Option N = bit N-1, LSB first, one byte per 8 options (confirmed
+            # at the keypad on [002] zone 6: 0xad 0x00 = 1, 3, 4, 6, 8).
             assert self.bits is not None
             return sorted(
                 n for n in self.bits
@@ -152,10 +154,10 @@ CATALOG: tuple[Setting, ...] = (
     # --- Zones -----------------------------------------------------------
     Setting("zone_type", "Zone type", "zones", lambda z: (1, z), "choice",
             choices=ZONE_TYPE_CHOICES, digits=3, verified=True, source="RM [001]"),
-    Setting("zone_attributes", "Zone attributes ⚠️", "zones", lambda z: (2, z), "bits",
-            size=2, bits=ZONE_ATTRIBUTE_BITS, source="RM [002]"),
+    Setting("zone_attributes", "Zone attributes", "zones", lambda z: (2, z), "bits",
+            size=2, bits=ZONE_ATTRIBUTE_BITS, verified=True, source="RM [002]"),
     # --- Wireless devices (per zone, via the PowerG receiver) -------------
-    Setting("wl_device_options", "Device options ⚠️", "wireless",
+    Setting("wl_device_options", "Device options (1-8; byte 2 shown raw) ⚠️", "wireless",
             lambda z: (804, z, 1), "bits", size=2, bits=WIRELESS_OPTION_BITS,
             source="HSM2HOST [804][zone][001]"),
     Setting("wl_disarm_activity", "Active while disarmed", "wireless",
