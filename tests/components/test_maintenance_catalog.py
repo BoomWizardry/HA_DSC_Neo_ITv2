@@ -191,3 +191,12 @@ def test_pgm_011_is_three_two_byte_values():
     raw = bytes([0x00, 0x01, 0x00, 0x02, 0x00, 0x03])
     assert [by_key[k].decode(raw) for k in
             ("pgm_follow_zone", "pgm_prox_user", "pgm_schedule")] == [1, 2, 3]
+
+
+def test_code_sections_are_all_never_read():
+    from custom_components.dsc_neo_itv2.maintenance_catalog import CODE_SECTIONS
+
+    assert len({c.key for c in CODE_SECTIONS}) == len(CODE_SECTIONS)
+    for c in CODE_SECTIONS:
+        assert any(c.address[: len(f)] == f for f in FORBIDDEN_SECTIONS), c.key
+        assert c.kind in ("hex", "digits")

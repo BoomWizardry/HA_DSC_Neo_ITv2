@@ -137,6 +137,11 @@ reporting, receivers, zone reporting), all read-only; see
 [e7-panel-maintenance.md Section 11](e7-panel-maintenance.md#11-phase-1d-every-installer-section-read-only).
 Settings marked ⚠️ are not yet compared with the keypad. A full read takes a few minutes.
 
+The **Codes** tab shows the sections that are never read otherwise (access codes, phone numbers,
+account codes, DLS/SA codes, TL280 integration ID and keys). It asks for the installer code again,
+refuses while debug logging is on, keeps values masked until tapped and clears them after
+2 minutes. They never go into a snapshot.
+
 An admin-only **DSC Panel** entry in HA's sidebar (shield icon), added when the integration
 loads. Start a read-only session with the installer code (empty = the stored code; the code is
 kept only for that page visit and never stored or logged). Tabs: **Zones** (cards; a click opens

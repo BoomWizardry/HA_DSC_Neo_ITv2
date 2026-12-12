@@ -4,7 +4,11 @@
 // session and is not kept in the page.
 
 const WS = "dsc_neo_itv2/panel/";
+// Revealed codes clear themselves after this long (never stored anywhere).
+const CODES_SHOW_MS = 120000;
+
 const TAB_ICONS = {
+  codes: "mdi:key-variant",
   zones: "mdi:door",
   keypads: "mdi:dialpad",
   times: "mdi:timer-outline",
@@ -155,6 +159,7 @@ class DscNeoPanel extends HTMLElement {
     this.shadowRoot.addEventListener("change", (e) => this._onChange(e));
     this.shadowRoot.addEventListener("input", (e) => {
       if (e.target.id === "code") this.s.code = e.target.value;
+      if (e.target.id === "revealCode") this._revealCode = e.target.value;
     });
   }
 
@@ -180,6 +185,7 @@ class DscNeoPanel extends HTMLElement {
 
   disconnectedCallback() {
     clearInterval(this._timer);
+    this._clearCodes(false);
     if (this.s.session) this._ws("end", { session_id: this.s.session }).catch(() => {});
     this.s.session = null;
   }
@@ -353,6 +359,7 @@ class DscNeoPanel extends HTMLElement {
   }
 
   async _end() {
+    this._clearCodes(false);
     const session = this.s.session;
     this.s.run++;
     Object.assign(this.s, {
@@ -453,6 +460,13 @@ class DscNeoPanel extends HTMLElement {
     else if (a === "review") { this.s.review = !this.s.review; this._render(); }
     else if (a === "discard") { this.s.edits = {}; this._render(); }
     else if (a === "snapshot") this._saveSnapshot();
+    else if (a === "reveal") this._revealCodes();
+    else if (a === "hidecodes") this._clearCodes(true);
+    else if (a === "showcode") {
+      const shown = this._codesShown || (this._codesShown = new Set());
+      if (shown.has(el.dataset.k)) shown.delete(el.dataset.k); else shown.add(el.dataset.k);
+      this._render();
+    }
     else if (a === "download") this._download(el.dataset.name);
     else if (a === "compare") this._compare();
     else if (a === "undo") { delete this.s.edits[el.dataset.k]; this._render(); }
@@ -603,6 +617,61 @@ class DscNeoPanel extends HTMLElement {
   }
 
 
+  // ------------------------------------------------------------- codes
+  // The never-read code sections. The installer code is typed again and
+  // checked by the panel; the values live only in this page object (not in
+  // this.s, the session, snapshots or compare), masked until tapped, and
+  // are wiped after CODES_SHOW_MS, on End session and when the page closes.
+
+  async _revealCodes() {
+    const code = (this._revealCode || "").trim();
+    this._revealCode = "";
+    if (!code) { this.s.codesError = "Type the installer code."; this._render(); return; }
+    this.s.codesBusy = true; this.s.codesError = ""; this._render();
+    try {
+      const res = await this._ws("reveal_codes", { session_id: this.s.session, code });
+      this._codes = res.codes;
+      this._codesShown = new Set();
+      this._codesUntil = new Date(Date.now() + CODES_SHOW_MS);
+      clearTimeout(this._codesTimer);
+      this._codesTimer = setTimeout(() => this._clearCodes(true), CODES_SHOW_MS);
+    } catch (err) {
+      this.s.codesError = err.message || String(err);
+    }
+    this.s.codesBusy = false;
+    this._render();
+  }
+
+  _clearCodes(render) {
+    clearTimeout(this._codesTimer);
+    this._codes = null; this._codesShown = null; this._codesUntil = null; this._revealCode = "";
+    if (render) this._render();
+  }
+
+  _codesTab() {
+    const s = this.s;
+    const head = `<h2 style="margin:0 0 4px;font-size:18px;font-weight:500">Codes (never read)</h2>
+      <p class="muted" style="margin:0 0 16px;line-height:1.5">Access codes, phone numbers, account codes, DLS/SA codes and the TL280 integration ID and keys. They are not part of the session, snapshots or compare. Showing them needs the installer code again; values stay masked until tapped and clear after ${CODES_SHOW_MS / 60000} minutes.</p>`;
+    if (!this._codes) {
+      return `${head}<div class="card" style="max-width:440px;min-height:0">
+        <label class="field">Installer code<input id="revealCode" type="password" autocomplete="off" placeholder="Type the installer code" value="${esc(this._revealCode || "")}"></label>
+        <span class="muted" style="font-size:12px">Checked by the panel. Not stored, not logged. Refused while debug logging is on.</span>
+        ${s.codesError ? `<div class="banner err" style="margin:0">${esc(s.codesError)}</div>` : ""}
+        <button class="btn pri" data-action="reveal" style="align-self:flex-start" ${s.info?.armed || s.plan.length || s.codesBusy ? "disabled" : ""}>${s.codesBusy ? "Checking…" : "Verify and show"}</button></div>`;
+    }
+    const shown = this._codesShown || new Set();
+    const rows = this._codes.map((c) => {
+      const open = shown.has(c.key);
+      const val = c.value === null ? '<span class="muted">no answer</span>'
+        : open ? `<span style="font-family:monospace;font-size:15px">${esc(c.value)}</span>`
+          : '<span class="muted" style="letter-spacing:2px">••••••</span>';
+      const btn = c.value === null ? "" : `<button class="btn ghost" data-action="showcode" data-k="${esc(c.key)}" aria-pressed="${open}"><ha-icon icon="${open ? "mdi:eye-off" : "mdi:eye"}"></ha-icon>${open ? "Hide" : "Show"}</button>`;
+      return `<div class="change"><span style="flex:1 1 200px">${esc(c.title)} <span class="muted" style="font-size:12px">${esc(c.source)}</span></span><span style="flex:1 1 160px">${val}</span>${btn}</div>`;
+    }).join("");
+    return `${head}<div class="banner warn" style="margin:0 0 12px">Shown until ${this._codesUntil.toLocaleTimeString()}. Do not screenshot or share this screen.</div>
+      ${rows}<div style="margin-top:12px"><button class="btn" data-action="hidecodes"><ha-icon icon="mdi:eye-off"></ha-icon>Hide all now</button></div>`;
+  }
+
   _snapshotsTab() {
     const s = this.s;
     const list = s.snapshots;
@@ -680,8 +749,11 @@ class DscNeoPanel extends HTMLElement {
       </div></div>`;
     } else {
       // Areas merged into another tab (wireless is shown inside the zone cards).
-      const tabNames = [...info.areas.filter((a) => !a.merged_into && a.items.length).map((a) => a.area), "snapshots"];
+      const tabNames = [...info.areas.filter((a) => !a.merged_into && a.items.length).map((a) => a.area), "snapshots", "codes"];
       const tabs = tabNames.map((t) => {
+        if (t === "codes") {
+          return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">Codes</span>${this._codes ? '<ha-icon icon="mdi:eye" style="--mdc-icon-size:16px;color:var(--warning-color,#ff9800)"></ha-icon>' : '<ha-icon icon="mdi:lock" style="--mdc-icon-size:16px;color:var(--secondary-text-color)"></ha-icon>'}</button>`;
+        }
         if (t === "snapshots") {
           const n = s.snapshots ? s.snapshots.length : "";
           return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}" style="margin-top:12px"><ha-icon icon="${TAB_ICONS[t]}"></ha-icon><span class="grow">Snapshots</span>${s.saving ? '<span class="spin sm"></span>' : `<span class="muted">${n}</span>`}</button>`;
@@ -697,7 +769,8 @@ class DscNeoPanel extends HTMLElement {
         return `<button class="tab ${s.tab === t ? "on" : ""}" data-action="tab" data-tab="${t}" role="tab" aria-selected="${s.tab === t}"><ha-icon icon="${area.icon || TAB_ICONS[t] || "mdi:cog-outline"}"></ha-icon><span class="grow">${esc(area.title)}</span>${status}</button>`;
       }).join("");
       const content = s.tab === "zones" ? this._zonesTab()
-        : s.tab === "snapshots" ? this._snapshotsTab() : this._itemsTab(s.tab);
+        : s.tab === "snapshots" ? this._snapshotsTab()
+          : s.tab === "codes" ? this._codesTab() : this._itemsTab(s.tab);
       const detail = s.tab === "zones" && s.sel !== null ? this._detail() : "";
       const changes = this._changes();
       const review = s.review ? `<div class="review"><h2 style="margin:0;font-size:16px;font-weight:500">Review changes</h2>

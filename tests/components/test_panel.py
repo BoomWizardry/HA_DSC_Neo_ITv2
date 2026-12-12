@@ -259,8 +259,8 @@ async def test_non_admins_are_refused(hass, hass_ws_client, panel, hass_read_onl
 async def test_there_is_no_write_command():
     commands = [c for c in vars(panel_mod) if c.startswith("ws_")]
     assert sorted(commands) == [
-        "ws_end", "ws_info", "ws_read", "ws_snapshot", "ws_snapshot_get",
-        "ws_snapshots", "ws_start",
+        "ws_end", "ws_info", "ws_read", "ws_reveal_codes", "ws_snapshot",
+        "ws_snapshot_get", "ws_snapshots", "ws_start",
     ]
 
 
@@ -441,3 +441,104 @@ async def test_pgm_attributes_get_names_for_the_pgm_type(hass, hass_ws_client, p
     attrs = res["items"]["1"]["pgm_attributes"]
     assert attrs["text"] == "True Output, Timed Output"
     assert attrs["names"] == {"1": "True Output", "2": "Timed Output", "3": "Code Required"}
+
+
+# --- Codes tab: never-read sections, shown on demand ------------------------
+
+CODE_ANSWERS = {
+    ((6, 1), 1): bytes([0x12, 0x34, 0x56, 0x78]),
+    ((301, 1), 1): bytes([0x01, 0x23, 0xFF, 0xFF]),
+}
+
+
+@pytest.fixture
+def code_panel(panel):
+    async def read_sections(_code, reads, **_kwargs):
+        return [CODE_ANSWERS.get(r, ANSWERS.get(r)) for r in reads]
+
+    panel.async_read_sections.side_effect = read_sections
+    return panel
+
+
+async def test_reveal_needs_the_code_typed_again(hass, hass_ws_client, code_panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    before = code_panel.async_read_sections.await_count
+
+    msg = await _call(client, "reveal_codes", session_id=session, code="  ")
+
+    assert msg["error"]["code"] == "installer_code_needed"
+    assert code_panel.async_read_sections.await_count == before
+
+
+async def test_reveal_reads_the_code_sections_with_the_typed_code(
+    hass, hass_ws_client, code_panel,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client, code="4321")
+
+    msg = await _call(client, "reveal_codes", session_id=session, code="9999")
+
+    assert msg["success"], msg
+    args = code_panel.async_read_sections.await_args.args
+    assert args[0] == "9999"
+    assert [r[0] for r in args[1]] == [c.address for c in panel_mod.CODE_SECTIONS]
+    codes = {c["key"]: c["value"] for c in msg["result"]["codes"]}
+    assert codes["installer_code"] == "12345678"
+    assert codes["phone_1"] == "0123"          # F padding cut
+    assert codes["master_code"] is None        # no answer
+
+
+async def test_a_wrong_code_reveals_nothing(hass, hass_ws_client, code_panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    code_panel.async_read_sections.side_effect = RuntimeError("no_answer")
+
+    msg = await _call(client, "reveal_codes", session_id=session, code="0000")
+
+    assert msg["error"]["code"] == "no_answer"
+
+
+async def test_reveal_needs_a_session(hass, hass_ws_client, code_panel):
+    client = await hass_ws_client(hass)
+
+    msg = await _call(client, "reveal_codes", session_id="nope", code="1234")
+
+    assert msg["error"]["code"] == "no_session"
+    code_panel.async_read_sections.assert_not_called()
+
+
+@pytest.mark.parametrize("logger", [
+    "custom_components.dsc_neo_itv2", "homeassistant.components.websocket_api",
+])
+async def test_reveal_refused_while_debug_logging(hass, hass_ws_client, code_panel, logger):
+    import logging
+
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    before = code_panel.async_read_sections.await_count
+    log = logging.getLogger(logger)
+    old = log.level
+    log.setLevel(logging.DEBUG)
+    try:
+        msg = await _call(client, "reveal_codes", session_id=session, code="1234")
+    finally:
+        log.setLevel(old)
+
+    assert msg["error"]["code"] == "debug_logging"
+    assert code_panel.async_read_sections.await_count == before
+
+
+async def test_revealed_codes_stay_out_of_session_and_snapshot(
+    hass, hass_ws_client, code_panel, snap_dir,
+):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    assert (await _call(client, "reveal_codes", session_id=session, code="9999"))["success"]
+
+    stored = json.dumps(hass.data[panel_mod._DATA_SESSIONS][session], default=str)
+    assert "12345678" not in stored and "9999" not in stored
+    msg = await _call(client, "snapshot", session_id=session)
+    assert msg["success"], msg
+    content = next(snap_dir.iterdir()).read_text("utf-8")
+    assert "12345678" not in content and "0123" not in content

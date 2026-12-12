@@ -94,6 +94,56 @@ FORBIDDEN_SECTIONS: tuple[tuple[int, ...], ...] = (
     (851, 700), (851, 701),                 # Type 2 integration keys
 )
 
+
+@dataclass(frozen=True)
+class CodeSection:
+    """A never-read section that the page can reveal on demand (masked).
+
+    ``digits``: decimal digits padded with F (phone numbers, account codes):
+    trailing F's are cut. ``hex``: shown as all hex digits. Never part of a
+    session, a snapshot or a log; read only by ``panel/reveal_codes``.
+    """
+
+    key: str
+    title: str
+    address: tuple[int, ...]
+    kind: str
+    source: str
+
+
+CODE_SECTIONS: tuple[CodeSection, ...] = (
+    CodeSection("installer_code", "Installer code", (6, 1), "hex", "[006][001]"),
+    CodeSection("master_code", "Master code", (6, 2), "hex", "[006][002]"),
+    CodeSection("maintenance_code", "Maintenance code", (6, 3), "hex", "[006][003]"),
+    *(CodeSection(f"phone_{n}", f"Phone number {n}", (301, n), "digits", f"[301][00{n}]")
+      for n in range(1, 5)),
+    CodeSection("account_system", "System account code", (310, 0), "digits", "[310][000]"),
+    CodeSection("account_partition_1", "Partition 1 account code", (310, 1), "digits",
+                "[310][001]"),
+    CodeSection("dls_phone", "PSTN DLS phone number", (402,), "digits", "[402]"),
+    CodeSection("dls_access_code", "DLS access code", (403,), "hex", "[403]"),
+    CodeSection("dls_panel_id", "DLS/SA panel ID", (404,), "hex", "[404]"),
+    CodeSection("sa_access_code", "SA access code", (407,), "hex", "[407]"),
+    CodeSection("tl280_integration_id", "TL280 integration ID", (851, 422), "hex",
+                "TL280 [851][422]"),
+    CodeSection("tl280_group1_code", "TL280 integration access code 1", (851, 423), "hex",
+                "TL280 [851][423]"),
+    CodeSection("tl280_group2_code", "TL280 integration access code 2", (851, 450), "hex",
+                "TL280 [851][450]"),
+    CodeSection("tl280_type2_key_1", "TL280 Type 2 key 1", (851, 700), "hex",
+                "TL280 [851][700]"),
+    CodeSection("tl280_type2_key_2", "TL280 Type 2 key 2", (851, 701), "hex",
+                "TL280 [851][701]"),
+)
+
+
+def code_text(section: CodeSection, raw: bytes | None) -> str | None:
+    """Digits of a code section as the keypad shows them (None = no answer)."""
+    if not raw:
+        return None
+    text = raw.hex().upper()
+    return text.rstrip("F") if section.kind == "digits" else text
+
 ZONE_TYPE_CHOICES: dict[int, str] = {
     int(v): zone_type_label(int(v))[4:] for v in ZoneDefinition
 }

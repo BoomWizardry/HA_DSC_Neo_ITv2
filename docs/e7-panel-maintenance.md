@@ -214,6 +214,18 @@ difference.
 
 | `wl_zone_eol` (External input wiring, `[804][zone][002]`) | Wireless motion sensors (no Reed Switch) | 2026-12-12 | For contacts with an external terminal; a PIR has none | Full read 2026-12-12: every PIR answered `01` (Single EOL) |
 
+**Codes tab (user decision 2026-12-12).** These sections stay out of every session read,
+snapshot and compare, but the page's **Codes** tab can show them on demand
+(`panel/reveal_codes`, list `CODE_SECTIONS` in `maintenance_catalog.py`; a test keeps it inside
+`FORBIDDEN_SECTIONS`). Safeguards: an open session of the same admin user; the installer code
+**typed again** (the stored code is never used) and checked by the panel when it opens the
+installer session; refused while debug logging is on for the integration or the websocket API
+(either would write the values to HA's log); the answer is sent once and not kept in the
+session, snapshots or logs (one INFO line without values); on the page the values live outside
+the page state, stay masked until tapped and are wiped after 2 minutes, on End session and when
+the page closes. Recommendation recorded: not reading codes at all is safer; the user chose the
+gated view.
+
 ### Not read on this panel
 
 Settings from the manuals that this panel does not have (or that only apply to devices not

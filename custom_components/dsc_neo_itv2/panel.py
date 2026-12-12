@@ -4,7 +4,9 @@ Read-only towards the panel: there is no write command. The only file
 written is a snapshot (JSON of the values read, no codes) in HA's config. All commands are admin only. The
 installer code is kept in memory for the websocket connection that started
 the session (removed when the page closes or the connection drops); it is
-never stored, logged or sent back.
+never stored, logged or sent back. The Codes tab (``panel/reveal_codes``)
+reads the never-read code sections only on demand, with the installer code
+typed again, and keeps nothing.
 """
 from __future__ import annotations
 
@@ -27,10 +29,12 @@ from .maintenance import zone_title
 from .maintenance_catalog import (
     AREA_BY_KEY,
     AREA_TITLES,
+    CODE_SECTIONS,
     FORBIDDEN_SECTIONS,
     LOCKED_AREAS,
     PAGE_AREAS,
     Setting,
+    code_text,
     hidden_keys,
     reads_for,
     settings_for,
@@ -66,7 +70,29 @@ ERRORS = {
     "no_session": "The session has ended. Start a new one.",
     "not_found": "The DSC integration is not loaded.",
     "bad_name": "Unknown snapshot.",
+    "debug_logging": "Debug logging is on for the DSC integration or the websocket API: "
+    "it would write the codes to Home Assistant's log. Set it back to warning first.",
 }
+
+# Loggers that would record the codes at debug level (raw panel messages, or
+# the websocket result). Revealing codes is refused while any is at debug.
+_CODE_LEAK_LOGGERS = (
+    "custom_components.dsc_neo_itv2",
+    "custom_components.dsc_neo_itv2.coordinator",
+    "custom_components.dsc_neo_itv2.panel",
+    "custom_components.dsc_neo_itv2.dsc_itv2",
+    "custom_components.dsc_neo_itv2.dsc_itv2.session",
+    "custom_components.dsc_neo_itv2.dsc_itv2.server",
+    "homeassistant.components.websocket_api",
+    "homeassistant.components.websocket_api.connection",
+    "homeassistant.components.websocket_api.http",
+    "homeassistant.components.websocket_api.http.connection",
+)
+
+
+def _debug_logging_on() -> bool:
+    return any(logging.getLogger(name).isEnabledFor(logging.DEBUG)
+               for name in _CODE_LEAK_LOGGERS)
 
 
 # ---------------------------------------------------------------------------
@@ -443,6 +469,51 @@ async def ws_snapshot_get(hass: HomeAssistant, connection: websocket_api.ActiveC
 
 
 @websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/panel/reveal_codes",
+    vol.Required("session_id"): str,
+    vol.Required("code"): str,
+})
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_reveal_codes(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+                          msg: dict[str, Any]) -> None:
+    """Read the never-read code sections, for this answer only.
+
+    Needs an open session of the same user and the installer code typed
+    again (never the stored one): the panel checks it when it opens the
+    installer session. The values are only sent back: not kept in the
+    session, not in snapshots, not logged. Refused while debug logging is on.
+    """
+    session = _sessions(hass).get(msg["session_id"])
+    user_id = connection.user.id if connection.user else None
+    if session is None or session["user_id"] != user_id:
+        _error(connection, msg["id"], "no_session")
+        return
+    code = msg["code"].strip()
+    if not code:
+        _error(connection, msg["id"], "installer_code_needed")
+        return
+    if _debug_logging_on():
+        _error(connection, msg["id"], "debug_logging")
+        return
+    _entry, coordinator = _coordinator(hass, session["entry_id"])
+    if coordinator is None:
+        _error(connection, msg["id"], "not_found")
+        return
+    reads = [(c.address, 1) for c in CODE_SECTIONS]
+    try:
+        data = await coordinator.async_read_sections(code, reads)
+    except RuntimeError as err:
+        _error(connection, msg["id"], _runtime_code(err))
+        return
+    _LOGGER.info("Code sections revealed on the DSC Panel page (values not logged)")
+    connection.send_result(msg["id"], {"codes": [
+        {"key": c.key, "title": c.title, "source": c.source, "value": code_text(c, raw)}
+        for c, raw in zip(CODE_SECTIONS, data, strict=False)
+    ]})
+
+
+@websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/panel/end",
     vol.Required("session_id"): str,
 })
@@ -460,7 +531,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     if hass.data.get(_DATA_WS):
         return
     for command in (ws_info, ws_start, ws_read, ws_snapshot, ws_snapshots,
-                    ws_snapshot_get, ws_end):
+                    ws_snapshot_get, ws_reveal_codes, ws_end):
         websocket_api.async_register_command(hass, command)
     hass.data[_DATA_WS] = True
 
