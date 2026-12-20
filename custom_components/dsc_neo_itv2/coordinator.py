@@ -1467,7 +1467,7 @@ class DscNeoCoordinator:
                 await asyncio.sleep(0.05)
 
         # --- Partition-zone assignment bitmap: [200 + partition][byteIdx]
-        #     Each byte covers 8 zones (MSB-first). For HS2032 with 32 zones
+        #     Each byte covers 8 zones (LSB-first). For HS2032 with 32 zones
         #     we need 4 byte reads per partition (sections [201][001..004],
         #     [202][001..004], ..., [208][001..004]).
         bytes_per_partition = (max_zones + 7) // 8
@@ -2089,7 +2089,7 @@ class DscNeoCoordinator:
         Section [001][N]         -> zone N's type byte (0 = NullZone = disabled)
         Section [200][1]         -> enabled-partition bitmap (LSB = partition 1)
         Section [200+P][byteIdx] -> partition P's zone-assignment bitmap chunk
-                                    (8 zones per byte, MSB-first; byteIdx is
+                                    (8 zones per byte, LSB-first; byteIdx is
                                     1-based).
         """
         if self._section_capture is not None:
@@ -2152,7 +2152,7 @@ class DscNeoCoordinator:
             )
         elif 201 <= primary <= 208 and index > 0:
             partition_no = primary - 200
-            # byteIdx is 1-based in the section address; bit 0x80 maps to
+            # byteIdx is 1-based in the section address; bit 0x01 maps to
             # the first zone in that group of 8.
             existing = set(self.zone_partition_assignment.get(partition_no, []))
             base_zone = (index - 1) * 8 + 1
@@ -2160,7 +2160,7 @@ class DscNeoCoordinator:
                 zone_no = base_zone + bit
                 if zone_no > self.max_zones and self.max_zones:
                     break
-                if value & (0x80 >> bit):
+                if value & (1 << bit):
                     existing.add(zone_no)
             self.zone_partition_assignment[partition_no] = sorted(existing)
             _LOGGER.debug(
