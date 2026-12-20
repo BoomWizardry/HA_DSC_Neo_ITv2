@@ -205,6 +205,8 @@ class DscNeoPanel extends HTMLElement {
     this._clearUnlocked(false);
     if (this.s.session) this._ws("end", { session_id: this.s.session }).catch(() => {});
     this.s.session = null;
+    this.s.run++;
+    this.s.queue = [];
   }
 
   _ws(cmd, data = {}) {
@@ -240,6 +242,12 @@ class DscNeoPanel extends HTMLElement {
     try {
       const res = await this._ws("start", { entry_id: this.s.info.entry_id, code: this.s.code });
       this.s.session = res.session_id;
+      this._explicit = new Set();
+      this._readErrors = {};
+      this.s.failed = [];
+      this.s.readTimes = {};
+      Object.assign(this.s, { loading: {}, queue: [], plan: [], done: [] });
+      this.s.run++;
       this.s.code = "";
       this.s.busy = false;
       this.s.reads = {};
@@ -274,6 +282,7 @@ class DscNeoPanel extends HTMLElement {
       if (run !== this.s.run || session !== this.s.session) return;
       this.s.reads[area] = res.items;
       this.s.readTimes[area] = new Date(res.read_at);
+      delete this._readErrors[area];
       this.s.failed = this.s.failed.filter((a) => a !== area);
       // Users / Modules: the panel tells which items exist (item list).
       if (res.item_list) {
@@ -292,12 +301,18 @@ class DscNeoPanel extends HTMLElement {
       for (const key of Object.keys(this.s.edits)) {
         if (key.startsWith(area + "|")) delete this.s.edits[key];
       }
-      if (!this.s.failed.length) this.s.error = "";
+
     } catch (err) {
       if (run !== this.s.run || session !== this.s.session) return;
-      this.s.error = err.message || String(err);
-      this.s.failed.push(area);
-      if (err.code === "no_session") this.s.session = null;
+      const reason = err?.message || err?.code || "No response from Home Assistant";
+      this._readErrors[area] = reason;
+      if (!this.s.failed.includes(area)) this.s.failed.push(area);
+      if (err?.code === "no_session") {
+        this._end();
+        this.s.error = reason;
+        this._render();
+        return;
+      }
     }
     delete this.s.loading[area];
     this._render();
@@ -321,6 +336,9 @@ class DscNeoPanel extends HTMLElement {
   }
 
   _openTab(tab) {
+    // Drop pending automatic reads for abandoned tabs. Never interrupt a
+    // running request or discard an explicit refresh.
+    this.s.queue = this.s.queue.filter(a => this._explicit?.has(a));
     this.s.tab = tab; this._render();
     if (tab === "status") { this._loadStatus(); return; }
     if (this._area(tab) && !MASTER_AREAS.includes(tab)) this._enqueue(this._parts(tab), false);
@@ -328,10 +346,13 @@ class DscNeoPanel extends HTMLElement {
 
   _enqueue(areas, force) {
     const s = this.s;
-    if (!s.session || s.info?.armed) return;
+    if (!s.session || s.info?.armed || s.info?.connection_state !== "connected" || s.plan.length || s.saving) return;
     for (const a of areas) {
-      if (s.queue.includes(a) || s.loading[a] || s.plan.includes(a)) continue;
-      if (!force && s.reads[a]) continue;
+      if (s.loading[a] || s.plan.includes(a)) continue;
+      if (force && s.queue.includes(a)) this._explicit.add(a);
+      if (s.queue.includes(a)) continue;
+      if (!force && (s.reads[a] || s.failed.includes(a))) continue;
+      if (force) this._explicit.add(a);
       s.queue.push(a);
     }
     this._render();
@@ -341,12 +362,39 @@ class DscNeoPanel extends HTMLElement {
   async _pump() {
     this._pumping = true;
     const run = this.s.run;
-    while (this.s.queue.length && this.s.session && run === this.s.run && !this.s.plan.length) {
-      const area = this.s.queue.shift();
-      await this._readArea(area, run);
+    try {
+      while (this.s.queue.length && this.s.session && run === this.s.run && !this.s.plan.length) {
+        if (this.s.info?.armed || this.s.info?.connection_state !== "connected") {
+          this.s.queue = [];
+          this._explicit.clear();
+          break;
+        }
+        const area = this.s.queue.shift();
+        this._explicit.delete(area);
+        await this._readArea(area, run);
+      }
+    } finally {
+      this._pumping = false;
+      this._render();
+      if (this.s.session && this.s.queue.length && run !== this.s.run && !this.s.plan.length) this._pump();
     }
-    this._pumping = false;
-    this._render();
+  }
+
+  _readNotice(tab) {
+    const s = this.s;
+    if (!this._area(tab) || MASTER_AREAS.includes(tab)) return "";
+    const parts = this._parts(tab);
+    if (!parts.length) return "";
+    const busy = parts.some(a => s.loading[a] || s.queue.includes(a));
+    const errors = parts.filter(a => this._readErrors?.[a]).map(a =>
+      `<div role="alert" class="banner err"><b>${esc(this._area(a).title)}</b> — ${esc(this._readErrors[a])}</div>`).join("");
+    const dates = parts.filter(a => s.readTimes[a]).map(a =>
+      esc(this._area(a).title) + " " + esc(s.readTimes[a].toLocaleTimeString()));
+    const missing = parts.filter(a => !s.reads[a] || this._readErrors?.[a]);
+    const disabled = busy || s.plan.length || s.saving || s.info.armed || s.info.connection_state !== "connected";
+    const button = missing.length || tab === "zones"
+      ? `<button class="btn" data-action="${missing.length ? "retryarea" : "rereadtab"}" data-tab="${esc(tab)}" ${disabled ? "disabled" : ""}>${missing.length ? "Read missing sections" : "Read again"}</button>` : "";
+    return errors + `<div class="row"><span class="muted grow">${dates.length ? "Last read · " + dates.join(" · ") : ""}</span>${button}</div>`;
   }
 
   async _readUsers(area = "users") {
@@ -787,6 +835,10 @@ class DscNeoPanel extends HTMLElement {
     else if (a === "snapshot") this._saveSnapshot();
     else if (a === "reveal") this._revealCodes();
     else if (a === "readusers") this._readUsers(el.dataset.area || "users");
+    else if (a === "retryarea") {
+      const parts = this._parts(el.dataset.tab).filter(k => !this.s.reads[k] || this._readErrors?.[k]);
+      this._enqueue(parts, true);
+    }
     else if (a === "rereadtab") this._enqueue(this._parts(el.dataset.tab), true);
     else if (a === "details") this._loadDetails();
     else if (a === "status") this._loadStatus();
@@ -887,22 +939,23 @@ class DscNeoPanel extends HTMLElement {
 
   _zonesTab() {
     const zones = this._area("zones");
-    const loading = this.s.loading.zones || this.s.loading.wireless
-      || (this.s.plan.includes("wireless") && !this.s.reads.wireless);
+    const pending = a => this.s.loading[a] || this.s.queue.includes(a)
+      || (this.s.plan.includes(a) && !this.s.done.includes(a));
+    const loading = this._parts("zones").some(pending);
     const cards = zones.items.map((z) => {
       const wireless = this._isWireless(z.item);
       const kind = this._zoneKind(z.item);
       const type = this._read("zones", z.item, "zone_type");
-      const typeText = type ? this._describe(zones.settings[0], this._value("zones", z.item, "zone_type")) : "Reading…";
+      const typeText = type ? this._describe(zones.settings[0], this._value("zones", z.item, "zone_type")) : pending("zones") ? "Reading…" : "Unavailable";
       // Icon only once the wireless read says what the zone is.
       const known = !!this.s.reads.wireless;
       const changed = this._zoneChanged(z.item);
       const cls = "card" + (this.s.sel === z.item ? " sel" : "") + (changed ? " chg" : "");
       return `<button class="${cls}" data-action="sel" data-item="${z.item}" aria-pressed="${this.s.sel === z.item}">
-        <div style="display:flex;align-items:center;gap:10px"><span class="ico" title="${known ? kind.label : "reading"}">${known ? this._kindIcon(kind) : '<span class="spin md" aria-label="reading"></span>'}</span>
+        <div style="display:flex;align-items:center;gap:10px"><span class="ico" title="${known ? kind.label : pending("wireless") ? "reading" : "Unavailable"}">${known ? this._kindIcon(kind) : pending("wireless") ? '<span class="spin md" aria-label="reading"></span>' : "—"}</span>
         <span class="muted grow">Zone ${z.item}</span>${changed ? '<span class="changed">CHANGED</span>' : ""}</div>
         <span style="font-size:15px;font-weight:500">${esc(z.title)}</span>
-        <div style="display:flex;flex-wrap:wrap;gap:6px"><span class="tag${type ? "" : " shimmer"}">${esc(typeText)}</span>${wireless ? '<span class="tag">Wireless</span>' : ""}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px"><span class="tag${type || !pending("zones") ? "" : " shimmer"}">${esc(typeText)}</span>${wireless ? '<span class="tag">Wireless</span>' : ""}</div>
       </button>`;
     }).join("");
     return `<div class="head"><h2>Zones</h2><span class="muted">${loading ? "Reading from the panel…" : "[001] type · [002] attributes · [804] wireless. Choose a zone."}</span></div>
@@ -1036,7 +1089,7 @@ class DscNeoPanel extends HTMLElement {
           const opened = this._unlocked?.name === f.name ? `<div style="flex:1 1 100%"><div class="banner warn" style="margin:0 0 8px">Shown until ${this._unlockUntil.toLocaleTimeString()}. Do not screenshot or share this screen.</div>${this._codeRows(this._unlocked.codes, this._unlockShown || new Set(), "showsnapcode")}<div style="margin-top:8px"><button class="btn" data-action="hideunlocked"><ha-icon icon="mdi:eye-off"></ha-icon>Hide all now</button></div></div>` : "";
           return `<div class="row" style="align-items:center;flex-wrap:wrap"><span style="flex:1 1 200px">${esc(fmt(f.name))}${lock}${f.name === s.saved ? ' <span class="changed" style="color:var(--success-color,#43a047)">NEW</span>' : ""}</span><span class="muted" style="flex:1 1 220px">${esc(f.name)} · ${(f.size / 1024).toFixed(1)} kB</span>${confirm}${unlockForm}${opened}</div>`;
         }).join("");
-    const busy = s.plan.length > 0 || s.saving || s.info?.armed;
+    const busy = s.plan.length > 0 || s.saving || s.info?.armed || this._pumping;
     const names = (list || []).map((f) => f.name);
     const readAll = this._areaOrder().every((x) => x in s.reads);
     const cmpA = s.cmpA || names[0] || "";
@@ -1086,7 +1139,7 @@ class DscNeoPanel extends HTMLElement {
       ${info ? `<span class="muted"><span class="dot" style="background:${connected ? "var(--success-color,#43a047)" : "var(--error-color,#db4437)"}"></span>Panel ${connected ? "connected" : esc(info.connection_state)}</span>
       <span class="pill" style="background:${info.armed ? "rgba(255,152,0,.18)" : "rgba(67,160,71,.16)"}">${info.armed ? "Armed" : "Disarmed"}</span>` : ""}
       ${s.session ? `<span class="muted">${s.readAt ? "Read " + s.readAt.toLocaleTimeString() : ""}</span>
-      <button class="btn" data-action="reread" ${info?.armed || s.plan.length ? "disabled" : ""}><ha-icon icon="mdi:refresh"></ha-icon>Read from panel</button>
+      <button class="btn" data-action="reread" ${info?.armed || s.plan.length || this._pumping || s.saving ? "disabled" : ""}><ha-icon icon="mdi:refresh"></ha-icon>Read from panel</button>
       <button class="btn ghost" data-action="end">End session</button>` : ""}</div>`;
     const error = (window.__dscNeoPanelStale ? '<div class="banner warn">A new version of this page is installed. Reload the page (F5) to use it.</div>' : "")
       + (s.error ? `<div class="banner err">${esc(s.error)}</div>` : "");
@@ -1143,7 +1196,7 @@ class DscNeoPanel extends HTMLElement {
       const progress = this._progress(tabNames);
       main = `${waitNote ? `<div style="margin:16px 24px 0">${waitNote}</div>` : ""}${progress}${info.armed ? '<div class="banner warn">The system is armed. Values are shown as last read; reading and changes are blocked until it is disarmed.</div>' : '<div class="banner info">Read-only session. Changes show in the bar below; saving to the panel comes in phase 2.</div>'}
         <div class="body grow"><div class="tabs" role="tablist" aria-label="Installer sections">${tabs}</div>
-        <section class="content">${content}</section>${detail}</div>
+        <section class="content">${this._readNotice(s.tab)}${content}</section>${detail}</div>
         <div class="bar">${review}<div class="line"><span class="grow"><span class="was" style="font-size:14px;font-weight:700">${changes.length}</span> ${changes.length === 1 ? "change" : "changes"} not on the panel</span>
         <button class="btn" data-action="review">${s.review ? "Hide review" : "Review changes"}</button>
         <button class="btn ghost" data-action="discard" ${changes.length ? "" : "disabled"}>Discard all</button>
