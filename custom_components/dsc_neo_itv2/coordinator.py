@@ -499,10 +499,10 @@ class DscNeoCoordinator:
         Never writes (ConfigurationEnter with read_write=0).
         """
         results: list[bytes | None] = []
-        self._section_capture = []
-        self._response_capture = []
-        try:
-            async with self._bypass_lock:
+        async with self._bypass_lock:
+            self._section_capture = []
+            self._response_capture = []
+            try:
                 conn = self._require_connected()
                 loop = asyncio.get_running_loop()
                 pause = CONFIG_SESSION_GAP - (time.monotonic() - self._last_config_exit)
@@ -539,11 +539,11 @@ class DscNeoCoordinator:
                             command_sequence=0, partition=1,
                         ))
                     self._last_config_exit = time.monotonic()
-            return results, list(self._section_capture), list(self._response_capture)
-        finally:
-            self._last_session_codes = list(self._response_capture or [])
-            self._section_capture = None
-            self._response_capture = None
+                return results, list(self._section_capture), list(self._response_capture)
+            finally:
+                self._last_session_codes = list(self._response_capture or [])
+                self._section_capture = None
+                self._response_capture = None
 
     async def _config_requests_session(
         self,
@@ -568,11 +568,11 @@ class DscNeoCoordinator:
         read ([001][001]) goes first: no answer to it raises
         ``RuntimeError("no_answer")`` (wrong installer code). Never writes.
         """
-        self._section_capture = []
-        self._response_capture = []
         results: list[Any] = []
-        try:
-            async with self._bypass_lock:
+        async with self._bypass_lock:
+            self._section_capture = []
+            self._response_capture = []
+            try:
                 conn = self._require_connected()
                 loop = asyncio.get_running_loop()
                 pause = CONFIG_SESSION_GAP - (time.monotonic() - self._last_config_exit)
@@ -615,13 +615,13 @@ class DscNeoCoordinator:
                             command_sequence=0, partition=1,
                         ))
                     self._last_config_exit = time.monotonic()
-            if callable(requests):
-                return results
-            return results + [None] * (len(requests) - len(results))
-        finally:
-            self._last_session_codes = list(self._response_capture or [])
-            self._section_capture = None
-            self._response_capture = None
+                if callable(requests):
+                    return results
+                return results + [None] * (len(requests) - len(results))
+            finally:
+                self._last_session_codes = list(self._response_capture or [])
+                self._section_capture = None
+                self._response_capture = None
 
     async def _control_read(self, conn: Any, control: asyncio.Future[bytes],
                             timeout: float) -> None:
