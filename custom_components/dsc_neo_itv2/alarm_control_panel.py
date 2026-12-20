@@ -51,7 +51,10 @@ async def async_setup_entry(
     @callback
     def _add_missing() -> None:
         new = []
-        for n in sorted(coordinator.partitions):
+        # Cached membership survives the handshake clearing live state.
+        known = set(coordinator.partitions)
+        known.update(n for n, enabled in coordinator.partition_enabled.items() if enabled)
+        for n in sorted(known):
             if n in added:
                 continue
             if not coordinator.is_partition_enabled(n):
@@ -79,6 +82,8 @@ async def async_setup_entry(
             hass, f"{SIGNAL_CONNECTION_UPDATE}_{entry.entry_id}", _add_missing,
         )
     )
+    # A connection signal may already have fired before platform setup.
+    _add_missing()
 
 
 class DscNeoPartitionEntity(AlarmControlPanelEntity):
@@ -131,13 +136,7 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
     def alarm_state(self) -> AlarmControlPanelState | None:
         part = self._coordinator.partitions.get(self.partition_number)
         if part is None:
-            # No partition data yet. If we're connected, the panel
-            # simply hasn't broadcast its status yet: assume disarmed
-            # rather than showing "Unknown" in the UI. Once a real
-            # ModulePartitionStatus or arming notification arrives,
-            # this branch stops being reached.
-            if self._coordinator.connection_state == CONN_STATE_CONNECTED:
-                return AlarmControlPanelState.DISARMED
+            # A connected transport alone cannot establish disarmed status.
             return None
         if part.is_in_alarm:
             return AlarmControlPanelState.TRIGGERED
@@ -159,7 +158,9 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
             ):
                 return AlarmControlPanelState.ARMED_NIGHT
             return AlarmControlPanelState.ARMED_AWAY
-        return AlarmControlPanelState.DISARMED
+        if part.arm_state_received:
+            return AlarmControlPanelState.DISARMED
+        return None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
