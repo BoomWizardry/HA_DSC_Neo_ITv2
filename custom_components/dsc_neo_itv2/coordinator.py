@@ -264,6 +264,7 @@ class DscNeoCoordinator:
         self._probe_capture: list[dict[str, Any]] | None = None
 
         self.zones: dict[int, ZoneState] = {}
+        self._zone_snapshots: set[int] = set()
         self.partitions: dict[int, PartitionState] = {}
         self.zone_labels: dict[int, str] = {}
         self.partition_labels: dict[int, str] = {}
@@ -1208,30 +1209,64 @@ class DscNeoCoordinator:
             raise
 
     async def _refresh_partition_snapshots(self, conn: ITv2Connection) -> None:
-        """Read only enabled partitions, on the connection that started this task."""
+        """Retry missing startup data once, then reconcile known partitions."""
+        await self._initial_state_pull(conn)
+        retry = True
         seq = 32
         while self._active_conn is conn and conn.is_open:
-            await asyncio.sleep(60)
-            if not self.has_panel_config:
+            await asyncio.sleep(5 if retry else 60)
+            if self._active_conn is not conn or not conn.is_open:
+                return
+            if self._bypass_lock.locked():
                 continue
-            for number in range(1, 9):
-                if self._active_conn is not conn or not conn.is_open:
-                    return
-                if self._bypass_lock.locked():
-                    break
-                if not self.partition_enabled.get(number, False):
+            seq = await self._refresh_status_pass(conn, seq, retry=retry)
+            retry = False
+
+    async def _refresh_status_pass(
+        self, conn: ITv2Connection, seq: int, *, retry: bool,
+    ) -> int:
+        """Reserve sequence 66 for zone recovery and 32..63 for partition reads."""
+        def ready() -> bool:
+            return self._active_conn is conn and conn.is_open and not self._bypass_lock.locked()
+
+        limit = self.max_zones or 128
+        if retry and ready() and any(
+            self.is_zone_enabled(z) and z not in self._zone_snapshots
+            for z in range(1, limit + 1)
+        ):
+            try:
+                await conn.send_message(CommandRequestMessage(
+                    command_sequence=66,
+                    request=ModuleZoneStatus(zone_start=1, zone_count=limit),
+                ))
+            except Exception:
+                _LOGGER.warning("DSC startup zone retry failed", exc_info=True)
+            await asyncio.sleep(0.6)
+
+        for number in range(1, min(self.max_partitions or 8, 8) + 1):
+            if not ready():
+                break
+            if not self.is_partition_enabled(number):
+                continue
+            part = self.partitions.get(number)
+            if retry:
+                if part is not None and part.alarm_status_received:
                     continue
-                selector = 1 << (number - 1)
-                try:
-                    await conn.send_message(CommandRequestMessage(
-                        command_sequence=seq,
-                        request=ModulePartitionStatus(partition=selector),
-                    ))
-                except Exception:
-                    _LOGGER.warning("DSC partition refresh failed for %d", number, exc_info=True)
-                    break
-                seq = 32 if seq == 63 else seq + 1
-                await asyncio.sleep(0.6)
+            elif not self.partition_enabled.get(number, False) and part is None:
+                # Without installer data, a notification can establish membership.
+                # Avoid polling every unused slot indefinitely.
+                continue
+            try:
+                await conn.send_message(CommandRequestMessage(
+                    command_sequence=seq,
+                    request=ModulePartitionStatus(partition=1 << (number - 1)),
+                ))
+            except Exception:
+                _LOGGER.warning("DSC partition refresh failed for %d", number, exc_info=True)
+                break
+            seq = 32 if seq == 63 else seq + 1
+            await asyncio.sleep(0.6)
+        return seq
 
     async def _initial_state_pull(self, conn: ITv2Connection) -> None:
         """Proactively request system state after handshake completes.
@@ -1254,7 +1289,7 @@ class DscNeoCoordinator:
         REQUEST_GAP = 0.10  # 100ms between requests (panel buffer-friendly)
 
         async def _send(msg, what: str) -> bool:
-            if not conn.is_open:
+            if self._active_conn is not conn or not conn.is_open:
                 return False
             try:
                 await conn.send_message(msg)
@@ -1869,6 +1904,7 @@ class DscNeoCoordinator:
             # (zone_definitions, partition_enabled, labels, has_panel_config);
             # that's loaded from cache and survives reconnects.
             self.zones.clear()
+            self._zone_snapshots.clear()
             self.partitions.clear()
             self.max_zones = 0
             self.max_partitions = 0
@@ -1884,13 +1920,6 @@ class DscNeoCoordinator:
             )
             self._spawn(
                 self._refresh_partition_snapshots(conn),
-                name="dsc-partition-refresh",
-            )
-            # ...then proactively ask the panel for its current state so
-            # entities populate immediately rather than waiting for the
-            # ~60s natural broadcast cycle.
-            self._spawn(
-                self._initial_state_pull(conn),
                 name=f"dsc-pull-{conn.peer_addr[0]}",
             )
             return
@@ -2324,6 +2353,8 @@ class DscNeoCoordinator:
             offset = i * size
             if offset >= len(msg.zone_status_bytes):
                 break
+            if msg.status_size_in_bytes > 0 and offset + size <= len(msg.zone_status_bytes):
+                self._zone_snapshots.add(zone_no)
             raw = msg.zone_status_bytes[offset]
             zone = self._touch_zone(zone_no)
             old_open = zone.is_open

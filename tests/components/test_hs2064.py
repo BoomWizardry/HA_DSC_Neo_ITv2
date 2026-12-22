@@ -203,3 +203,84 @@ async def test_manual_refresh_preserves_map_until_complete(panel, failure):
             assert panel.assignment_encoding is None
             save.assert_not_called()
             prune.assert_not_called()
+
+
+def refresh_connection(panel):
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+
+    panel.max_partitions = 4
+    panel.max_zones = 2
+    panel._active_conn = SimpleNamespace(is_open=True, send_message=send)
+    return panel._active_conn, sent
+
+
+async def test_retry_only_missing_startup_data(panel):
+    conn, sent = refresh_connection(panel)
+    status(panel, 1, "020000")
+    status(panel, 2, "05")
+    status(panel, 8, "050000")
+    panel._update_zones(dsc.ModuleZoneStatus(1, 2, 1, bytes(1)))
+    panel._touch_zone(2)
+    with patch.object(dsc.asyncio, "sleep"):
+        seq = await panel._refresh_status_pass(conn, 63, retry=True)
+    assert [m.command_sequence for m in sent] == [66, 63, 32]
+    assert sent[0].request == dsc.ModuleZoneStatus(1, 2)
+    assert [m.request.partition for m in sent[1:]] == [2, 4]
+    assert seq == 33
+
+
+async def test_split_zone_replies_and_disabled_partitions_need_no_retry(panel):
+    conn, sent = refresh_connection(panel)
+    panel.has_panel_config = True
+    panel.partition_enabled = {1: True, 2: False, 3: False, 4: False}
+    panel.zone_definitions = {1: 1, 2: 1}
+    panel._update_zones(dsc.ModuleZoneStatus(1, 1, 1, bytes(1)))
+    panel._update_zones(dsc.ModuleZoneStatus(2, 1, 1, bytes(1)))
+    status(panel, 1, "0200")
+    await panel._refresh_status_pass(conn, 32, retry=True)
+    assert not sent
+
+
+async def test_periodic_refresh_without_cache_uses_observed_partitions(panel):
+    conn, sent = refresh_connection(panel)
+    panel._touch_partition(3)
+    with patch.object(dsc.asyncio, "sleep"):
+        await panel._refresh_status_pass(conn, 32, retry=False)
+    assert [m.request.partition for m in sent] == [4]
+
+
+async def test_refresh_defers_busy_session_and_stops_on_replacement(panel):
+    conn, sent = refresh_connection(panel)
+    async with panel._bypass_lock:
+        await panel._refresh_status_pass(conn, 32, retry=True)
+    assert not sent
+
+    async def replace_connection(_delay):
+        panel._active_conn = Mock()
+
+    with patch.object(dsc.asyncio, "sleep", replace_connection):
+        await panel._refresh_status_pass(conn, 32, retry=True)
+    assert [m.command_sequence for m in sent] == [66]
+
+
+async def test_startup_retry_is_bounded(panel):
+    conn, sent = refresh_connection(panel)
+    waits = []
+
+    async def sleep(delay):
+        if delay != 0.6:
+            waits.append(delay)
+        if len(waits) == 3:
+            conn.is_open = False
+
+    with (
+        patch.object(panel, "_initial_state_pull") as initial,
+        patch.object(dsc.asyncio, "sleep", sleep),
+    ):
+        await panel._refresh_partition_snapshots(conn)
+    initial.assert_awaited_once_with(conn)
+    assert waits == [5, 60, 60]
+    assert [m.command_sequence for m in sent] == [66, 32, 33, 34, 35]
