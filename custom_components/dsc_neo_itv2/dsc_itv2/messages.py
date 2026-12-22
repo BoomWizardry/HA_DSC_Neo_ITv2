@@ -155,7 +155,7 @@ class OpenSession:
     rx_buffer_size: int
     unknown: bytes = b"\x00\x00"
     encryption_type: int = 0
-    # Firmware 5.63 appends opaque bytes that must survive the handshake echo.
+    # Preserve opaque extension bytes when decoding and re-encoding an offer.
     trailing_data: bytes = b""
 
     @property

@@ -203,20 +203,34 @@ def test_first_reply_echoes_the_command_sequence():
     assert decoded.response_code == 0
 
 
-@pytest.mark.parametrize("trailing_data", [b"", bytes.fromhex("02 03 02")])
-def test_open_session_echo_preserves_firmware_extensions(trailing_data):
-    codec = SessionCodec(TYPE2_SETTINGS)
-    panel = FakePanel()
+@pytest.mark.parametrize(
+    ("version", "kind", "reserved", "extra", "expected_tail"),
+    [
+        ("0561", 2, "0000", "", "000002"),
+        ("0562", 2, "1234", "020302", "123402020302"),
+        ("0563", 2, "0000", "", "000002"),
+        ("0563", 2, "0000", "020302", "000002"),
+        ("0563", 2, "1234", "020302", "000002"),
+        ("0563", 1, "1234", "020302", "123401020302"),
+        ("0564", 2, "1234", "020302", "123402020302"),
+    ],
+)
+def test_open_session_echo_by_firmware(version, kind, reserved, extra, expected_tail):
+    """Synthetic boundary cases for the TL280 5.63 Type 2 echo."""
+    codec = SessionCodec(TYPE2_SETTINGS if kind == 2 else TYPE1_SETTINGS)
+    panel = FakePanel(kind)
     offer = replace(
-        open_session(2, command_sequence=0x9B),
-        firmware_version=b"\x05\x63",
-        trailing_data=trailing_data,
+        open_session(kind, command_sequence=0x9B),
+        firmware_version=bytes.fromhex(version),
+        unknown=bytes.fromhex(reserved),
+        trailing_data=bytes.fromhex(extra),
     )
     codec.feed(panel.frame(offer))
     events = codec.feed(panel.frame(messages.SimpleAck()))
     echo = panel.read(only_sent(events))
     assert echo.command == int(Command.Connection_Open_Session)
-    assert echo.body == bytes([0x9C]) + messages.encode_open_session(offer)[1:]
+    prefix = bytes.fromhex(f"9c 02 0001 {version} 0301 0400 0400")
+    assert echo.body == prefix + bytes.fromhex(expected_tail)
     assert codec.state is State.AWAITING_OPEN_SESSION_ECHO_RESPONSE
 
 

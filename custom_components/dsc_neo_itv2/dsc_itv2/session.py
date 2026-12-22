@@ -368,9 +368,11 @@ class SessionCodec:
         echo = dataclasses.replace(
             self._panel_open_session,
             command_sequence=self._command_sequence,
-            unknown=b"\x00\x00",
-            trailing_data=b"",
         )
+        # TL280 5.63 Type 2 compatibility (LawPaul/HA_DSC_Neo_ITv2#2).
+        # Keep the original offer intact for diagnostics and serialization.
+        if echo.firmware_version == b"\x05\x63" and echo.encryption_type == 2:
+            echo = dataclasses.replace(echo, unknown=b"\x00\x00", trailing_data=b"")
         cmd, body = messages.encode_message(echo)
         sender_seq = self._next_local_sequence()
         wire = self._build_wire_bytes(sender_seq, self._remote_sequence, cmd, body)
