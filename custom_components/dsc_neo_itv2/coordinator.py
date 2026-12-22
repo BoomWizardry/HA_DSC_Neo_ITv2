@@ -1908,7 +1908,8 @@ class DscNeoCoordinator:
             _LOGGER.exception("DSC accept loop crashed")
 
     async def _handle_connection(self, conn: ITv2Connection) -> None:
-        self._update_connection_state(CONN_STATE_HANDSHAKING)
+        if self._active_conn is None or not self._active_conn.is_open:
+            self._update_connection_state(CONN_STATE_HANDSHAKING)
         try:
             async for event in conn.events():
                 self._dispatch_event(conn, event)
@@ -1955,6 +1956,11 @@ class DscNeoCoordinator:
                 name=f"dsc-pull-{conn.peer_addr[0]}",
             )
             return
+        # A previous socket can drain its final events after a new handshake.
+        # Only Connected above may take ownership from a live session.
+        if self._active_conn is not None and conn is not self._active_conn:
+            if self._active_conn.is_open or isinstance(event, Notification):
+                return
         if isinstance(event, Closed):
             self._update_connection_state(CONN_STATE_DISCONNECTED)
             return
@@ -1976,8 +1982,6 @@ class DscNeoCoordinator:
                     start_reauth(self.hass, context={"reason": event.reason})
             return
         if isinstance(event, Notification):
-            if self._active_conn is not None and conn is not self._active_conn:
-                return
             if _LOGGER.isEnabledFor(logging.DEBUG):
                 # One line per panel message, for captures with HA's
                 # "Enable debug logging" (e.g. a zone change that never

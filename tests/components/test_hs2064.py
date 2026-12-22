@@ -332,3 +332,29 @@ async def test_sync_in_diagnostics_export(panel):
     assert summary["status"] == "incomplete"
     assert summary["zones"]["expected"] is None
     assert summary["partitions"]["missing"] == [1]
+
+
+@pytest.mark.parametrize("event", [dsc.Closed("old socket"), dsc.Failed("old socket")])
+def test_late_disconnect_does_not_override_active_connection(panel, event):
+    current, _ = refresh_connection(panel)
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    panel._dispatch_event(Mock(), event)
+    assert panel.connection_state == dsc.CONN_STATE_CONNECTED
+    assert panel._active_conn is current
+    panel._dispatch_event(current, dsc.Closed("current socket"))
+    assert panel.connection_state == dsc.CONN_STATE_DISCONNECTED
+
+
+async def test_second_handshake_keeps_active_connection_available(panel):
+    current, _ = refresh_connection(panel)
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    states = []
+
+    async def events():
+        states.append(panel.connection_state)
+        yield dsc.Failed("second connection failed")
+
+    await panel._handle_connection(SimpleNamespace(events=events))
+    assert states == [dsc.CONN_STATE_CONNECTED]
+    assert panel.connection_state == dsc.CONN_STATE_CONNECTED
+    assert panel._active_conn is current
