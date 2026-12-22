@@ -10,10 +10,9 @@ from __future__ import annotations
 
 import asyncio
 
+from dsc_itv2.server import ITv2Server
+from dsc_itv2.session import ConnectionSettings
 import pytest
-
-from custom_components.dsc_neo_itv2.dsc_itv2.server import ITv2Server
-from custom_components.dsc_neo_itv2.dsc_itv2.session import ConnectionSettings
 
 # Real loopback sockets (the HA test harness blocks sockets by default).
 pytestmark = pytest.mark.usefixtures("socket_enabled")
