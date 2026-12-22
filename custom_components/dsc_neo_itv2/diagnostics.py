@@ -172,6 +172,7 @@ async def async_get_config_entry_diagnostics(
         ),
         "zone_definitions": coord.zone_definitions,
         "partition_enabled": coord.partition_enabled,
+        "assignment_encoding": coord.assignment_encoding,
         "zone_partition_assignment": coord.zone_partition_assignment,
         "zones": zones_dump,
         "partitions": partitions_dump,

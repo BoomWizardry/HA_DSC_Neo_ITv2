@@ -302,6 +302,7 @@ class DscNeoCoordinator:
         # An empty list means "no zones assigned" (rare). A missing key means
         # "we never read this section for this partition" and consumers should
         # fall back to the legacy heuristic.
+        self.assignment_encoding: str | None = None
         self.zone_partition_assignment: dict[int, list[int]] = {}
         # Map: zone_number -> functional-attribute byte (section [002][N] byte 0).
         self.zone_attributes_functional: dict[int, int] = {}
@@ -1641,6 +1642,7 @@ class DscNeoCoordinator:
             self.max_users = cached.max_users
         self.zone_definitions = {int(k): v for k, v in cached.zone_definitions.items()}
         self.partition_enabled = {int(k): v for k, v in cached.partition_enabled.items()}
+        self.assignment_encoding = cached.assignment_encoding
         self.zone_partition_assignment = {
             int(k): sorted(int(z) for z in v)
             for k, v in cached.zone_partition_assignment.items()
@@ -1755,6 +1757,7 @@ class DscNeoCoordinator:
     async def _save_cache_now(self) -> None:
         """Snapshot current state to storage."""
         cached = CachedPanelConfig(
+            assignment_encoding=self.assignment_encoding,
             max_zones=self.max_zones,
             max_partitions=self.max_partitions,
             max_users=self.max_users,

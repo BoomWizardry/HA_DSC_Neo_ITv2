@@ -56,6 +56,8 @@ class CachedPanelConfig:
     pgm_partition_assignment: dict[str, int] = field(default_factory=dict)
     # ISO-8601 timestamp of the read that populated this cache
     fetched_at: str | None = None
+    # None covers both older reversed maps and correct unmarked v1.1.1 maps.
+    assignment_encoding: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -72,12 +74,14 @@ class CachedPanelConfig:
             "zone_event_reporting": self.zone_event_reporting,
             "pgm_types": self.pgm_types,
             "pgm_partition_assignment": self.pgm_partition_assignment,
+            "assignment_encoding": self.assignment_encoding,
             "fetched_at": self.fetched_at,
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CachedPanelConfig:
         return cls(
+            assignment_encoding=data.get("assignment_encoding"),
             max_zones=int(data.get("max_zones", 0)),
             max_partitions=int(data.get("max_partitions", 0)),
             max_users=int(data.get("max_users", 0)),

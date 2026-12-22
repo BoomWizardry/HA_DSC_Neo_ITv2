@@ -123,3 +123,16 @@ def test_defaults_do_not_share_mutable_state():
     second = CachedPanelConfig()
     first.zone_labels["1"] = "Front Door"
     assert second.zone_labels == {}
+
+
+def test_unmarked_assignments_survive_without_guessing_bit_order():
+    raw = {"zone_partition_assignment": {"1": [8], "2": [1, 8]}}
+    cached = CachedPanelConfig.from_dict(raw)
+    assert cached.assignment_encoding is None
+    assert cached.to_dict()["zone_partition_assignment"] == raw["zone_partition_assignment"]
+    assert CachedPanelConfig.from_dict(cached.to_dict()).assignment_encoding is None
+
+
+def test_assignment_encoding_round_trip():
+    cached = CachedPanelConfig(assignment_encoding="lsb-first-v1")
+    assert CachedPanelConfig.from_dict(cached.to_dict()).assignment_encoding == "lsb-first-v1"
