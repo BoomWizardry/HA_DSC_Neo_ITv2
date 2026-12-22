@@ -369,7 +369,7 @@ class SessionCodec:
             self._panel_open_session,
             command_sequence=self._command_sequence,
             unknown=b"\x00\x00",
-            trailing=b"",
+            trailing_data=b"",
         )
         cmd, body = messages.encode_message(echo)
         sender_seq = self._next_local_sequence()

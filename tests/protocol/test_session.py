@@ -203,14 +203,14 @@ def test_first_reply_echoes_the_command_sequence():
     assert decoded.response_code == 0
 
 
-@pytest.mark.parametrize("trailing", [b"", bytes.fromhex("02 03 02")])
-def test_open_session_echo_preserves_firmware_extensions(trailing):
+@pytest.mark.parametrize("trailing_data", [b"", bytes.fromhex("02 03 02")])
+def test_open_session_echo_preserves_firmware_extensions(trailing_data):
     codec = SessionCodec(TYPE2_SETTINGS)
     panel = FakePanel()
     offer = replace(
         open_session(2, command_sequence=0x9B),
         firmware_version=b"\x05\x63",
-        trailing=trailing,
+        trailing_data=trailing_data,
     )
     codec.feed(panel.frame(offer))
     events = codec.feed(panel.frame(messages.SimpleAck()))
