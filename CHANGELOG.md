@@ -1,8 +1,8 @@
 # Changelog
 
-## 1.1.1 — Prerelease
+## 1.1.1 — 2026-12-22
 
-First BoomWizardry prerelease, based on [lnikon84's 1.1.0](https://github.com/lnikon84/HA_DSC_Neo_ITv2/tree/v1.1.0).
+First BoomWizardry stable release, based on [lnikon84's 1.1.0](https://github.com/lnikon84/HA_DSC_Neo_ITv2/tree/v1.1.0).
 
 ### Fixes
 

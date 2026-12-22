@@ -8,7 +8,7 @@
 Monitor DSC PowerSeries Neo zones and partitions locally in Home Assistant
 through a TL280-family communicator. The panel connects directly to Home Assistant.
 
-**1.1.1 prerelease · [Changelog](CHANGELOG.md) · [Installation](docs/installation.md) · [Report an issue](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)**
+**1.1.1 · [Changelog](CHANGELOG.md) · [Installation](docs/installation.md) · [Report an issue](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)**
 
 ## Changes in the BoomWizardry fork
 
