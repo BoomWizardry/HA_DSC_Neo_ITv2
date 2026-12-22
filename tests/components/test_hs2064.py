@@ -80,3 +80,15 @@ def test_cancelled_reader_leaves_active_session_intact(panel):
             assert panel._response_capture is active
 
     asyncio.run(run())
+
+
+def test_partition_discovery_on_first_snapshot(panel):
+    """Discover each partition once per connection, even after an earlier event."""
+    panel._touch_partition(3)
+    with patch.object(dsc, "async_dispatcher_send") as send:
+        for selector in (2, 4, 8, 2, 4, 8):
+            status(panel, selector, "020010")
+        panel.partitions.clear()
+        status(panel, 4, "050000")
+    signal = f"{dsc.SIGNAL_CONNECTION_UPDATE}_{panel.entry_id}"
+    assert sum(c.args == (panel.hass, signal) for c in send.call_args_list) == 4

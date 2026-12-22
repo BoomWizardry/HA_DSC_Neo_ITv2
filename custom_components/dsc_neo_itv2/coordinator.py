@@ -142,6 +142,7 @@ class PartitionState:
     is_armed: bool = False
     from dataclasses import field as _status_field
     arm_state_received: bool = _status_field(default=False, kw_only=True)
+    snapshot_received: bool = _status_field(default=False, kw_only=True)
     arming_mode: int = 0
     is_ready: bool = False
     is_in_alarm: bool = False          # alarm_bit or alarm_latched
@@ -821,7 +822,7 @@ class DscNeoCoordinator:
         try:
             await conn.send_message(
                 CommandRequestMessage(
-                    command_sequence=0,
+                    command_sequence=65,
                     request=ModuleZoneStatus(
                         zone_start=1, zone_count=max_zones,
                         status_size_in_bytes=1, zone_status_bytes=b"",
@@ -1311,7 +1312,7 @@ class DscNeoCoordinator:
             _LOGGER.debug("Requesting zone status for zones 1..%d", max_zones)
             await _send(
                 CommandRequestMessage(
-                    command_sequence=0,
+                    command_sequence=64,
                     request=ModuleZoneStatus(
                         zone_start=1, zone_count=max_zones,
                         status_size_in_bytes=1, zone_status_bytes=b"",
@@ -2370,6 +2371,12 @@ class DscNeoCoordinator:
                 "active": part.is_fire_pre_alert,
             })
         self._send_partition_signal(part.number)
+        if not part.snapshot_received:
+            part.snapshot_received = True
+            # Sensor platforms discover partitions on the shared update signal.
+            async_dispatcher_send(
+                self.hass, f"{SIGNAL_CONNECTION_UPDATE}_{self.entry_id}",
+            )
 
     @callback
     def _apply_alarm_memory(self, part: PartitionState, value: bool) -> None:
