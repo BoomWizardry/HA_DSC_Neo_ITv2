@@ -155,8 +155,7 @@ class OpenSession:
     rx_buffer_size: int
     unknown: bytes = b"\x00\x00"
     encryption_type: int = 0
-    # Firmware 5.63 appends opaque bytes that must survive the handshake echo.
-    trailing_data: bytes = b""
+    trailing: bytes = b""  # Firmware 5.63 appends opaque bytes that must survive the handshake echo.
 
     @property
     def firmware_major(self) -> int:
@@ -212,7 +211,7 @@ def encode_open_session(msg: OpenSession) -> bytes:
     _s.write_u16_be(out, msg.rx_buffer_size)
     out.extend(msg.unknown)
     _s.write_u8(out, msg.encryption_type)
-    out.extend(msg.trailing_data)
+    out.extend(msg.trailing)
     return bytes(out)
 
 
@@ -230,6 +229,7 @@ def decode_open_session(body: bytes) -> OpenSession:
     rx = int.from_bytes(body[10:12], "big")
     unk = bytes(body[12:14])
     enc = body[14]
+    trailing = bytes(body[15:])
     return OpenSession(
         command_sequence=cmd_seq,
         device_type=dev_type,
@@ -240,7 +240,7 @@ def decode_open_session(body: bytes) -> OpenSession:
         rx_buffer_size=rx,
         unknown=unk,
         encryption_type=enc,
-        trailing_data=bytes(body[OPEN_SESSION_BODY_SIZE:]),
+        trailing=trailing,
     )
 
 

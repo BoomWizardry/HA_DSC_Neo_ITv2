@@ -100,14 +100,14 @@ def test_command_error_carries_a_big_endian_command_word():
     assert body == b"\x06\x00\x03"
 
 
-@pytest.mark.parametrize("trailing_data", [b"", bytes.fromhex("02 03 02"), b"\x00\xff"])
+@pytest.mark.parametrize("trailing", [b"", bytes.fromhex("02 03 02"), b"\x00\xff"])
 @pytest.mark.parametrize("encryption_type", [2, 3])
-def test_open_session_preserves_firmware_extensions(trailing_data, encryption_type):
+def test_open_session_preserves_firmware_extensions(trailing, encryption_type):
     body = bytes.fromhex("9a 02 00 01 05 63 02 23 04 00 04 00 00 00")
-    body += bytes([encryption_type]) + trailing_data
+    body += bytes([encryption_type]) + trailing
     msg = m.decode_message(int(Command.Connection_Open_Session), body)
     assert msg.encryption_type == encryption_type
-    assert msg.trailing_data == trailing_data
+    assert msg.trailing == trailing
     assert m.encode_message(msg) == (int(Command.Connection_Open_Session), body)
 
 
