@@ -136,3 +136,70 @@ def test_alarm_before_first_status_is_visible(panel):
     assert entity.is_on is True
     status(panel, 4, "05")
     assert entity.is_on is True
+
+
+@pytest.mark.parametrize("failure", ["missing", "empty", "definition", "bitmap", "disconnect", "cancel", "success"])
+async def test_manual_refresh_preserves_map_until_complete(panel, failure):
+    panel.installer_code = "1234"
+    panel.max_zones = 17
+    panel.max_partitions = 2
+    panel.has_panel_config = True
+    panel.zone_definitions = {8: 3}
+    panel.partition_enabled = {1: True, 2: False}
+    panel.zone_partition_assignment = {1: [8]}
+    exits = []
+
+    async def send(message):
+        if isinstance(message, dsc.ConfigurationExit):
+            exits.append(message)
+        if not isinstance(message, dsc.SectionRead):
+            return
+        assert panel.zone_partition_assignment == {1: [8]}
+        address = message.section_address
+        if failure == "definition" and address == (1, 7):
+            return
+        if failure == "bitmap" and address == (200, 1):
+            return
+        value = {(1, 1): 3, (200, 1): 3, (201, 1): 1, (202, 1): 1, (202, 3): 1}.get(address, 0)
+        data = bytes([value])
+        if address == (201, 2):
+            if failure == "missing":
+                return
+            if failure == "empty":
+                data = b""
+            if failure == "disconnect":
+                conn.is_open = False
+                return
+            if failure == "cancel":
+                raise asyncio.CancelledError
+        panel._handle_section_read_response(
+            dsc.SectionReadResponse(section_address=address, section_data=data)
+        )
+
+    conn = SimpleNamespace(is_open=True, send_message=send)
+    panel._active_conn = conn
+    with (
+        patch.object(dsc.asyncio, "sleep"),
+        patch.object(panel, "_save_cache_now") as save,
+        patch.object(panel, "async_prune_stale_entities") as prune,
+    ):
+        if failure == "cancel":
+            with pytest.raises(asyncio.CancelledError):
+                await panel._reload_pull(conn)
+        else:
+            await panel._reload_pull(conn)
+        assert panel._pending_config is None
+        assert len(exits) == int(conn.is_open)
+        assert panel.has_panel_config
+        if failure == "success":
+            assert panel.zone_partition_assignment == {1: [1], 2: [1, 17]}
+            assert panel.assignment_encoding == "lsb-first-v1"
+            save.assert_awaited_once()
+            prune.assert_called_once()
+        else:
+            assert panel.zone_definitions == {8: 3}
+            assert panel.partition_enabled == {1: True, 2: False}
+            assert panel.zone_partition_assignment == {1: [8]}
+            assert panel.assignment_encoding is None
+            save.assert_not_called()
+            prune.assert_not_called()

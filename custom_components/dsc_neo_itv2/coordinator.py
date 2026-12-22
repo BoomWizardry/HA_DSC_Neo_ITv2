@@ -253,6 +253,7 @@ class DscNeoCoordinator:
         # Panel maintenance (E7): futures waiting for a SectionReadResponse,
         # keyed by section address.
         self._section_waiters: dict[tuple[int, ...], asyncio.Future[bytes]] = {}
+        self._pending_config: dict[tuple[int, int], SectionReadResponse | None] | None = None
         self._section_capture: list[tuple[tuple[int, ...], bytes]] | None = None
         self._response_capture: list[int] | None = None
         # Configuration reads other than sections (users, schedules, event
@@ -933,13 +934,7 @@ class DscNeoCoordinator:
     async def _reload_pull(self, conn: ITv2Connection) -> None:
         """One-shot installer-mode re-read triggered by the reload button."""
         try:
-            _LOGGER.info("Manual reload: clearing cache + re-reading panel config")
-            self.zone_definitions.clear()
-            self.partition_enabled.clear()
-            self.zone_partition_assignment.clear()
-            self.zone_labels.clear()
-            self.partition_labels.clear()
-            self.has_panel_config = False
+            _LOGGER.info("Manual reload: reading panel configuration")
             self._force_reload_config = False
             await self._read_panel_config(
                 conn,
@@ -1445,63 +1440,80 @@ class DscNeoCoordinator:
         if not self.installer_code:
             return
 
-        _LOGGER.info("Entering installer programming mode to read panel config")
-        await conn.send_message(ConfigurationEnter(
-            command_sequence=0, partition=1,
-            programming_mode=int(ProgrammingMode.InstallersProgramming),
-            access_code=self.installer_code,
-            read_write=0,   # ReadOnlyMode
-        ))
-        await asyncio.sleep(0.5)
-        if not conn.is_open:
-            return
+        async with self._bypass_lock:
+            if self._active_conn is not conn or not conn.is_open:
+                return
+            replies: dict[tuple[int, int], SectionReadResponse | None] = {}
+            self._pending_config = replies
+            try:
+                await conn.send_message(ConfigurationEnter(
+                    command_sequence=0, partition=1,
+                    programming_mode=int(ProgrammingMode.InstallersProgramming),
+                    access_code=self.installer_code, read_write=0,
+                ))
+                try:
+                    await asyncio.sleep(0.5)
+                    await self._request_panel_sections(conn, max_zones, max_partitions, replies)
+                finally:
+                    if conn.is_open:
+                        await conn.send_message(ConfigurationExit(command_sequence=0, partition=1))
+                await asyncio.sleep(0.2)
+            finally:
+                self._pending_config = None
+
+            if self._active_conn is not conn or not conn.is_open:
+                _LOGGER.warning("Panel disconnected during config read, discarding partial data")
+                return
+            if self._commit_panel_sections(replies, max_zones, max_partitions):
+                await self._publish_panel_config()
+
+    async def _request_panel_sections(
+        self, conn: ITv2Connection, max_zones: int, max_partitions: int,
+        replies: dict[tuple[int, int], SectionReadResponse | None],
+    ) -> None:
+        async def request(section: int, index: int) -> None:
+            address = (section, index)
+            replies[address] = None
+            await conn.send_message(SectionRead(command_sequence=0, section_address=address))
+
+        def first(section: int, index: int, default: int = 0) -> int:
+            reply = replies.get((section, index))
+            return default if reply is None else reply.section_data[0]
 
         # --- Zone definitions: [001][zone] ---
         for zone in range(1, max_zones + 1):
-            if not conn.is_open:
+            if not conn.is_open or self._active_conn is not conn:
                 break
-            await conn.send_message(SectionRead(
-                command_sequence=0,
-                section_address=(1, zone),
-            ))
+            await request(1, zone)
             await asyncio.sleep(0.05)
-            if zone not in self.zone_definitions:
+            if replies.get((1, zone)) is None:
                 await asyncio.sleep(0.05)
 
         # --- Zone attributes: [002][zone] (2 bytes: functional, physical) ---
         for zone in range(1, max_zones + 1):
-            if not conn.is_open:
+            if not conn.is_open or self._active_conn is not conn:
                 break
             # Skip zones we've already established are disabled. Saves
             # ~32 unnecessary section reads on a typical install.
-            if self.zone_definitions.get(zone, 0) == 0:
+            if first(1, zone) == 0:
                 continue
-            await conn.send_message(SectionRead(
-                command_sequence=0,
-                section_address=(2, zone),
-            ))
+            await request(2, zone)
             await asyncio.sleep(0.05)
 
         # --- Zone event reporting: [307][zone] (1 byte) ---
         for zone in range(1, max_zones + 1):
-            if not conn.is_open:
+            if not conn.is_open or self._active_conn is not conn:
                 break
-            if self.zone_definitions.get(zone, 0) == 0:
+            if first(1, zone) == 0:
                 continue
-            await conn.send_message(SectionRead(
-                command_sequence=0,
-                section_address=(307, zone),
-            ))
+            await request(307, zone)
             await asyncio.sleep(0.05)
 
         # --- Partition enables: [200][1] is one LSB-first bitmap ---
-        if conn.is_open:
-            await conn.send_message(SectionRead(
-                command_sequence=0,
-                section_address=(200, 1),
-            ))
+        if conn.is_open and self._active_conn is conn:
+            await request(200, 1)
             await asyncio.sleep(0.05)
-            if not self.partition_enabled:
+            if replies.get((200, 1)) is None:
                 await asyncio.sleep(0.05)
 
         # --- Partition-zone assignment bitmap: [200 + partition][byteIdx]
@@ -1510,20 +1522,15 @@ class DscNeoCoordinator:
         #     [202][001..004], ..., [208][001..004]).
         bytes_per_partition = (max_zones + 7) // 8
         for partition in range(1, max_partitions + 1):
-            if not conn.is_open:
+            if not conn.is_open or self._active_conn is not conn:
                 break
             # Skip disabled partitions: saves a few keypad chirps.
-            if not self.partition_enabled.get(partition, True):
+            if not (first(200, 1, 255) & (1 << (partition - 1))):
                 continue
-            # Wipe any stale assignment so re-reads are clean.
-            self.zone_partition_assignment.pop(partition, None)
             for byte_idx in range(1, bytes_per_partition + 1):
-                if not conn.is_open:
+                if not conn.is_open or self._active_conn is not conn:
                     break
-                await conn.send_message(SectionRead(
-                    command_sequence=0,
-                    section_address=(200 + partition, byte_idx),
-                ))
+                await request(200 + partition, byte_idx)
                 await asyncio.sleep(0.05)
 
         # --- PGM programming: [009][pgm_no] is the type code, [007][pgm_no]
@@ -1531,30 +1538,22 @@ class DscNeoCoordinator:
         # onboard outputs and HSM2208/HSM2204 expanders. Scan up to
         # ``MAX_PGM_TO_PROBE`` PGMs; the [007] pass skips null PGMs so cost
         # scales with the [009] pass only (~50ms * MAX_PGM_TO_PROBE).
-        self.pgm_types = {}
-        self.pgm_partition_assignment = {}
         for pgm_no in range(1, MAX_PGM_TO_PROBE + 1):
-            if not conn.is_open:
+            if not conn.is_open or self._active_conn is not conn:
                 break
-            await conn.send_message(SectionRead(
-                command_sequence=0,
-                section_address=(9, pgm_no),
-            ))
+            await request(9, pgm_no)
             await asyncio.sleep(0.05)
         for pgm_no in range(1, MAX_PGM_TO_PROBE + 1):
-            if not conn.is_open:
+            if not conn.is_open or self._active_conn is not conn:
                 break
             # Only ask for the partition byte once we know the PGM is
             # programmed: saves N reads for installs that don't use
             # expansion modules. If the [009] read raced, we'll just miss
             # the [007] byte for that PGM and the button falls back to
             # "partition 1" attribution.
-            if self.pgm_types.get(pgm_no, 100) == 100:
+            if first(9, pgm_no, 100) == 100:
                 continue
-            await conn.send_message(SectionRead(
-                command_sequence=0,
-                section_address=(7, pgm_no),
-            ))
+            await request(7, pgm_no)
             await asyncio.sleep(0.05)
 
         # --- Labels: use the CommandRequestMessage(NotificationLabelText)
@@ -1562,11 +1561,11 @@ class DscNeoCoordinator:
         # installer mode but we already have the connection warmed up.
         LABEL_BATCH = 8
         for start in range(1, max_zones + 1, LABEL_BATCH):
-            if not conn.is_open:
+            if not conn.is_open or self._active_conn is not conn:
                 break
             end = min(start + LABEL_BATCH - 1, max_zones)
-            if self.zone_definitions and not any(
-                self.zone_definitions.get(zone, 0) != 0
+            if not any(
+                first(1, zone) != 0
                 for zone in range(start, end + 1)
             ):
                 continue
@@ -1578,7 +1577,7 @@ class DscNeoCoordinator:
             ))
             await asyncio.sleep(0.10)
 
-        if max_partitions:
+        if max_partitions and conn.is_open and self._active_conn is conn:
             await conn.send_message(CommandRequestMessage(
                 command_sequence=0,
                 request=NotificationLabelText(
@@ -1587,13 +1586,47 @@ class DscNeoCoordinator:
             ))
             await asyncio.sleep(0.10)
 
-        # Exit installer mode promptly.
-        if conn.is_open:
-            await conn.send_message(ConfigurationExit(
-                command_sequence=0, partition=1,
-            ))
-            await asyncio.sleep(0.2)
+    def _commit_panel_sections(
+        self, replies: dict[tuple[int, int], SectionReadResponse | None],
+        max_zones: int, max_partitions: int,
+    ) -> bool:
+        """Publish only a complete zone map. Optional PGM sections vary by model."""
+        bitmap = replies.get((200, 1))
+        if not bitmap or not bitmap.section_data or not max_zones or not max_partitions:
+            _LOGGER.warning("Missing panel dimensions or [200][1], keeping previous configuration")
+            return False
+        enabled = [
+            p for p in range(1, min(8, max_partitions) + 1)
+            if bitmap.section_data[0] & (1 << (p - 1))
+        ]
+        if not enabled:
+            _LOGGER.warning("No enabled partitions reported, keeping previous configuration")
+            return False
+        required = [(1, z) for z in range(1, max_zones + 1)]
+        required.extend(
+            (200 + p, index) for p in enabled
+            for index in range(1, (max_zones + 7) // 8 + 1)
+        )
+        missing = [key for key in required if replies.get(key) is None or not replies[key].section_data]
+        if missing:
+            _LOGGER.warning(
+                "Missing %d config replies (first %s), keeping previous configuration",
+                len(missing), missing[0],
+            )
+            return False
 
+        # No awaits between validation and replacement. Ignore stale chunks for
+        # partitions which the final enable bitmap marks disabled.
+        self.zone_definitions = {}
+        self.zone_partition_assignment = {}
+        for (primary, _index), reply in replies.items():
+            if reply is None or (201 <= primary <= 208 and primary - 200 not in enabled):
+                continue
+            self._decode_panel_section(reply)
+        self.assignment_encoding = "lsb-first-v1"
+        return True
+
+    async def _publish_panel_config(self) -> None:
         n_enabled_zones = sum(1 for d in self.zone_definitions.values() if d != 0)
         n_enabled_parts = sum(1 for e in self.partition_enabled.values() if e)
         if n_enabled_zones > 0 or n_enabled_parts > 0:
@@ -1882,6 +1915,8 @@ class DscNeoCoordinator:
                     start_reauth(self.hass, context={"reason": event.reason})
             return
         if isinstance(event, Notification):
+            if self._active_conn is not None and conn is not self._active_conn:
+                return
             if _LOGGER.isEnabledFor(logging.DEBUG):
                 # One line per panel message, for captures with HA's
                 # "Enable debug logging" (e.g. a zone change that never
@@ -1997,7 +2032,10 @@ class DscNeoCoordinator:
         if isinstance(msg, NotificationLabelText):
             self._update_labels(msg); return
         if isinstance(msg, SectionReadResponse):
-            self._handle_section_read_response(msg); return
+            # A delayed reply after exit must not mutate a validated map.
+            if self._pending_config is not None or self._section_capture is not None or self._section_waiters:
+                self._handle_section_read_response(msg)
+            return
         if isinstance(msg, ResponseTimeAndDate):
             self.panel_datetime = msg.date_time
             async_dispatcher_send(
@@ -2145,6 +2183,20 @@ class DscNeoCoordinator:
             waiter.set_result(bytes(msg.section_data or b""))
         if not msg.section_address or not msg.section_data:
             return
+        if self._pending_config is not None:
+            address = tuple(msg.section_address)
+            if address in self._pending_config:
+                self._pending_config[address] = msg
+            return
+        # A sidebar query may refresh a single zone type, but cannot
+        # establish a complete partition assignment map.
+        if 200 <= msg.section_address[0] <= 208 and (
+            self._section_capture is not None or self._section_waiters
+        ):
+            return
+        self._decode_panel_section(msg)
+
+    def _decode_panel_section(self, msg: SectionReadResponse) -> None:
         primary = msg.section_address[0]
         index = msg.section_address[1] if len(msg.section_address) > 1 else 0
         # First byte of section_data is the value for this item

@@ -179,6 +179,24 @@ restart.
 Config entries survive updates. If a release changes the config-entry schema, a
 migration runs automatically on startup.
 
+### Checking zone assignments after an upgrade
+
+Older caches contain lists of zone numbers without a record of how the
+panel bytes were decoded. An unmarked list can be correct, including on
+v1.1.1. Upgrading keeps that list unchanged. If it matches your panel,
+no action is needed.
+
+If membership differs from the panel, use **Reload panel config** when
+installer programming is appropriate. This requires a configured installer
+code. Without one, the existing map remains available. A complete read
+sets `assignment_encoding` to `lsb-first-v1` in integration diagnostics.
+This identifies the decoding method, not the age of the configuration.
+
+A missing zone definition, partition enable bitmap or required assignment
+byte prevents replacement of the map. Check the log for missing sections.
+Labels can still update independently. On a first installation without a
+complete map, check partition membership before relying on zone counts.
+
 ## Removal
 
 1. **Settings > Devices & Services > DSC PowerSeries Neo (ITv2) > overflow menu > Delete.**
