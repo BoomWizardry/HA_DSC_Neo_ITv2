@@ -1208,6 +1208,38 @@ class DscNeoCoordinator:
         except asyncio.CancelledError:
             raise
 
+    def synchronization_summary(self) -> dict[str, Any]:
+        """Report status received since connection, independent of entity creation."""
+        if self.connection_state != CONN_STATE_CONNECTED:
+            return {"status": "offline"}
+
+        def coverage(enabled: set[int] | None, received: set[int]) -> dict[str, Any]:
+            if enabled is None:
+                return {"expected": None, "received": len(received), "missing": None}
+            return {
+                "expected": len(enabled),
+                "received": len(enabled & received),
+                "missing": sorted(enabled - received),
+            }
+
+        zones = coverage(
+            {z for z, kind in self.zone_definitions.items() if kind}
+            if self.has_panel_config and self.zone_definitions else None,
+            self._zone_snapshots,
+        )
+        partitions = coverage(
+            {n for n, enabled in self.partition_enabled.items() if enabled}
+            if self.has_panel_config and self.partition_enabled else None,
+            {n for n, part in self.partitions.items() if part.alarm_status_received},
+        )
+        if zones["missing"] or partitions["missing"]:
+            status = "incomplete"
+        elif zones["expected"] is None or partitions["expected"] is None:
+            status = "unknown"
+        else:
+            status = "complete"
+        return {"status": status, "zones": zones, "partitions": partitions}
+
     async def _refresh_partition_snapshots(self, conn: ITv2Connection) -> None:
         """Retry missing startup data once, then reconcile known partitions."""
         await self._initial_state_pull(conn)

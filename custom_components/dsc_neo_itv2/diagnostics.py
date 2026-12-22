@@ -154,6 +154,7 @@ async def async_get_config_entry_diagnostics(
 
     coordinator_dump = {
         "connection_state": coord.connection_state,
+        "synchronization": coord.synchronization_summary(),
         "panel_firmware": coord.panel_firmware,
         "host": coord.host,
         "port": coord.port,

@@ -8,6 +8,7 @@ import pytest
 
 from custom_components.dsc_neo_itv2 import binary_sensor as sensors
 from custom_components.dsc_neo_itv2 import coordinator as dsc
+from custom_components.dsc_neo_itv2.diagnostics import async_get_config_entry_diagnostics
 
 
 @pytest.fixture
@@ -284,3 +285,50 @@ async def test_startup_retry_is_bounded(panel):
     initial.assert_awaited_once_with(conn)
     assert waits == [5, 60, 60]
     assert [m.command_sequence for m in sent] == [66, 32, 33, 34, 35]
+
+
+def test_sync_without_config_does_not_guess_membership(panel):
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    panel.max_partitions = 8
+    panel.max_zones = 64
+    status(panel, 4, "0500")
+    panel._update_zones(dsc.ModuleZoneStatus(1, 2, 1, bytes(2)))
+    summary = panel.synchronization_summary()
+    assert summary["status"] == "unknown"
+    assert summary["zones"] == {"expected": None, "received": 2, "missing": None}
+    assert summary["partitions"] == {"expected": None, "received": 1, "missing": None}
+
+
+def test_sync_tracks_complete_records_for_enabled_entities(panel):
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    panel.has_panel_config = True
+    panel.partition_enabled = {1: True, 2: False, 3: True}
+    panel.zone_definitions = {1: 1, 2: 0, 3: 1}
+    panel._touch_zone(3)
+    panel._update_zones(dsc.ModuleZoneStatus(1, 3, 2, bytes(5)))
+    status(panel, 1, "020000")
+    status(panel, 4, "05")
+    summary = panel.synchronization_summary()
+    assert summary["status"] == "incomplete"
+    assert summary["zones"] == {"expected": 2, "received": 1, "missing": [3]}
+    assert summary["partitions"] == {"expected": 2, "received": 1, "missing": [3]}
+    panel._update_zones(dsc.ModuleZoneStatus(3, 1, 1, bytes(1)))
+    status(panel, 4, "0500")
+    assert panel.synchronization_summary()["status"] == "complete"
+    panel.connection_state = dsc.CONN_STATE_DISCONNECTED
+    assert panel.synchronization_summary() == {"status": "offline"}
+
+
+async def test_sync_in_diagnostics_export(panel):
+    entry = SimpleNamespace(
+        runtime_data=panel, entry_id="test", title="test", version=1,
+        source="user", data={}, options={},
+    )
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    panel.has_panel_config = True
+    panel.partition_enabled = {1: True}
+    result = await async_get_config_entry_diagnostics(panel.hass, entry)
+    summary = result["coordinator"]["synchronization"]
+    assert summary["status"] == "incomplete"
+    assert summary["zones"]["expected"] is None
+    assert summary["partitions"]["missing"] == [1]

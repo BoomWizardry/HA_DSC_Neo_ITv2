@@ -123,3 +123,24 @@ Include:
 5. A redacted diagnostics download
 
 <https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues>
+
+## Checking status after a reconnect
+
+In a diagnostics download, inspect `coordinator.synchronization`. This is a
+snapshot of coverage since the current connection began. It includes later
+replies and cannot tell whether the first request succeeded or how recently
+a device reported. It sends no requests.
+
+- `complete` means all configured zones supplied a full status record and
+  all configured partitions supplied at least the arm and alarm status bytes.
+- `incomplete` means at least one configured item is missing. Check the
+  numbered lists in `zones.missing` and `partitions.missing`. A short reply or
+  an individual change notification alone does not count as a full record.
+- `unknown` means the expected membership of at least one group is unavailable
+  and no known item is missing. For a group without configuration, `received`
+  counts distinct reported slots and both `expected` and `missing` are null.
+- `offline` omits prior counts until the next connection.
+
+Counts depend on the cached configuration. A complete result does not verify
+zone assignments or the current physical state. Share only the summary if
+reporting a synchronization issue. The full export can contain zone names.
