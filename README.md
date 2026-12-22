@@ -281,7 +281,7 @@ detail came from.
 
 DSC, PowerSeries and Neo are trademarks of Johnson Controls / Tyco. This project
 is not affiliated with, endorsed by, or supported by them. See
-[custom_components/dsc_neo_itv2/brand/README.md](custom_components/dsc_neo_itv2/brand/README.md)
+[docs/brand-images.md](docs/brand-images.md)
 for the brand-asset trademark notice.
 
 ## Disclaimer

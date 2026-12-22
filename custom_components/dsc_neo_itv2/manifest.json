@@ -1,17 +1,20 @@
 {
   "domain": "dsc_neo_itv2",
   "name": "DSC PowerSeries Neo (ITv2)",
-  "codeowners": [
-    "@BoomWizardry"
-  ],
-  "config_flow": true,
-  "dependencies": [],
   "after_dependencies": [
     "frontend",
     "http",
     "panel_custom",
     "websocket_api"
   ],
+  "categories": [
+    "security_safety.alarm_systems"
+  ],
+  "codeowners": [
+    "@BoomWizardry"
+  ],
+  "config_flow": true,
+  "dependencies": [],
   "documentation": "https://github.com/BoomWizardry/HA_DSC_Neo_ITv2",
   "integration_type": "device",
   "iot_class": "local_push",
