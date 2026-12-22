@@ -8,10 +8,11 @@
 Monitor DSC PowerSeries Neo zones and partitions locally in Home Assistant
 through a TL280-family communicator. The panel connects directly to Home Assistant.
 
-**1.1.1 prerelease candidate · [Installation](docs/installation.md) · [Report an issue](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)**
+**1.1.1 prerelease · [Changelog](CHANGELOG.md) · [Installation](docs/installation.md) · [Report an issue](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)**
 
 ## Changes in the BoomWizardry fork
 
+- Restore local connectivity on the tested TL280 running firmware 5.63 with Type 2.
 - Correct zone assignments within each group of eight zones.
 - Request each partition's status separately and refresh it after reconnecting.
 - Discover partition sensors as soon as the first valid status arrives.
@@ -20,16 +21,18 @@ through a TL280-family communicator. The panel connects directly to Home Assista
 
 ## Hardware testing and limitations
 
-On one HS2064 with a TL280 running 5.63, the hardware test build connected
-with ConnectAlarm still in use. After a Home Assistant restart, all four
-partitions matched the expected states, all 15 configured zones appeared,
-and all 112 enabled entities were available.
+The 1.1.1 candidate connected to an HS2064 with a TL280 running firmware
+5.63 (Type 2). After restarting Home Assistant, the entities appeared
+together without waiting several minutes for partition sensors.
 
-**Known issue.** One automated session test still expects the original
-firmware extension echo. The hardware test build used the alternative
-response described in [issue #2](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/2).
-The cleaned-up release candidate still needs hardware testing. Compatibility
-with other firmware versions remains unverified for this change.
+Earlier checks on the same installation confirmed all four partition states,
+15 configured zones and 112 available entities. ConnectAlarm remained in use.
+The firmware adjustment is specific to 5.63 Type 2. Other firmware versions
+retain the previous response behavior and have synthetic regression coverage.
+
+If you see a different result, include your panel model, communicator model,
+firmware and Home Assistant version in the issue. Omit access codes, keys
+and device identifiers.
 
 ## Credits and inherited release history
 
