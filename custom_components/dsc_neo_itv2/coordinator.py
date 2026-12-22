@@ -142,6 +142,7 @@ class PartitionState:
     is_armed: bool = False
     from dataclasses import field as _status_field
     arm_state_received: bool = _status_field(default=False, kw_only=True)
+    alarm_status_received: bool = _status_field(default=False, kw_only=True)
     snapshot_received: bool = _status_field(default=False, kw_only=True)
     arming_mode: int = 0
     is_ready: bool = False
@@ -2308,8 +2309,6 @@ class DscNeoCoordinator:
         old_armed = part.is_armed
         old_bypassed = part.is_bypassed
         part.raw_status1 = s1
-        part.raw_status2 = s2
-        part.raw_status3 = s3
 
         # Status1 - the low 5 bits encode the arm-state value (mixed
         # numeric/flag enum per NeoHub PartitionStatus1); the top three
@@ -2345,17 +2344,23 @@ class DscNeoCoordinator:
         part.is_entry_delay = bool(s1 & 0x40)
         part.is_quick_exit  = bool(s1 & 0x80)
 
-        # Status2 - pure flag byte (NeoHub PartitionStatus2)
-        part.alarm_bit             = bool(s2 & 0x01)
-        part.is_trouble            = bool(s2 & 0x02)
-        part.is_bypassed           = bool(s2 & 0x04)
-        part.is_programming_mode   = bool(s2 & 0x08)
-        self._apply_alarm_memory(part, bool(s2 & 0x10))
-        part.is_door_chime_enabled = bool(s2 & 0x20)
-        part.is_audible_bell       = bool(s2 & 0x40)
+        # Short replies carry arm state but cannot clear omitted alarm flags.
+        if len(msg.partition_status) >= 2:
+            part.alarm_status_received = True
+            part.raw_status2 = s2
+            # Status2 - pure flag byte (NeoHub PartitionStatus2)
+            part.alarm_bit             = bool(s2 & 0x01)
+            part.is_trouble            = bool(s2 & 0x02)
+            part.is_bypassed           = bool(s2 & 0x04)
+            part.is_programming_mode   = bool(s2 & 0x08)
+            self._apply_alarm_memory(part, bool(s2 & 0x10))
+            part.is_door_chime_enabled = bool(s2 & 0x20)
+            part.is_audible_bell       = bool(s2 & 0x40)
 
         # Status3 - fire pre-alert window (verify time before full alarm)
-        part.is_fire_pre_alert = bool(s3 & 0x01)
+        if len(msg.partition_status) >= 3:
+            part.raw_status3 = s3
+            part.is_fire_pre_alert = bool(s3 & 0x01)
 
         # Disarming clears zone bypasses on the panel without a per-zone push.
         if (old_armed and not part.is_armed) or part.is_bypassed != old_bypassed:

@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from custom_components.dsc_neo_itv2 import binary_sensor as sensors
 from custom_components.dsc_neo_itv2 import coordinator as dsc
 
 
@@ -92,3 +93,46 @@ def test_partition_discovery_on_first_snapshot(panel):
         status(panel, 4, "050000")
     signal = f"{dsc.SIGNAL_CONNECTION_UPDATE}_{panel.entry_id}"
     assert sum(c.args == (panel.hass, signal) for c in send.call_args_list) == 4
+
+
+def test_alarm_sensors_wait_for_own_status_after_reconnect(panel):
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    entities = [
+        cls(panel, SimpleNamespace(entry_id="test"), 3)
+        for cls in (
+            sensors.DscNeoPartitionAlarmAny,
+            sensors.DscNeoPartitionFireAlarm,
+            sensors.DscNeoPartitionBurglaryAlarm,
+        )
+    ]
+    status(panel, 4, "050100")
+    assert entities[0].is_on is True
+    panel.connection_state = dsc.CONN_STATE_DISCONNECTED
+    assert all(not entity.available for entity in entities)
+    # Reuse the registered entities as the handshake resets live data.
+    panel.partitions.clear()
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    assert all(entity.is_on is None for entity in entities)
+    status(panel, 1, "020000")
+    panel._touch_partition(3)
+    assert all(entity.is_on is None for entity in entities)
+    status(panel, 4, "05")
+    assert all(entity.is_on is None for entity in entities)
+    status(panel, 4, "050100")
+    assert entities[0].is_on is True
+    status(panel, 4, "05")
+    assert entities[0].is_on is True
+    status(panel, 4, "020000")
+    assert all(entity.is_on is False for entity in entities)
+
+
+def test_alarm_before_first_status_is_visible(panel):
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    entity = sensors.DscNeoPartitionAlarmAny(panel, SimpleNamespace(entry_id="test"), 3)
+    part = panel._touch_partition(3)
+    panel._apply_alarm_memory(part, False)
+    panel._apply_alarm_memory(part, True)
+    panel._recompute_alarm(part)
+    assert entity.is_on is True
+    status(panel, 4, "05")
+    assert entity.is_on is True

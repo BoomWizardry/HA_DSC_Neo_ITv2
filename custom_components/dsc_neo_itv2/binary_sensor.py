@@ -434,7 +434,7 @@ class _DscNeoPartitionSubstateBase(BinarySensorEntity):
         raise NotImplementedError
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         return self._state_value()
 
     async def async_added_to_hass(self) -> None:
@@ -454,7 +454,20 @@ class _DscNeoPartitionSubstateBase(BinarySensorEntity):
         )
 
 
-class DscNeoPartitionAlarmAny(_DscNeoPartitionSubstateBase):
+class _PartitionAlarmSensor(_DscNeoPartitionSubstateBase):
+    """Report an active alarm immediately, but wait for status before reporting off."""
+
+    @property
+    def is_on(self) -> bool | None:
+        if self._state_value():
+            return True
+        part = self._coordinator.partitions.get(self.partition_number)
+        if part is None or not part.alarm_status_received:
+            return None
+        return False
+
+
+class DscNeoPartitionAlarmAny(_PartitionAlarmSensor):
     """On when the partition is currently in any alarm condition."""
     _kind = "alarm"
     _label = "Alarm"
@@ -466,7 +479,7 @@ class DscNeoPartitionAlarmAny(_DscNeoPartitionSubstateBase):
         return bool(part and part.is_in_alarm)
 
 
-class DscNeoPartitionFireAlarm(_DscNeoPartitionSubstateBase):
+class DscNeoPartitionFireAlarm(_PartitionAlarmSensor):
     """On when the partition is in alarm and the cause is a fire zone."""
     _kind = "fire_alarm"
     _label = "Fire alarm"
@@ -478,7 +491,7 @@ class DscNeoPartitionFireAlarm(_DscNeoPartitionSubstateBase):
         return bool(part and part.is_fire_alarm)
 
 
-class DscNeoPartitionBurglaryAlarm(_DscNeoPartitionSubstateBase):
+class DscNeoPartitionBurglaryAlarm(_PartitionAlarmSensor):
     """On when the partition is in alarm and the cause is not a fire zone."""
     _kind = "burglary_alarm"
     _label = "Burglary alarm"
