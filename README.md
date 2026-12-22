@@ -1,20 +1,58 @@
 # DSC PowerSeries Neo (ITv2) for Home Assistant
 
-> **Fork note:** fork of [LawPaul/HA_DSC_Neo_ITv2](https://github.com/LawPaul/HA_DSC_Neo_ITv2) carrying fixes not yet merged upstream. 1.0.1-1.0.3 come from [smarjancic/HA_DSC_Neo_ITv2](https://github.com/smarjancic/HA_DSC_Neo_ITv2) (reviewed, unchanged); later entries are this fork's own.
-> - **1.0.4** Same code as 1.0.3; manifest documentation and issue tracker point to this fork.
-> - **1.0.5** Upstream PR [#5](https://github.com/LawPaul/HA_DSC_Neo_ITv2/pull/5) (pcanto): disarm clears entry/exit delays ([#1](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/1)), command outputs send the activation byte ([#6](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/6)), partition discovery from `[200]`, OpenSession trailing bytes kept in the handshake echo (part of [#2](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/2)). Zone bypass now combines 1.0.1 with upstream PR [#10](https://github.com/LawPaul/HA_DSC_Neo_ITv2/pull/10) (greattypo): sessions serialized by a lock, the user menu is always exited if entered, an empty code is tried when no PIN is stored. Test for a disarm after a latched alarm.
+[![CI][ci-badge]][ci]
+[![Validate][validate-badge]][validate]
+[![hacs][hacs-badge]][hacs]
+[![License: GPL v3][license-badge]][license]
+
+Monitor DSC PowerSeries Neo zones and partitions locally in Home Assistant
+through a TL280-family communicator. The panel connects directly to Home Assistant.
+
+**1.1.1 prerelease candidate · [Installation](docs/installation.md) · [Report an issue](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)**
+
+## Changes in the BoomWizardry fork
+
+- Correct zone assignments within each group of eight zones.
+- Request each partition's status separately and refresh it after reconnecting.
+- Discover partition sensors as soon as the first valid status arrives.
+- Keep concurrent installer reads separate, prioritize the selected sidebar tab
+  and display errors for individual sections.
+
+## Hardware testing and limitations
+
+On one HS2064 with a TL280 running 5.63, the hardware test build connected
+with ConnectAlarm still in use. After a Home Assistant restart, all four
+partitions matched the expected states, all 15 configured zones appeared,
+and all 112 enabled entities were available.
+
+**Known issue.** One automated session test still expects the original
+firmware extension echo. The hardware test build used the alternative
+response described in [issue #2](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/2).
+The cleaned-up release candidate still needs hardware testing. Compatibility
+with other firmware versions remains unverified for this change.
+
+## Credits and inherited release history
+
+This fork builds on [lnikon84's v1.1.0](https://github.com/lnikon84/HA_DSC_Neo_ITv2/tree/v1.1.0)
+and [LawPaul's original integration](https://github.com/LawPaul/HA_DSC_Neo_ITv2).
+Thanks to smarjancic for earlier fixes, pcanto for firmware extension handling
+and tests, Gusarg77 for the 5.63 investigation and corrections, and parsifal71
+for merging and testing the shared files.
+
+The following notes describe earlier releases in the parent projects.
+
 > - **1.1.0** **PIN use** option under Configure: which actions the stored user PIN does without a code: *Arm and disarm* (default), *Disarm only* (nothing arms by accident), *Arm only*, *Neither*. New actions `arm_with_stored_pin` / `disarm_with_stored_pin` for automations that confirm the request themselves (e.g. a Face ID confirmed phone notification). **Stay arming** option: "Arm home" can arm Stay without the entry delay (the entry door alarms at once), like the keypad's `[*][9]`. Arming never sends an empty code. The panel link is now closed cleanly when HA stops. **DSC Panel** sidebar page (admin only, **read-only**, optional: a checkbox at setup and under Configure): shows the panel's installer settings like the keypad's menus, read with the installer code (never stored). Every installer section from a settings catalog (zones with wireless settings, partitions, system, PGM outputs and schedules, holidays, keypads, wireless system, communicator, reporting, receivers, labels, daylight saving); **Users** and **auto-arm / late-to-open times** with the master code; a **Codes** tab that shows the never-read code sections on demand after both codes; a **Status** tab (panel clock, partitions, troubles, door chime, alarm memory). Each menu is read when it is opened, with a strip showing what has been read. **Snapshots**: every setting to a JSON file in HA's config folder (part of HA backups), downloadable, comparable, optionally **secure** (codes encrypted with a key from the installer and master codes). Factory-reset and lockout sections are never read; nothing is ever written to the panel (saving comes in a later phase).
 > - **1.0.6** Fixes from the first install on an HS2064 + TL280 V05.03: codes can be removed under Configure (an emptied field used to come back); Type 1 panels get a Type 1 form; open/bypassed zone counts no longer lag one event; no "armed" flash before "arming"; zone labels without LCD padding; device name without the Integration ID (it moved to the serial number); interior zones default to motion; command outputs stay filtered after removing the installer code; debug log line per panel message; setup text and docs for firmware 5.0x (no Type 2), group 2 sections and the dial-in order.
-> - **1.0.1** Zone bypass works: the bypass write is sent inside User Bypass Programming with the stored user PIN (upstream [#7](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/7) / [#10](https://github.com/LawPaul/HA_DSC_Neo_ITv2/pull/10)). Panel rejections (non-zero `CommandResponse`) are logged as warnings.
-> - **1.0.2** Burglary alarms are reported (upstream [#9](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/9)): this panel never sets the partition's in-alarm bit, only Alarm in memory. A fresh off -> on of Alarm in memory while connected now sets the partition to `triggered` (Alarm / Burglary alarm sensors on, `partition_alarm` event) until disarm; the first value after startup is treated as a restore. `ModuleStatus_Zone_Alarm_Status` (0x0840) payloads are logged as warnings to verify their format; the `[count][zones]` reading from #9 is applied to zone alarm flags only when the body has exactly that shape.
+> - **1.0.5** Upstream PR [#5](https://github.com/LawPaul/HA_DSC_Neo_ITv2/pull/5) (pcanto): disarm clears entry/exit delays ([#1](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/1)), command outputs send the activation byte ([#6](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/6)), partition discovery from `[200]`, OpenSession trailing bytes kept in the handshake echo (part of [#2](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/2)). Zone bypass now combines 1.0.1 with upstream PR [#10](https://github.com/LawPaul/HA_DSC_Neo_ITv2/pull/10) (greattypo): sessions serialized by a lock, the user menu is always exited if entered, an empty code is tried when no PIN is stored. Test for a disarm after a latched alarm.
+> - **1.0.4** Same code as 1.0.3; manifest documentation and issue tracker updated for lnikon84's fork.
 > - **1.0.3** Stale zone bypass cleared: the panel clears zone bypasses on disarm without a per-zone update, so a zone bypassed while armed stayed "bypassed" in HA until the next reconnect. Zone status is now re-read from the panel a few seconds after a disarm, a partition bypass change and a bypass write.
+> - **1.0.2** Burglary alarms are reported (upstream [#9](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/9)): this panel never sets the partition's in-alarm bit, only Alarm in memory. A fresh off -> on of Alarm in memory while connected now sets the partition to `triggered` (Alarm / Burglary alarm sensors on, `partition_alarm` event) until disarm; the first value after startup is treated as a restore. `ModuleStatus_Zone_Alarm_Status` (0x0840) payloads are logged as warnings to verify their format; the `[count][zones]` reading from #9 is applied to zone alarm flags only when the body has exactly that shape.
+> - **1.0.1** Zone bypass works: the bypass write is sent inside User Bypass Programming with the stored user PIN (upstream [#7](https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues/7) / [#10](https://github.com/LawPaul/HA_DSC_Neo_ITv2/pull/10)). Panel rejections (non-zero `CommandResponse`) are logged as warnings.
 
-## Tested hardware and firmware (this fork)
+### Earlier hardware testing by lnikon84
 
-> **Read this first if something does not work.** This fork is developed and tested against **one
-> real system**, listed below. Other panels, communicators or firmware versions may behave
-> differently (section layouts, encryption types, which messages are answered). If yours differs,
-> that is the first thing to suspect.
+<details>
+<summary>Single-partition HS2064 E with TL280 firmware 5.03 on version 1.1.0</summary>
 
 | Part | Model | Firmware / version |
 |---|---|---|
@@ -46,13 +84,7 @@ the integration protocol and break unpatched integrations); TL2803G, 3G2080, TL2
 panels (HS2016, HS2032, HS2128); more than one partition; fire, CO or other 24-hour zones; other
 keypads (HS2ICN, HS2LED, HS2TCHP).
 
-[![CI][ci-badge]][ci]
-[![Validate][validate-badge]][validate]
-[![hacs][hacs-badge]][hacs]
-[![License: GPL v3][license-badge]][license]
-
-Native, local push integration for DSC PowerSeries Neo alarm panels over the
-ITv2 integration protocol. No Envisalink adapter and no cloud account required.
+</details>
 
 Home Assistant acts as the integration receiver: it listens on TCP, the panel's
 TL280/TL2803G/3G2080 communicator dials in, and zone, partition, alarm and
@@ -259,10 +291,10 @@ of any kind. Do not rely on it as your only means of monitoring or controlling
 your alarm system, and do not use it to replace a professionally monitored
 central station connection.
 
-[ci]: https://github.com/LawPaul/HA_DSC_Neo_ITv2/actions/workflows/ci.yaml
-[ci-badge]: https://github.com/LawPaul/HA_DSC_Neo_ITv2/actions/workflows/ci.yaml/badge.svg
-[validate]: https://github.com/LawPaul/HA_DSC_Neo_ITv2/actions/workflows/validate.yaml
-[validate-badge]: https://github.com/LawPaul/HA_DSC_Neo_ITv2/actions/workflows/validate.yaml/badge.svg
+[ci]: https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/actions/workflows/ci.yaml
+[ci-badge]: https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/actions/workflows/ci.yaml/badge.svg
+[validate]: https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/actions/workflows/validate.yaml
+[validate-badge]: https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/actions/workflows/validate.yaml/badge.svg
 [hacs]: https://github.com/hacs/integration
 [hacs-badge]: https://img.shields.io/badge/HACS-Custom-41BDF5.svg
 [license]: LICENSE

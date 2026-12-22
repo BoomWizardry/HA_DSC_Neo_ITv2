@@ -13,22 +13,27 @@
 
 ## 2. Install the integration
 
-### HACS (recommended)
+This fork uses the same `dsc_neo_itv2` domain as its parent projects. Back up
+your installation before switching forks. Only one copy can be active at a time.
+
+### HACS
+
+Check [releases](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/releases)
+for the version you want. If HACS does not offer that version, wait for
+publication or use the manual instructions below.
 
 1. HACS > **Integrations** > overflow menu > **Custom repositories**.
-2. Repository: `https://github.com/LawPaul/HA_DSC_Neo_ITv2`, Category:
+2. Repository: `https://github.com/BoomWizardry/HA_DSC_Neo_ITv2`, Category:
    **Integration**. Add.
 3. Find **DSC PowerSeries Neo (ITv2)** in the list, click **Download**.
 4. Restart Home Assistant.
 
 ### Manual
 
-```bash
-cd /config
-mkdir -p custom_components
-git clone https://github.com/LawPaul/HA_DSC_Neo_ITv2 /tmp/dsc
-cp -r /tmp/dsc/custom_components/dsc_neo_itv2 custom_components/
-```
+Download the source archive for the intended tag or branch. Extract it and
+copy only `custom_components/dsc_neo_itv2/` into your Home Assistant
+`config/custom_components/` directory. Check that the manifest is at
+`config/custom_components/dsc_neo_itv2/manifest.json`.
 
 Restart Home Assistant.
 
