@@ -10,6 +10,21 @@ state arrives via dispatcher signals from the coordinator, never by polling.
 Unless noted with **available offline**, an entity is `unavailable` whenever the
 panel connection state is not `connected`.
 
+## Defaults for new entities
+
+Existing registry entries retain their enabled or disabled setting. To enable
+an optional entity, open the DSC device in Home Assistant and select the entity.
+
+- Zone sensors and partition controls remain enabled. Bypass switches are
+  optional. The `dsc_neo_itv2.bypass_zone` action accepts the config entry,
+  partition, zone and desired bypass state independently of the switch.
+- Fire, fire pre-alert, burglary, alarm memory, ready and trouble sensors
+  remain enabled for each partition. The combined alarm, entry and exit
+  delays, chime, programming mode, counts and status summaries are optional.
+- Panel connection, firmware and system trouble remain enabled. Connection
+  state, panel time and individual trouble groups are optional. System
+  trouble lists the affected groups in `active_groups`.
+
 ## `alarm_control_panel`
 
 One per enabled partition.
@@ -37,6 +52,14 @@ Evaluated in priority order:
 
 ### Attributes
 
+The partition exposes `partition_number`, `label`, `is_ready`, `is_entry_delay`,
+`is_exit_delay`, `is_in_alarm`, `is_burglary_alarm`, `is_fire_alarm`,
+`is_fire_pre_alert`, `is_alarm_in_memory`, `is_trouble`, `is_programming_mode`
+and `is_door_chime_enabled`. Missing status bytes can leave flags unknown.
+Use `open_zone_count` and `bypassed_zone_count` for totals. They remain
+unknown until all assigned active zones report. Lists can be partial.
+
+Other attributes include
 `is_walk_test`, `is_audible_bell`, `is_quick_exit`, `is_bypassed`,
 `exit_delay_seconds`, `entry_delay_seconds`, `last_user_id`,
 `open_zones` (list of `{zone, label}`), `bypassed_zones` (list of
@@ -51,7 +74,7 @@ One per enabled zone.
 | Property | Value |
 |---|---|
 | Unique id | `{entry_id}_zone_{n}` |
-| `is_on` | zone is open/faulted |
+| `is_on` | zone open bit is set |
 | Device class | specific definition → wireless profile → interior or opening fallback |
 | Available | zone enabled and panel connected |
 
@@ -78,6 +101,10 @@ refreshes these attributes. Serial numbers are omitted.
 Attributes: `zone_number`, `label`, `zone_definition`, `zone_type`,
 `is_fire_zone`, `is_24_hour_zone`, `is_tamper`, `is_trouble`, `is_low_battery`,
 `is_alarm`, `is_bypassed`, `raw_status` (hex).
+
+The zone attributes `is_delinquent` and `is_alarm_in_memory` reflect bits
+0x10 and 0x40 of the zone status byte. Both are unknown until a complete
+zone record arrives. The fault flag is available separately as `is_trouble`.
 
 ### Panel connection
 

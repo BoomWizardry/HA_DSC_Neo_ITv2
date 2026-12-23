@@ -88,6 +88,7 @@ class DscNeoZoneBypassSwitch(SwitchEntity):
     On = zone is currently bypassed on the panel (won't trigger an
     intrusion alarm). Off = normal monitoring.
     """
+    _attr_entity_registry_enabled_default = False
 
     _attr_has_entity_name = True
     _attr_translation_key = "zone_bypass"

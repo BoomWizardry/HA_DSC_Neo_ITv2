@@ -118,6 +118,7 @@ class DscNeoFirmwareSensor(_DiagnosticSensorBase):
 
 
 class DscNeoConnectionStateSensor(_DiagnosticSensorBase):
+    _attr_entity_registry_enabled_default = False
     _attr_translation_key = "connection_state"
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = ["disconnected", "handshaking", "connected", "failed"]
@@ -221,6 +222,7 @@ class _PartitionSensorBase(DscNeoEntity, SensorEntity):
 
 class DscNeoOpenZonesCountSensor(_PartitionSensorBase):
     """Count of zones currently open in this partition."""
+    _attr_entity_registry_enabled_default = False
     _kind = "open_zones"
     _label = "Open zones"
     _attr_translation_key = "open_zones"
@@ -254,6 +256,7 @@ class DscNeoOpenZonesCountSensor(_PartitionSensorBase):
 
 class DscNeoBypassedZonesCountSensor(_PartitionSensorBase):
     """Count of zones currently bypassed in this partition."""
+    _attr_entity_registry_enabled_default = False
     _kind = "bypassed_zones"
     _label = "Bypassed zones"
     _attr_translation_key = "bypassed_zones"
@@ -304,6 +307,7 @@ class DscNeoPartitionFireStatusSensor(_PartitionSensorBase):
         trouble   - any fire zone has a trouble / tamper / low-batt bit set
         ok        - otherwise
     """
+    _attr_entity_registry_enabled_default = False
     _kind = "fire_status"
     _label = "Fire status"
     _attr_translation_key = "fire_status"
@@ -344,6 +348,7 @@ class DscNeoPartitionBurglaryStatusSensor(_PartitionSensorBase):
         not_ready    - disarmed but at least one zone is open
         disarmed     - disarmed (state unknown for "ready")
     """
+    _attr_entity_registry_enabled_default = False
     _kind = "burglary_status"
     _label = "Burglary status"
     _attr_translation_key = "burglary_status"
@@ -393,6 +398,7 @@ class DscNeoPartitionSystemStatusSensor(_PartitionSensorBase):
     would flag every partition as in trouble even when each partition
     itself is fine.
     """
+    _attr_entity_registry_enabled_default = False
     _kind = "system_status"
     _label = "System status"
     _attr_translation_key = "system_status"

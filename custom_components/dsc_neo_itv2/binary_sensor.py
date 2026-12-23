@@ -349,6 +349,7 @@ class DscNeoTroubleGroupEntity(_DscNeoTroubleBase):
     is active against the manual's Table 4-4 until we decode the
     bit-to-item mapping per firmware.
     """
+    _attr_entity_registry_enabled_default = False
 
     _attr_translation_key = "trouble_group"
 
@@ -464,6 +465,7 @@ class _PartitionAlarmSensor(_DscNeoPartitionSubstateBase):
 
 class DscNeoPartitionAlarmAny(_PartitionAlarmSensor):
     """On when the partition is currently in any alarm condition."""
+    _attr_entity_registry_enabled_default = False
     _kind = "alarm"
     _label = "Alarm"
     _attr_translation_key = "partition_alarm"
@@ -551,6 +553,7 @@ class DscNeoPartitionTrouble(_DscNeoPartitionSubstateBase):
 
 class DscNeoPartitionExitDelay(_DscNeoPartitionSubstateBase):
     """On during the exit-delay countdown after an arm command."""
+    _attr_entity_registry_enabled_default = False
     _kind = "exit_delay"
     _label = "Exit delay"
     _attr_translation_key = "partition_exit_delay"
@@ -564,6 +567,7 @@ class DscNeoPartitionExitDelay(_DscNeoPartitionSubstateBase):
 
 class DscNeoPartitionEntryDelay(_DscNeoPartitionSubstateBase):
     """On during the entry-delay countdown after a delay-zone trips."""
+    _attr_entity_registry_enabled_default = False
     _kind = "entry_delay"
     _label = "Entry delay"
     _attr_translation_key = "partition_entry_delay"
@@ -589,6 +593,7 @@ class DscNeoPartitionReadyToArm(_DscNeoPartitionSubstateBase):
 
 class DscNeoPartitionChimeEnabled(_DscNeoPartitionSubstateBase):
     """On when door chime is enabled for this partition."""
+    _attr_entity_registry_enabled_default = False
     _kind = "chime_enabled"
     _label = "Door chime enabled"
     _attr_translation_key = "partition_chime"
@@ -601,6 +606,7 @@ class DscNeoPartitionChimeEnabled(_DscNeoPartitionSubstateBase):
 
 class DscNeoPartitionProgrammingMode(_DscNeoPartitionSubstateBase):
     """On when the keypad is in installer programming mode."""
+    _attr_entity_registry_enabled_default = False
     _kind = "programming_mode"
     _label = "Installer programming"
     _attr_translation_key = "partition_programming"
