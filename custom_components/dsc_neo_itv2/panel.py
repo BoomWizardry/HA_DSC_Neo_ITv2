@@ -56,6 +56,7 @@ from .users import (
     user_code_values,
     user_title,
 )
+from .wireless_profiles import profile_from_dls_prefix
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -166,13 +167,30 @@ def _armed(coordinator: Any) -> bool:
     )
 
 
+def _zone_device(coordinator: Any, zone: int) -> dict[str, Any]:
+    prefixes = getattr(coordinator, "wireless_prefixes", {})
+    prefix = prefixes.get(zone) if isinstance(prefixes, dict) else None
+    profile = profile_from_dls_prefix(prefix)
+    if profile.enrollment == "unknown":
+        return {}
+    return {"device": {
+        "prefix": prefix, "enrollment": profile.enrollment, "family": profile.family,
+        "icon": profile.icon, "settings": sorted(profile.settings),
+        "option_bits": sorted(profile.option_bits),
+    }}
+
+
 def _items(coordinator: Any, area: str) -> list[dict[str, Any]]:
     meta = AREA_BY_KEY[area]
     labels = getattr(coordinator, "zone_labels", {}) or {}
     if meta.items == "zones":
         definitions = getattr(coordinator, "zone_definitions", {}) or {}
         zones = sorted(z for z, d in definitions.items() if d)
-        return [{"item": z, "title": zone_title(z, labels.get(z, ""))} for z in zones]
+        return [
+            {"item": z, "title": zone_title(z, labels.get(z, "")),
+             **(_zone_device(coordinator, z) if area == "zones" else {})}
+            for z in zones
+        ]
     if meta.items == "partitions":
         enabled = getattr(coordinator, "partition_enabled", {}) or {}
         parts = sorted(p for p, on in enabled.items() if on is True) or [1]
@@ -413,6 +431,9 @@ async def _read_area(
     items = [i for i in (wanted if wanted is not None else titles) if i in titles]
     item_list: list[dict[str, Any]] | None = None
     wireless_meta: dict[tuple[int, ...], dict[str, int | None]] = {}
+    devices = {
+        z: _zone_device(coordinator, z).get("device") for z in items
+    } if area == "wireless" else {}
     if area == "user_schedules":
         # [*][6] user functions with the master code (user_menus.py).
         if not master_code:
@@ -441,14 +462,19 @@ async def _read_area(
     else:
         reads: list[tuple[tuple[int, ...], int]] = []
         for item in items:
-            for read in reads_for(area, item):
+            device = devices.get(item)
+            requested = reads_for(area, item) if device is None else [
+                setting.read(item) for setting in settings_for(area)
+                if setting.key in device["settings"]
+            ]
+            for read in requested:
                 if _is_forbidden(read[0]):  # never, whatever the catalog says
                     continue
                 if read not in reads:
                     reads.append(read)
         # An area without items (nothing enrolled) needs no panel session.
         options = {"trace": trace} if trace is not None else {}
-        if reads and area == "wireless":
+        if area == "wireless":
             if trace is not None and trace.compare_ids:
                 for zone in sorted(set(items)):
                     identity = (804, 0, zone)
@@ -456,7 +482,7 @@ async def _read_area(
                         reads.append((identity, 1))
             data = await coordinator.async_read_sections(
                 session["code"], reads, wireless_meta=wireless_meta, **options,
-            )
+            ) if reads else []
         else:
             data = await coordinator.async_read_sections(session["code"], reads, **options) if reads else []
         answers = dict(zip(reads, data, strict=False))
@@ -470,8 +496,13 @@ async def _read_area(
     for item in items:
         values: dict[str, Any] = {}
         for setting in settings_for(area):
+            device = devices.get(item)
+            if device is not None and setting.key not in device["settings"]:
+                continue
             raw = answers.get(setting.read(item))
             value = setting.decode(raw)
+            if device is not None and setting.key == "wl_device_options" and value is not None:
+                value = [bit for bit in value if bit in device["option_bits"]]
             values[setting.key] = {
                 "value": value,
                 "text": setting.describe(value),
@@ -501,7 +532,7 @@ async def _read_area(
         for item in items:
             for setting in settings_for(area):
                 meta = wireless_meta.get(setting.read(item)[0])
-                if meta is not None:
+                if meta is not None and setting.key in live[str(item)]:
                     fields = live[str(item)]
                     fields[setting.key] = {**fields[setting.key], "response": meta}
         return {**read, "items": live}

@@ -890,6 +890,23 @@ class DscNeoPanel extends HTMLElement {
     const read = this._read(area, item, setting.key);
     if (area === "wireless") {
       const source = esc(setting.source.replace("[zone]", "[" + String(item).padStart(3, "0") + "]"));
+      const device = this._area("zones").items.find(z => z.item === item)?.device;
+      if (device) {
+        if (!device.settings.includes(setting.key)) return "";
+        let title = setting.title;
+        let text = read?.text ?? "No answer";
+        if (setting.key === "wl_device_options") {
+          title = "Device options";
+          if (Array.isArray(read?.value)) {
+            text = setting.bits.filter(b => device.option_bits.includes(b.value))
+              .map(b => b.label + (read.value.includes(b.value) ? " on" : " off")).join(" · ");
+          }
+        } else if (setting.key === "wl_disarm_activity") title = "High traffic shutdown";
+        else if (setting.key === "wl_event_counter" && read?.value != null) text = String(read.value);
+        else if (setting.key === "wl_zone_eol") title = "External input wiring";
+        return `<div class="field"><span class="t">${esc(title)}</span><span>${esc(text)}</span>
+          <span class="raw">${source}${read?.raw ? " · raw " + esc(read.raw) : ""}</span></div>`;
+      }
       const result = read?.raw ? "raw " + esc(read.raw) : "no answer";
       return `<div class="field"><span class="raw">${source} · ${result}</span></div>`;
     }
@@ -946,9 +963,10 @@ class DscNeoPanel extends HTMLElement {
       const changed = this._zoneChanged(z.item);
       const cls = "card" + (this.s.sel === z.item ? " sel" : "") + (changed ? " chg" : "");
       return `<button class="${cls}" data-action="sel" data-item="${z.item}" aria-pressed="${this.s.sel === z.item}">
-        <div style="display:flex;align-items:center;gap:10px"><span class="ico"><ha-icon icon="mdi:shield-outline"></ha-icon></span>
+        <div style="display:flex;align-items:center;gap:10px"><span class="ico"><ha-icon icon="${esc(z.device?.icon || "mdi:shield-outline")}"></ha-icon></span>
         <span class="muted grow">Zone ${z.item}</span>${changed ? '<span class="changed">CHANGED</span>' : ""}</div>
         <span style="font-size:15px;font-weight:500">${esc(z.title)}</span>
+        ${z.device?.enrollment === "enrolled" ? `<span class="muted">${esc(z.device.family || "Wireless device")} · ${esc(z.device.prefix)}</span>` : ""}
         <div style="display:flex;flex-wrap:wrap;gap:6px"><span class="tag${type || !pending("zones") ? "" : " shimmer"}">${esc(typeText)}</span></div>
       </button>`;
     }).join("");
@@ -970,8 +988,13 @@ class DscNeoPanel extends HTMLElement {
     if (!item) return "";
     const wl = this._area("wireless");
     const waiting = this.s.loading.wireless || this.s.queue.includes("wireless");
-    const wlPart = !this.s.reads.wireless
+    const device = item.device;
+    const wlPart = device?.enrollment === "none" ? ""
+      : device && !device.family ? `<p class="sep muted">Wireless prefix ${esc(device.prefix)} · No device profile available.</p>`
+      : !this.s.reads.wireless
       ? `<div class="sep muted">${waiting ? "Reading wireless settings…" : "Wireless settings unavailable."}</div>`
+      : device ? `<div class="sep"><strong>${esc(device.family)} · ${esc(device.prefix)}</strong>
+        ${wl.settings.map(setting => this._field("wireless", zone, setting, true)).join("")}</div>`
       : `<details class="sep"><summary>Wireless data [804] · raw replies</summary>
         <p class="muted">Enrollment unknown. Wired zones can also return values here.
         Device-specific settings cannot be verified.</p>

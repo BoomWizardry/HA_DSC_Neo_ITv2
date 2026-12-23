@@ -1235,3 +1235,31 @@ async def test_comparison_requires_trace_and_enabled_zones(hass, hass_ws_client,
         assert ids == ([1, 6, 9, 10, 13] if enabled else [])
         if enabled:
             assert call.kwargs["trace"].compare_ids
+
+
+async def test_cached_wireless_profiles_limit_reads_and_options(panel):
+    panel.wireless_prefixes = {1: "104", 6: "140"}
+    zones = panel_mod._items(panel, "zones")
+    assert [z["device"]["family"] for z in zones] == ["Magnetic contact", "Camera PIR"]
+    result = await panel_mod._read_area(panel, {"code": "4321"}, "wireless", None)
+    assert panel.async_read_sections.await_args.args[1] == [
+        ((804, 1, 1), 1), ((804, 6, 1), 1), ((804, 6, 3), 1), ((804, 6, 16), 1),
+    ]
+    assert set(result["items"]["1"]) == {"wl_device_options"}
+    assert result["items"]["1"]["wl_device_options"]["value"] == [4]
+    assert result["items"]["6"]["wl_device_options"]["value"] == [1, 4]
+
+
+async def test_empty_and_unmapped_slots_skip_wireless_settings(panel):
+    panel.wireless_prefixes = {1: "000", 6: "987"}
+    result = await panel_mod._read_area(panel, {"code": "4321"}, "wireless", None)
+    assert result["items"] == {"1": {}, "6": {}}
+    panel.async_read_sections.assert_not_awaited()
+
+
+async def test_contact_and_panic_settings_are_distinct(panel):
+    panel.wireless_prefixes = {1: "101", 6: "320"}
+    result = await panel_mod._read_area(panel, {"code": "4321"}, "wireless", None)
+    assert set(result["items"]["1"]) == {"wl_device_options", "wl_zone_eol"}
+    assert result["items"]["6"]["wl_device_options"]["value"] == [4]
+    assert panel_mod._items(panel, "zones")[1]["device"]["family"] == "Panic button"

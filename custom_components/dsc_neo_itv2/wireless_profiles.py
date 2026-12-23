@@ -4,7 +4,7 @@ These profiles describe one HS2064 installation. Missing fields are unverified.
 Never infer enrollment from a settings reply, zone definition or loop type.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 
@@ -15,6 +15,8 @@ class WirelessProfile:
     enrollment: Literal["unknown", "none", "enrolled"]
     settings: frozenset[str] = frozenset()
     option_bits: frozenset[int] = frozenset()
+    family: str = ""
+    icon: str = "mdi:shield-outline"
 
 
 _UNKNOWN = WirelessProfile("unknown")
@@ -26,17 +28,17 @@ _CONTACT = WirelessProfile(
 )
 _MOTION = WirelessProfile(
     "enrolled", frozenset({"wl_device_options", "wl_disarm_activity", "wl_event_counter"}),
-    frozenset({1, 4}),
+    frozenset({1, 4}), "Motion detector", "mdi:motion-sensor",
 )
 _PROFILES = {
     "000": _NONE,
-    "101": _CONTACT,
-    "104": _SUPERVISION,
+    "101": replace(_CONTACT, family="Magnetic contact", icon="mdi:door-closed"),
+    "104": replace(_SUPERVISION, family="Magnetic contact", icon="mdi:door-closed"),
     "123": _MOTION,
     "126": _MOTION,
-    "140": _MOTION,
+    "140": replace(_MOTION, family="Camera PIR", icon="mdi:camera"),
     "150": _MOTION,
-    "320": _SUPERVISION,
+    "320": replace(_SUPERVISION, family="Panic button", icon="mdi:gesture-tap-button"),
 }
 
 
