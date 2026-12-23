@@ -7,12 +7,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from custom_components.dsc_neo_itv2 import coordinator as coord_mod
 from custom_components.dsc_neo_itv2.const import CONF_USER_PIN
 from custom_components.dsc_neo_itv2.coordinator import DscNeoCoordinator
 from custom_components.dsc_neo_itv2.dsc_itv2.enums import ProgrammingMode
 from custom_components.dsc_neo_itv2.dsc_itv2.messages import (
     ConfigurationEnter,
     ConfigurationExit,
+    ModuleZoneStatus,
     SingleZoneBypassWrite,
 )
 from custom_components.dsc_neo_itv2.dsc_itv2.session import ConnectionSettings
@@ -33,6 +35,14 @@ def coordinator(hass, mock_config_entry):
     connection.is_open = True
     connection.send_message = AsyncMock()
     coordinator._active_conn = connection
+
+    def report(_reason):
+        write = connection.send_message.await_args_list[-2].args[0]
+        coordinator._update_zones(ModuleZoneStatus(
+            write.zone_number, 1, 1, bytes([0x80 if write.bypass_state else 0]),
+        ))
+
+    coordinator._schedule_zone_status_refresh = report
     return coordinator, connection
 
 
@@ -141,3 +151,39 @@ async def test_failed_menu_entry_does_not_attempt_exit(coordinator):
         await coordinator.async_bypass_zone(partition=1, zone=7, bypass=True)
     connection.send_message.assert_awaited_once()
     assert not coordinator._bypass_lock.locked()
+
+
+@pytest.mark.parametrize("reply", [
+    None,
+    ModuleZoneStatus(8, 1, 1, b"\x80"),
+    ModuleZoneStatus(7, 1, 1, b"\x00"),
+    ModuleZoneStatus(7, 1, 2, b"\x80"),
+])
+async def test_bypass_needs_a_matching_complete_report(coordinator, monkeypatch, reply):
+    coord, connection = coordinator
+    coord._touch_zone(7).is_bypassed = True
+    monkeypatch.setattr(coord_mod, "BYPASS_CONFIRM_TIMEOUT", 0.01)
+
+    def report(_reason):
+        if reply is not None:
+            coord._update_zones(reply)
+
+    coord._schedule_zone_status_refresh = report
+    with pytest.raises(RuntimeError, match="unconfirmed"):
+        await coord.async_bypass_zone(partition=1, zone=7, bypass=True)
+    assert connection.send_message.await_count == 3
+    assert coord._bypass_confirmation is None
+    assert not coord._bypass_lock.locked()
+
+
+async def test_confirmation_from_replacement_connection_is_invalid(coordinator):
+    coord, _ = coordinator
+
+    def report(_reason):
+        coord._active_conn = MagicMock(is_open=True)
+        coord._update_zones(ModuleZoneStatus(7, 1, 1, b"\x80"))
+
+    coord._schedule_zone_status_refresh = report
+    with pytest.raises(RuntimeError, match="connection changed"):
+        await coord.async_bypass_zone(partition=1, zone=7, bypass=True)
+    assert coord._bypass_confirmation is None

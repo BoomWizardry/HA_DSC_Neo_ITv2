@@ -119,6 +119,7 @@ CONFIG_RETRY_PAUSE = 2.0
 # Seconds to wait before re-reading zone status after a disarm, a partition
 # bypass change or a bypass write, so the panel has applied the change.
 ZONE_REFRESH_DELAY = 3.0
+BYPASS_CONFIRM_TIMEOUT = 8.0
 
 
 @dataclass
@@ -248,6 +249,7 @@ class DscNeoCoordinator:
         self.port = port
         self.installer_code = installer_code or None
         self._bypass_lock = asyncio.Lock()
+        self._bypass_confirmation: tuple[int, bool, asyncio.Event] | None = None
         # Installer sessions back to back: the panel answers "not in the
         # correct programming mode" (code 16) when a new session starts
         # right after the previous exit (seen 2026-12-12), so wait a little.
@@ -500,8 +502,30 @@ class DscNeoCoordinator:
                     await conn.send_message(ConfigurationExit(
                         command_sequence=0, partition=partition,
                     ))
-        # The panel does not always push the zone's new bypass flag; read it.
-        self._schedule_zone_status_refresh("bypass write")
+            # Keep the menu lock through confirmation. A prior cached value
+            # or an ordinary open/close update cannot confirm a bypass.
+            confirmed = asyncio.Event()
+            self._bypass_confirmation = (zone, bypass, confirmed)
+            try:
+                self._schedule_zone_status_refresh("bypass write")
+                try:
+                    async with asyncio.timeout(BYPASS_CONFIRM_TIMEOUT):
+                        await confirmed.wait()
+                except TimeoutError:
+                    raise RuntimeError(
+                        f"Zone {zone} on partition {partition}: bypass change unconfirmed. "
+                        "Check the keypad, zone eligibility and user PIN permissions."
+                    ) from None
+                if self._active_conn is not conn or not conn.is_open:
+                    raise RuntimeError("Panel connection changed during bypass confirmation")
+            finally:
+                self._bypass_confirmation = None
+
+    @callback
+    def _confirm_bypass_report(self, zone: int, bypass: bool) -> None:
+        pending = self._bypass_confirmation
+        if pending is not None and pending[:2] == (zone, bypass):
+            pending[2].set()
 
     def _check_maintenance_allowed(self) -> None:
         if self._active_conn is None or not self._active_conn.is_open:
@@ -2210,6 +2234,8 @@ class DscNeoCoordinator:
         if isinstance(msg, SingleZoneBypassStatus):
             zone = self._touch_zone(msg.zone_number)
             zone.is_bypassed = bool(msg.bypass_status)
+            if msg.bypass_status in (0, 1):
+                self._confirm_bypass_report(zone.number, zone.is_bypassed)
             self._send_zone_signal(zone.number)
             return
         if isinstance(msg, ModulePartitionStatus):
@@ -2541,6 +2567,8 @@ class DscNeoCoordinator:
             zone.is_low_battery = bool(raw & ZoneStatusFlags.LowBattery)
             zone.is_alarm       = bool(raw & ZoneStatusFlags.Alarm)
             zone.is_bypassed    = bool(raw & ZoneStatusFlags.Bypass)
+            if msg.status_size_in_bytes > 0 and offset + size <= len(msg.zone_status_bytes):
+                self._confirm_bypass_report(zone_no, zone.is_bypassed)
             self._send_zone_signal(zone_no)
             if zone.is_open != old_open:
                 self._fire_event(EVENT_ZONE_CHANGE, {
