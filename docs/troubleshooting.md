@@ -178,3 +178,17 @@ Without assignments, partition 1 uses the enabled zones or, if definitions
 are unavailable, the panel capacity (128 slots if unreported). This fallback
 can include other partitions. Counts remain unknown if the panel never
 reports the full expected range. Other partitions need an assignment map.
+
+## Partition summaries during reconnection
+
+System and burglary summaries wait for the partition's second status byte
+before showing OK, Ready or Disarmed. The alarm control panel can already
+display the arm state from the first byte. Active alarms, trouble and
+delays can appear as soon as the relevant evidence arrives.
+
+Fire pre-alert needs the third status byte. If the panel only sends two
+bytes, pre-alert can stay Unknown even when synchronization is complete.
+The fire summary also waits for status from assigned, identified fire zones
+before showing OK. An active fire-zone alarm flag blocks OK while the
+partition alarm classification is pending. Without zone definitions the
+integration cannot identify fire zones. Check the panel for confirmation.

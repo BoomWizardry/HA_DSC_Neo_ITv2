@@ -143,6 +143,7 @@ class PartitionState:
     from dataclasses import field as _status_field
     arm_state_received: bool = _status_field(default=False, kw_only=True)
     alarm_status_received: bool = _status_field(default=False, kw_only=True)
+    pre_alert_status_received: bool = _status_field(default=False, kw_only=True)
     snapshot_received: bool = _status_field(default=False, kw_only=True)
     arming_mode: int = 0
     is_ready: bool = False
@@ -1149,6 +1150,11 @@ class DscNeoCoordinator:
         if partition_no == 1:
             return sorted(self.zones)
         return []
+
+    @callback
+    def has_zone_snapshot(self, zone_no: int) -> bool:
+        """Whether a complete zone record arrived during this connection."""
+        return zone_no in self._zone_snapshots
 
     @callback
     def zone_count_members(self, partition_no: int) -> list[int] | None:
@@ -2552,6 +2558,7 @@ class DscNeoCoordinator:
 
         # Status3 - fire pre-alert window (verify time before full alarm)
         if len(msg.partition_status) >= 3:
+            part.pre_alert_status_received = True
             part.raw_status3 = s3
             part.is_fire_pre_alert = bool(s3 & 0x01)
 

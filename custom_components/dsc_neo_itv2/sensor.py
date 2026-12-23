@@ -311,21 +311,24 @@ class DscNeoPartitionFireStatusSensor(_PartitionSensorBase):
     _attr_options = FIRE_STATES
 
     @property
-    def native_value(self) -> str:
+    def native_value(self) -> str | None:
         part = self._coordinator.partitions.get(self.partition_number)
         if part and part.is_fire_alarm:
             return "alarm"
         if part and part.is_fire_pre_alert:
             return "pre_alert"
         zones = self._coordinator.zones
+        pending = False
         for zn in self._partition_zone_numbers():
-            z = zones.get(zn)
-            if z is None:
+            if not is_fire_zone(self._coordinator.zone_definitions.get(zn, 0)):
                 continue
-            if (z.is_trouble or z.is_tamper or z.is_low_battery) and is_fire_zone(
-                self._coordinator.zone_definitions.get(zn, 0)
-            ):
+            z = zones.get(zn)
+            if z and (z.is_trouble or z.is_tamper or z.is_low_battery):
                 return "trouble"
+            if z is None or z.is_alarm or not self._coordinator.has_zone_snapshot(zn):
+                pending = True
+        if pending or part is None or not part.pre_alert_status_received:
+            return None
         return "ok"
 
 
@@ -348,10 +351,10 @@ class DscNeoPartitionBurglaryStatusSensor(_PartitionSensorBase):
     _attr_options = BURGLARY_STATES
 
     @property
-    def native_value(self) -> str:
+    def native_value(self) -> str | None:
         part = self._coordinator.partitions.get(self.partition_number)
         if part is None:
-            return "disarmed"
+            return None
         if part.is_burglary_alarm:
             return "alarm"
         if part.is_entry_delay:
@@ -360,6 +363,8 @@ class DscNeoPartitionBurglaryStatusSensor(_PartitionSensorBase):
             return "armed"
         if part.is_exit_delay:
             return "exit_delay"
+        if not part.alarm_status_received:
+            return None
         if part.is_ready:
             return "ready"
         # Disarmed but not flagged "ready" - check if any zone is open
@@ -395,17 +400,17 @@ class DscNeoPartitionSystemStatusSensor(_PartitionSensorBase):
     _attr_options = SYSTEM_STATES
 
     @property
-    def native_value(self) -> str:
+    def native_value(self) -> str | None:
         part = self._coordinator.partitions.get(self.partition_number)
         if part is None:
-            return "ok"
+            return None
         if part.is_in_alarm:
             return "alarm"
         if part.is_trouble:
             return "trouble"
         if part.is_armed:
             return "armed"
-        return "ok"
+        return "ok" if part.alarm_status_received else None
 
 
 # Order = display order in the device card.

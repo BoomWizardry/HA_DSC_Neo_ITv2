@@ -510,9 +510,12 @@ class DscNeoPartitionFirePreAlert(_DscNeoPartitionSubstateBase):
     _attr_translation_key = "partition_fire_pre_alert"
     _attr_device_class = BinarySensorDeviceClass.SMOKE
 
-    def _state_value(self) -> bool:
+    @property
+    def is_on(self) -> bool | None:
         part = self._coordinator.partitions.get(self.partition_number)
-        return bool(part and part.is_fire_pre_alert)
+        if part is None or not part.pre_alert_status_received:
+            return None
+        return part.is_fire_pre_alert
 
 
 class DscNeoPartitionAlarmInMemory(_DscNeoPartitionSubstateBase):

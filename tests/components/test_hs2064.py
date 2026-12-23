@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from custom_components.dsc_neo_itv2 import alarm_control_panel as alarms
 from custom_components.dsc_neo_itv2 import binary_sensor as sensors
 from custom_components.dsc_neo_itv2 import coordinator as dsc
 from custom_components.dsc_neo_itv2 import sensor as counts
@@ -443,3 +444,82 @@ def test_zone_count_fallback_waits_for_panel_range(panel):
     panel._update_zones(dsc.ModuleZoneStatus(2, 1, 1, bytes(1)))
     assert panel.zone_count_members(1) == [1, 2]
     assert panel.zone_count_members(2) is None
+
+
+def test_registered_status_entities_across_reconnect(panel):
+    entry = SimpleNamespace(entry_id="test", data={})
+    control = alarms.DscNeoPartitionEntity(panel, entry, 3)
+    system = counts.DscNeoPartitionSystemStatusSensor(panel, entry, 3)
+    burglary = counts.DscNeoPartitionBurglaryStatusSensor(panel, entry, 3)
+    fire = counts.DscNeoPartitionFireStatusSensor(panel, entry, 3)
+    pre_alert = sensors.DscNeoPartitionFirePreAlert(panel, entry, 3)
+    entities = (control, system, burglary, fire, pre_alert)
+
+    def summaries():
+        return system.native_value, burglary.native_value, fire.native_value, pre_alert.is_on
+
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    status(panel, 4, "050100")
+    assert control.alarm_state == alarms.AlarmControlPanelState.TRIGGERED
+    assert summaries()[:2] == ("alarm", "alarm")
+    panel.connection_state = dsc.CONN_STATE_DISCONNECTED
+    assert all(not entity.available for entity in entities)
+    panel.partitions.clear()
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    assert all(entity.available for entity in entities)
+    assert control.alarm_state is None
+    assert summaries() == (None, None, None, None)
+    status(panel, 1, "020000")
+    panel._touch_partition(3)
+    assert control.alarm_state is None
+    assert summaries() == (None, None, None, None)
+    status(panel, 4, "05")
+    assert control.alarm_state == alarms.AlarmControlPanelState.ARMED_AWAY
+    assert summaries() == ("armed", "armed", None, None)
+    status(panel, 4, "02")
+    assert summaries() == (None, None, None, None)
+    status(panel, 4, "0200")
+    assert summaries() == ("ok", "ready", None, None)
+    status(panel, 4, "020001")
+    assert summaries()[2:] == ("pre_alert", True)
+    status(panel, 4, "0200")
+    assert summaries()[2:] == ("pre_alert", True)
+    status(panel, 4, "020000")
+    assert control.alarm_state == alarms.AlarmControlPanelState.DISARMED
+    assert summaries() == ("ok", "ready", "ok", False)
+
+
+def test_fire_summary_waits_only_for_assigned_fire_zones(panel):
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    panel.has_panel_config = True
+    panel.zone_partition_assignment = {1: [1, 2, 3], 2: [4]}
+    panel.zone_definitions = {1: 8, 2: 8, 3: 1, 4: 8}
+    fire = counts.DscNeoPartitionFireStatusSensor(panel, SimpleNamespace(entry_id="test"), 1)
+    status(panel, 1, "020000")
+    panel._touch_zone(1)
+    assert fire.native_value is None
+    panel._update_zones(dsc.ModuleZoneStatus(2, 1, 1, bytes([dsc.ZoneStatusFlags.Fault])))
+    assert fire.native_value == "trouble"
+    panel._update_zones(dsc.ModuleZoneStatus(2, 1, 1, bytes(1)))
+    assert fire.native_value is None
+    panel._update_zones(dsc.ModuleZoneStatus(1, 1, 1, bytes(1)))
+    assert fire.native_value == "ok"
+    panel._update_zones(dsc.ModuleZoneStatus(1, 1, 1, bytes([dsc.ZoneStatusFlags.Alarm])))
+    assert fire.native_value is None
+    status(panel, 1, "020100")
+    assert fire.native_value == "alarm"
+
+
+def test_status_summaries_keep_early_alarm_evidence(panel):
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    entry = SimpleNamespace(entry_id="test", data={})
+    part = panel._touch_partition(1)
+    panel._apply_alarm_memory(part, False)
+    panel._apply_alarm_memory(part, True)
+    panel._recompute_alarm(part)
+    assert counts.DscNeoPartitionSystemStatusSensor(panel, entry, 1).native_value == "alarm"
+    assert counts.DscNeoPartitionBurglaryStatusSensor(panel, entry, 1).native_value == "alarm"
+    panel.zone_definitions = {1: 8}
+    panel._touch_zone(1).is_alarm = True
+    panel._recompute_alarm(part)
+    assert counts.DscNeoPartitionFireStatusSensor(panel, entry, 1).native_value == "alarm"
