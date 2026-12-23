@@ -329,6 +329,7 @@ async def test_sync_in_diagnostics_export(panel):
     panel.partition_enabled = {1: True}
     result = await async_get_config_entry_diagnostics(panel.hass, entry)
     summary = result["coordinator"]["synchronization"]
+    assert result["coordinator"]["connection_timing"] == panel.connection_timing()
     assert summary["status"] == "incomplete"
     assert summary["zones"]["expected"] is None
     assert summary["partitions"]["missing"] == [1]
@@ -358,3 +359,46 @@ async def test_second_handshake_keeps_active_connection_available(panel):
     assert states == [dsc.CONN_STATE_CONNECTED]
     assert panel.connection_state == dsc.CONN_STATE_CONNECTED
     assert panel._active_conn is current
+
+
+async def test_timing_separates_first_attempt_and_successful_session(panel):
+    panel._listener_ready = 10.0
+    panel._listener_setup_ms = 25
+    panel._first_incoming = 11.0
+    panel._incoming_count = 1
+
+    async def events():
+        yield dsc.Connected("test", 2, 5, 63)
+        assert panel.connection_timing() == {
+            "listener_setup_ms": 25, "incoming_count": 2, "first_incoming_ms": 1000,
+            "session_start_ms": 170000, "handshake_ms": 250, "coverage_ms": None,
+        }
+
+    conn = SimpleNamespace(events=events, peer_addr=("localhost", 0), is_open=True)
+    with (
+        patch.object(dsc, "time") as clock,
+        patch.object(dsc, "clear_auth_failed_issue"),
+        patch.object(panel, "_spawn", side_effect=lambda coro, **kwargs: coro.close()),
+    ):
+        clock.monotonic.side_effect = [180.0, 180.25]
+        await panel._handle_connection(conn)
+    assert panel.connection_timing()["handshake_ms"] is None
+    assert panel.connection_timing()["first_incoming_ms"] == 1000
+
+
+def test_timing_freezes_first_complete_coverage(panel):
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    panel._session_ready = 20.0
+    panel.has_panel_config = True
+    panel.zone_definitions = {1: 1}
+    panel.partition_enabled = {1: True}
+    panel._record_coverage()
+    assert panel.connection_timing()["coverage_ms"] is None
+    panel._zone_snapshots.add(1)
+    status(panel, 1, "0200")
+    with patch.object(dsc, "time") as clock:
+        clock.monotonic.return_value = 22.5
+        panel._record_coverage()
+        clock.monotonic.return_value = 80.0
+        panel._record_coverage()
+    assert panel.connection_timing()["coverage_ms"] == 2500

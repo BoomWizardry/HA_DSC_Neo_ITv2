@@ -328,6 +328,13 @@ class DscNeoCoordinator:
 
         self._server: ITv2Server | None = None
         self._active_conn: ITv2Connection | None = None
+        self._listener_ready: float | None = None
+        self._listener_setup_ms: int | None = None
+        self._first_incoming: float | None = None
+        self._incoming_count = 0
+        self._session_started: float | None = None
+        self._session_ready: float | None = None
+        self._coverage_ms: int | None = None
         self._tasks: set[asyncio.Task] = set()
         self._zone_refresh_task: asyncio.Task | None = None
         self._stop_event_unsub = None
@@ -361,6 +368,7 @@ class DscNeoCoordinator:
     async def async_start(self) -> None:
         if self._server is not None:
             return
+        started = time.monotonic()
         # Hydrate cached panel config so entities can self-filter even
         # before the first panel connection happens.
         cached = await self._store.async_load()
@@ -375,6 +383,10 @@ class DscNeoCoordinator:
             self.async_prune_stale_entities()
         self._server = ITv2Server(self.settings, host=self.host, port=self.port)
         await self._server.start()
+        self._listener_ready = time.monotonic()
+        self._listener_setup_ms = round((self._listener_ready - started) * 1000)
+        self._first_incoming = None
+        self._incoming_count = 0
         _LOGGER.info(
             "DSC Neo coordinator listening on %s:%d (entry %s)",
             self.host, self._server.port, self.entry_id,
@@ -1208,6 +1220,30 @@ class DscNeoCoordinator:
         except asyncio.CancelledError:
             raise
 
+    def connection_timing(self) -> dict[str, int | None]:
+        """Report listener and current session durations without peer identifiers."""
+        def elapsed(start: float | None, end: float | None) -> int | None:
+            if start is None or end is None:
+                return None
+            return round((end - start) * 1000)
+
+        online = self.connection_state == CONN_STATE_CONNECTED
+        return {
+            "listener_setup_ms": self._listener_setup_ms,
+            "incoming_count": self._incoming_count,
+            "first_incoming_ms": elapsed(self._listener_ready, self._first_incoming),
+            "session_start_ms": elapsed(self._listener_ready, self._session_started) if online else None,
+            "handshake_ms": elapsed(self._session_started, self._session_ready) if online else None,
+            "coverage_ms": self._coverage_ms if online else None,
+        }
+
+    def _record_coverage(self) -> None:
+        """Freeze the first complete result observed after a status report."""
+        if self._session_ready is None or self._coverage_ms is not None:
+            return
+        if self.synchronization_summary()["status"] == "complete":
+            self._coverage_ms = round((time.monotonic() - self._session_ready) * 1000)
+
     def synchronization_summary(self) -> dict[str, Any]:
         """Report status received since connection, independent of entity creation."""
         if self.connection_state != CONN_STATE_CONNECTED:
@@ -1908,11 +1944,15 @@ class DscNeoCoordinator:
             _LOGGER.exception("DSC accept loop crashed")
 
     async def _handle_connection(self, conn: ITv2Connection) -> None:
+        incoming = time.monotonic()
+        self._incoming_count += 1
+        if self._first_incoming is None:
+            self._first_incoming = incoming
         if self._active_conn is None or not self._active_conn.is_open:
             self._update_connection_state(CONN_STATE_HANDSHAKING)
         try:
             async for event in conn.events():
-                self._dispatch_event(conn, event)
+                self._dispatch_event(conn, event, incoming=incoming)
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover (defensive)
@@ -1923,9 +1963,14 @@ class DscNeoCoordinator:
                 self._update_connection_state(CONN_STATE_DISCONNECTED)
 
     @callback
-    def _dispatch_event(self, conn: ITv2Connection, event: Any) -> None:
+    def _dispatch_event(
+        self, conn: ITv2Connection, event: Any, *, incoming: float | None = None,
+    ) -> None:
         if isinstance(event, Connected):
             self._active_conn = conn
+            self._session_started = incoming
+            self._session_ready = time.monotonic()
+            self._coverage_ms = None
             self.panel_session_id = event.session_id
             self.encryption_type = event.encryption_type
             self.panel_firmware = (
@@ -2030,7 +2075,9 @@ class DscNeoCoordinator:
             )
             return
         if isinstance(msg, ModuleZoneStatus):
-            self._update_zones(msg); return
+            self._update_zones(msg)
+            self._record_coverage()
+            return
         if isinstance(msg, NotificationLifestyleZoneStatus):
             # The Neo panel pushes zone open/close transitions via this
             # message in real time. Status: 0 = restored (closed),
@@ -2055,7 +2102,9 @@ class DscNeoCoordinator:
             self._send_zone_signal(zone.number)
             return
         if isinstance(msg, ModulePartitionStatus):
-            self._update_partition_status(msg); return
+            self._update_partition_status(msg)
+            self._record_coverage()
+            return
         if isinstance(msg, NotificationPartitionReadyStatus):
             part = self._touch_partition(msg.partition_number)
             # ReadyToArm = 1, ReadyToForceArm = 2; anything else = not ready

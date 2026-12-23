@@ -144,3 +144,24 @@ a device reported. It sends no requests.
 Counts depend on the cached configuration. A complete result does not verify
 zone assignments or the current physical state. Share only the summary if
 reporting a synchronization issue. The full export can contain zone names.
+
+## Timing a slow reconnect
+
+After reloading the integration, download diagnostics and look under
+`coordinator.connection_timing`. Durations use a monotonic clock in milliseconds.
+
+| Field | Measurement |
+| --- | --- |
+| `listener_setup_ms` | Coordinator startup through cache loading and listener startup. Excludes earlier Home Assistant startup and teardown. |
+| `incoming_count` | Connections handled since listener startup, including unsuccessful attempts. |
+| `first_incoming_ms` | Listener ready to the first incoming connection handler, including any scheduling delay. |
+| `session_start_ms` | Listener ready to the current session's incoming handler. Includes earlier sessions if the listener stayed up. |
+| `handshake_ms` | Current handler start to the coordinator receiving the connected event. |
+| `coverage_ms` | Connected event to the first zone or partition status report after which configured coverage was complete. |
+
+The two incoming offsets share a starting point. Do not add them together.
+A long first wait locates the delay before the coordinator handles a connection.
+It cannot distinguish a communicator retry interval from a network delay.
+A null value means the milestone has not been measured. Session fields are
+null while offline. Coverage can remain null without known membership.
+Check `synchronization` separately for current coverage.
