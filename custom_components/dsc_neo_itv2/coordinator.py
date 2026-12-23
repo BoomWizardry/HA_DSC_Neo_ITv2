@@ -1151,6 +1151,28 @@ class DscNeoCoordinator:
         return []
 
     @callback
+    def zone_count_members(self, partition_no: int) -> list[int] | None:
+        """Return countable members only after complete current-session records."""
+        assigned = self.zone_partition_assignment.get(partition_no)
+        if assigned is None:
+            # Preserve the partition-one fallback, but never infer completeness
+            # from just the zones that happened to report first.
+            if partition_no != 1:
+                return None
+            if self.has_panel_config and self.zone_definitions:
+                assigned = list(self.zone_definitions)
+            else:
+                # Match the startup request when capabilities are unavailable.
+                assigned = list(range(1, (self.max_zones or 128) + 1))
+        members = [
+            zn for zn in assigned
+            if not self.has_panel_config or self.zone_definitions.get(zn) != 0
+        ]
+        if any(zn not in self._zone_snapshots or zn not in self.zones for zn in members):
+            return None
+        return members
+
+    @callback
     def _touch_zone(self, zone_no: int) -> ZoneState:
         zone = self.zones.get(zone_no)
         if zone is None:

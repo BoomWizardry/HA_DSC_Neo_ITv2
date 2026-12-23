@@ -227,21 +227,27 @@ class DscNeoOpenZonesCountSensor(_PartitionSensorBase):
     _attr_state_class = SensorStateClass.MEASUREMENT
 
     @property
-    def native_value(self) -> int:
+    def native_value(self) -> int | None:
+        members = self._coordinator.zone_count_members(self.partition_number)
+        if members is None:
+            return None
         zones = self._coordinator.zones
         return sum(
-            1 for zn in self._partition_zone_numbers()
-            if zn in zones and zones[zn].is_open
+            1 for zn in members
+            if zones[zn].is_open
         )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
+        members = self._coordinator.zone_count_members(self.partition_number)
+        if members is None:
+            return {}
         zones = self._coordinator.zones
         return {
             "open_zones": [
                 {"zone": zn, "label": zones[zn].label}
-                for zn in sorted(self._partition_zone_numbers())
-                if zn in zones and zones[zn].is_open
+                for zn in sorted(members)
+                if zones[zn].is_open
             ],
         }
 
@@ -254,21 +260,27 @@ class DscNeoBypassedZonesCountSensor(_PartitionSensorBase):
     _attr_state_class = SensorStateClass.MEASUREMENT
 
     @property
-    def native_value(self) -> int:
+    def native_value(self) -> int | None:
+        members = self._coordinator.zone_count_members(self.partition_number)
+        if members is None:
+            return None
         zones = self._coordinator.zones
         return sum(
-            1 for zn in self._partition_zone_numbers()
-            if zn in zones and zones[zn].is_bypassed
+            1 for zn in members
+            if zones[zn].is_bypassed
         )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
+        members = self._coordinator.zone_count_members(self.partition_number)
+        if members is None:
+            return {}
         zones = self._coordinator.zones
         return {
             "bypassed_zones": [
                 {"zone": zn, "label": zones[zn].label}
-                for zn in sorted(self._partition_zone_numbers())
-                if zn in zones and zones[zn].is_bypassed
+                for zn in sorted(members)
+                if zones[zn].is_bypassed
             ],
         }
 

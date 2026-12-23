@@ -8,6 +8,7 @@ import pytest
 
 from custom_components.dsc_neo_itv2 import binary_sensor as sensors
 from custom_components.dsc_neo_itv2 import coordinator as dsc
+from custom_components.dsc_neo_itv2 import sensor as counts
 from custom_components.dsc_neo_itv2.diagnostics import async_get_config_entry_diagnostics
 
 
@@ -402,3 +403,43 @@ def test_timing_freezes_first_complete_coverage(panel):
         clock.monotonic.return_value = 80.0
         panel._record_coverage()
     assert panel.connection_timing()["coverage_ms"] == 2500
+
+
+@pytest.mark.parametrize(
+    ("cls", "flag", "key"),
+    [
+        (counts.DscNeoOpenZonesCountSensor, dsc.ZoneStatusFlags.Open, "open_zones"),
+        (counts.DscNeoBypassedZonesCountSensor, dsc.ZoneStatusFlags.Bypass, "bypassed_zones"),
+    ],
+)
+def test_partition_counts_wait_for_complete_zone_records(panel, cls, flag, key):
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    panel.has_panel_config = True
+    panel.zone_definitions = {1: 1, 2: 1, 3: 0}
+    panel.zone_partition_assignment = {1: [1, 2, 3], 2: [1], 3: []}
+    entry = SimpleNamespace(entry_id="test")
+    first, shared, empty = (cls(panel, entry, n) for n in (1, 2, 3))
+    assert empty.native_value == 0
+    assert first.native_value is None
+    panel._touch_zone(2)
+    panel._update_zones(dsc.ModuleZoneStatus(1, 2, 2, bytes(3)))
+    assert shared.native_value == 0
+    assert first.native_value is None
+    assert key not in first.extra_state_attributes
+    panel._update_zones(dsc.ModuleZoneStatus(2, 1, 1, bytes([flag])))
+    assert first.native_value == 1
+    assert first.extra_state_attributes[key][0]["zone"] == 2
+    panel._update_zones(dsc.ModuleZoneStatus(2, 1, 1, bytes(1)))
+    assert first.native_value == 0
+    assert first.extra_state_attributes[key] == []
+    panel._zone_snapshots.clear()
+    assert first.native_value is None
+
+
+def test_zone_count_fallback_waits_for_panel_range(panel):
+    panel.max_zones = 2
+    panel._update_zones(dsc.ModuleZoneStatus(1, 1, 1, bytes(1)))
+    assert panel.zone_count_members(1) is None
+    panel._update_zones(dsc.ModuleZoneStatus(2, 1, 1, bytes(1)))
+    assert panel.zone_count_members(1) == [1, 2]
+    assert panel.zone_count_members(2) is None

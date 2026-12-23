@@ -165,3 +165,16 @@ It cannot distinguish a communicator retry interval from a network delay.
 A null value means the milestone has not been measured. Session fields are
 null while offline. Coverage can remain null without known membership.
 Check `synchronization` separately for current coverage.
+
+## Open and bypassed zone counts after reconnecting
+
+Each partition waits for a complete zone status record for every enabled
+member. Until then its counts show Unknown and omit the zone lists. A
+confirmed empty assignment reads zero. Shared zones count in each assigned
+partition. Automations should check for a numeric state before comparing
+counts. Converting Unknown to zero defeats this check.
+
+Without assignments, partition 1 uses the enabled zones or, if definitions
+are unavailable, the panel capacity (128 slots if unreported). This fallback
+can include other partitions. Counts remain unknown if the panel never
+reports the full expected range. Other partitions need an assignment map.
