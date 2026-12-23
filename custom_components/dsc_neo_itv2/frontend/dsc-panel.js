@@ -195,7 +195,6 @@ class DscNeoPanel extends HTMLElement {
     window.removeEventListener("dsc-neo-panel-stale", this._onStale);
     this._clearCodes(false);
     this._clearUnlocked(false);
-    this._sectionTrace = null;
     if (this.s.session) this._ws("end", { session_id: this.s.session }).catch(() => {});
     this.s.session = null;
     this.s.run++;
@@ -271,14 +270,8 @@ class DscNeoPanel extends HTMLElement {
     const session = this.s.session;
     this.s.loading[area] = true; this._render();
     try {
-      const capture = ["zones", "wireless", "wireless_system"].includes(area) && this._sectionTrace;
-      if (capture) delete capture[area];
-      const res = await this._ws("read", {
-        session_id: session, area, ...(capture ? { trace: true } : {}),
-        ...(capture && this._compareIds && area === "wireless" ? { compare_ids: true } : {}),
-      });
+      const res = await this._ws("read", { session_id: session, area });
       if (run !== this.s.run || session !== this.s.session) return;
-      if (capture && capture === this._sectionTrace && res.trace) capture[area] = res.trace;
       this.s.reads[area] = res.items;
       this.s.readTimes[area] = new Date(res.read_at);
       delete this._readErrors[area];
@@ -726,7 +719,6 @@ class DscNeoPanel extends HTMLElement {
   async _end() {
     this._clearCodes(false);
     this._clearUnlocked(false);
-    this._sectionTrace = null;
     this._snapInstaller = ""; this._snapMaster = "";
     this._usersMaster = ""; this.s.usersError = "";
     this._probeInstaller = ""; this._probeMaster = "";
@@ -805,19 +797,6 @@ class DscNeoPanel extends HTMLElement {
     if (!el || el.disabled) return;
     const a = el.dataset.action;
     if (a === "start") this._start();
-    else if (a === "trace-toggle" || a === "trace-ids") {
-      this._compareIds = a === "trace-ids" && !this._sectionTrace;
-      this._sectionTrace = this._sectionTrace ? null : {};
-      this._render();
-    }
-    else if (a === "trace-download" && this._sectionTrace) {
-      const file = new Blob([JSON.stringify(this._sectionTrace, null, 2)], { type: "application/json" });
-      const url = URL.createObjectURL(file);
-      const link = document.createElement("a");
-      link.href = url; link.download = "dsc-section-trace.json";
-      document.body.appendChild(link); link.click(); link.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
     else if (a === "end") this._end();
     else if (a === "reread") this._rereadAll();
     else if (a === "tab") this._openTab(el.dataset.tab);
@@ -981,13 +960,6 @@ class DscNeoPanel extends HTMLElement {
       </button>`;
     }).join("");
     return `<div class="head"><h2>Zones</h2><span class="muted">${loading ? "Reading from the panel…" : "[001] type · [002] attributes · [804] wireless. Choose a zone."}</span></div>
-      <div class="head">
-        <button data-action="trace-toggle">${this._sectionTrace ? "Stop and clear trace" : "Enable read trace"}</button>
-        ${!this._sectionTrace ? `<button data-action="trace-ids">Trace wireless device prefixes</button>`
-          : this._compareIds ? '<span class="muted">Wireless prefix trace active. Device serials are omitted.</span>' : ""}
-        ${this._sectionTrace ? `<span class="muted">Latest reads captured: ${Object.keys(this._sectionTrace).length}/3</span>
-        <button data-action="trace-download" ${Object.keys(this._sectionTrace).length ? "" : "disabled"}>Download trace</button>` : ""}
-      </div>
       <div class="grid">${cards}</div>`;
   }
 

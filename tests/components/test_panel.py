@@ -1198,43 +1198,15 @@ async def test_wireless_metadata_only_in_live_result(panel):
     assert saved["raw"] == "09 24"
 
 
-async def test_trace_requires_explicit_zone_area_request(hass, hass_ws_client, panel):
+@pytest.mark.parametrize("area", ["zones", "wireless", "wireless_system"])
+async def test_sidebar_reads_do_not_request_identity_or_export_traces(hass, hass_ws_client, panel, area):
     client = await hass_ws_client(hass)
     session = await _session(client)
-    for area, enabled, expected in (
-        ("zones", False, False), ("partitions", True, False), ("wireless", True, True),
-    ):
-        reply = await _call(client, "read", session_id=session, area=area, trace=enabled)
-        assert ("trace" in reply["result"]) is expected
-        assert ("trace" in panel.async_read_sections.await_args.kwargs) is expected
-
-
-async def test_normal_trace_skips_identity_reads(hass, hass_ws_client, panel):
-    panel.zone_definitions[9] = 42
-    client = await hass_ws_client(hass)
-    session = await _session(client)
-    for area, enabled, expected in (
-        ("wireless", False, 0), ("zones", True, 0), ("wireless", True, 0),
-    ):
-        await _call(client, "read", session_id=session, area=area, trace=enabled)
-        reads = panel.async_read_sections.await_args.args[1]
-        assert reads.count(((804, 0, 9), 1)) == expected
-
-
-async def test_comparison_requires_trace_and_enabled_zones(hass, hass_ws_client, panel):
-    panel.zone_definitions.update({9: 42, 10: 12, 11: 0, 13: 3})
-    client = await hass_ws_client(hass)
-    session = await _session(client)
-    for enabled in (False, True):
-        reply = await _call(
-            client, "read", session_id=session, area="wireless", trace=enabled, compare_ids=True,
-        )
-        assert reply["success"]
-        call = panel.async_read_sections.await_args
-        ids = [addr[2] for addr, _ in call.args[1] if addr[:2] == (804, 0)]
-        assert ids == ([1, 6, 9, 10, 13] if enabled else [])
-        if enabled:
-            assert call.kwargs["trace"].compare_ids
+    reply = await _call(client, "read", session_id=session, area=area)
+    assert reply["success"]
+    assert "trace" not in reply["result"]
+    reads = panel.async_read_sections.await_args.args[1]
+    assert all(address[:2] != (804, 0) for address, _ in reads)
 
 
 async def test_cached_wireless_profiles_limit_reads_and_options(panel):
@@ -1266,12 +1238,11 @@ async def test_contact_and_panic_settings_are_distinct(panel):
     assert panel_mod._items(panel, "zones")[1]["device"]["family"] == "Panic button"
 
 
-@pytest.mark.parametrize("enabled,compare", [(False, False), (True, True), (True, False)])
-async def test_camera_sections_independent_of_trace(panel, enabled, compare):
-    panel.wireless_prefixes = {1: "101", 6: "140"}
-    trace = panel_mod.SectionTrace(compare_ids=compare) if enabled else None
+@pytest.mark.parametrize("other_prefix", ["101", "123", "320"])
+async def test_only_camera_profile_reads_camera_fields(panel, other_prefix):
+    panel.wireless_prefixes = {1: other_prefix, 6: "140"}
     session = {"code": "4321"}
-    result = await panel_mod._read_area(panel, session, "wireless", None, trace=trace)
+    result = await panel_mod._read_area(panel, session, "wireless", None)
     reads = panel.async_read_sections.await_args.args[1]
     camera = [(a, count) for a, count in reads if a[1] and a[2] in (4, 5, 11)]
     expected = [((804, 6, sub), 1) for sub in (4, 5, 11)]
