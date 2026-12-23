@@ -90,8 +90,8 @@ def test_device_classes_for_unambiguous_definitions(definition, device_class):
         ZoneDefinition.Interior,
     ],
 )
-def test_ambiguous_definitions_defer_to_label_inference(definition):
-    """Returning None tells the caller to fall back to the zone label."""
+def test_ambiguous_definitions_defer_to_hardware(definition):
+    """Returning None tells the caller to check the device profile."""
     assert device_class_for_definition(definition) is None
 
 

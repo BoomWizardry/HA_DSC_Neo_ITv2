@@ -10,13 +10,14 @@ from typing import Literal
 
 @dataclass(frozen=True)
 class WirelessProfile:
-    """Subset of settings observed in the four existing wireless reads."""
+    """Wireless capabilities and default classification observed for a device family."""
 
     enrollment: Literal["unknown", "none", "enrolled"]
     settings: frozenset[str] = frozenset()
     option_bits: frozenset[int] = frozenset()
     family: str = ""
     icon: str = "mdi:shield-outline"
+    device_class: Literal["opening", "motion", "safety"] | None = None
 
 
 _UNKNOWN = WirelessProfile("unknown")
@@ -28,18 +29,18 @@ _CONTACT = WirelessProfile(
 )
 _MOTION = WirelessProfile(
     "enrolled", frozenset({"wl_device_options", "wl_disarm_activity", "wl_event_counter"}),
-    frozenset({1, 4}), "Motion detector", "mdi:motion-sensor",
+    frozenset({1, 4}), "Motion detector", "mdi:motion-sensor", "motion",
 )
 CAMERA_SETTINGS = frozenset({"wl_image_brightness", "wl_image_contrast", "wl_camera_toggles"})
 _PROFILES = {
     "000": _NONE,
-    "101": replace(_CONTACT, family="Magnetic contact", icon="mdi:door-closed"),
-    "104": replace(_SUPERVISION, family="Magnetic contact", icon="mdi:door-closed"),
+    "101": replace(_CONTACT, family="Magnetic contact", icon="mdi:door-closed", device_class="opening"),
+    "104": replace(_SUPERVISION, family="Magnetic contact", icon="mdi:door-closed", device_class="opening"),
     "123": _MOTION,
     "126": _MOTION,
     "140": replace(_MOTION, settings=_MOTION.settings | CAMERA_SETTINGS, family="Camera PIR", icon="mdi:camera"),
     "150": _MOTION,
-    "320": replace(_SUPERVISION, family="Panic button", icon="mdi:gesture-tap-button"),
+    "320": replace(_SUPERVISION, family="Panic button", icon="mdi:gesture-tap-button", device_class="safety"),
 }
 
 

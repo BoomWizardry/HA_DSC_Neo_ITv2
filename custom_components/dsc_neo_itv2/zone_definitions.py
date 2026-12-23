@@ -129,7 +129,7 @@ KEYSWITCH_DEFINITIONS: frozenset[int] = frozenset({
 })
 
 # Interior zones are, by DSC convention, the motion detectors inside the
-# protected area. Used only when the label says nothing more specific.
+# protected area. Used when the enrolled hardware gives no more specific class.
 INTERIOR_DEFINITIONS: frozenset[int] = frozenset({
     ZoneDefinition.Interior,
     ZoneDefinition.InteriorStayAway,
@@ -145,9 +145,7 @@ def is_interior_zone(definition: int) -> bool:
 # --- Mapping to HA device_class ------------------------------------------
 #
 # Returns the most specific HA ``BinarySensorDeviceClass`` string for
-# each known zone definition. Returning ``None`` means "we don't have
-# strong information from the type byte alone: fall back to label
-# inference".
+# each known zone definition. Generic intrusion types defer to hardware.
 
 _DEVICE_CLASS_BY_DEFINITION: dict[int, str] = {
     # Fire
@@ -180,19 +178,13 @@ _DEVICE_CLASS_BY_DEFINITION: dict[int, str] = {
     ZoneDefinition.BellBuzzer24Hour:    "safety",
     # Doorbell
     ZoneDefinition.DoorBell:            "sound",
-    # Intentionally no entry for the generic intrusion types
-    # (Delay1, Delay2, Instant, Interior, DayZone, NightZone, ...). Those
-    # could be doors or motion or glass-break and the label is the
-    # only signal we have. Callers should fall back to label inference.
 }
 
 
 def device_class_for_definition(definition: int) -> str | None:
     """Return the HA ``BinarySensorDeviceClass`` string for a zone definition.
 
-    Returns ``None`` for definitions where the type alone isn't
-    informative (generic intrusion zones: caller should fall back to
-    label inference).
+    Returns ``None`` for generic zone functions such as Instant and Delay.
     """
     return _DEVICE_CLASS_BY_DEFINITION.get(definition)
 

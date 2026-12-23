@@ -52,7 +52,7 @@ One per enabled zone.
 |---|---|
 | Unique id | `{entry_id}_zone_{n}` |
 | `is_on` | zone is open/faulted |
-| Device class | zone definition -> label keyword -> `opening` |
+| Device class | specific definition → wireless profile → interior or opening fallback |
 | Available | zone enabled and panel connected |
 
 Device class resolution (`_resolve_device_class`):
@@ -60,9 +60,20 @@ Device class resolution (`_resolve_device_class`):
 1. `zone_definitions.device_class_for_definition()`: maps the panel's zone
    definition byte (`[001][N]`) to `smoke`, `gas`, `carbon_monoxide`,
    `moisture`, `heat`, `cold`, `safety`, `tamper`, `problem` or `sound`.
-2. `zone_labels.infer_device_class()`: longest-match keyword scan of the zone
-   label (`door`, `window`, `motion`, `garage`, `smoke`, ...).
-3. `opening`.
+2. Known wireless profiles select `motion` for PIRs (including cameras),
+   `opening` for contacts and `safety` for panic buttons.
+3. Remaining interior zones use `motion`. Other zones use `opening`.
+
+New zones suggest IDs such as `binary_sensor.dsc_neo_zone_012`. Existing
+registry IDs stay in place. Panel labels supply the default display name.
+Renaming a zone leaves its classification unchanged. After upgrading,
+check automations that depend on classes previously inferred from labels.
+Use **Show as** in Home Assistant for a specific purpose such as a window.
+
+`wireless_enrollment` is `unknown`, `none` or `enrolled`. Enrolled slots
+expose a three-digit `wireless_prefix`. The `wireless_family` attribute
+is populated for recognised families. A manual **Reload panel config**
+refreshes these attributes. Serial numbers are omitted.
 
 Attributes: `zone_number`, `label`, `zone_definition`, `zone_type`,
 `is_fire_zone`, `is_24_hour_zone`, `is_tamper`, `is_trouble`, `is_low_battery`,

@@ -21,7 +21,7 @@ PROTOCOL_DIR = COMPONENT_DIR / "dsc_itv2"
 PROTOCOL_MODULES = sorted(PROTOCOL_DIR.glob("*.py"))
 HA_FREE_HELPERS = [
     COMPONENT_DIR / name
-    for name in ("zone_definitions.py", "zone_attributes.py", "zone_labels.py")
+    for name in ("zone_definitions.py", "zone_attributes.py", "wireless_profiles.py")
 ]
 
 

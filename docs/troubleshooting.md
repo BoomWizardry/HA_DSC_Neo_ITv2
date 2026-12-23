@@ -25,7 +25,7 @@ panel is offline.
 | Connects, then drops every few minutes | Poll interval / another integration session already in use | Check `[851][429]`; make sure DLS, Alarm.com or another ITv2 client isn't holding the same session slot |
 | Zones missing | No installer code, or those zones have definition `0` | Add the installer code in Configure, then press **Reload panel config** |
 | Zones exist but are `unavailable` | Zone disabled in `[001][N]`, or panel disconnected | Reload panel config; check connection state |
-| Wrong zone device classes | No installer code, so classes are inferred from labels | Add the installer code and reload panel config |
+| Wrong zone device classes | Missing profile or generic zone definition | Reload panel config to refresh wireless profiles or set **Show as** in Home Assistant |
 | Zone labels are blank or wrong | Labels not programmed at the keypad | Program them in `[000][001]`, then reload panel config |
 | Arming does nothing | No user PIN stored and no code supplied | Enter the code in the UI prompt, or store a user PIN in Configure |
 | `Invalid access code` in the log | Stored user PIN is not valid on the panel | Verify the PIN at the keypad; check its partition permissions |

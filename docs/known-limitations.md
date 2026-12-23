@@ -28,8 +28,8 @@
   Programming" for a few seconds, and some configurations suspend reporting
   during that window. This is why it only runs on demand and on first setup,
   never on a schedule.
-- Without an installer code the integration falls back to label-keyword device
-  class inference and cannot hide disabled zones.
+- Without cached configuration or an installer code, zones use `opening` and
+  the integration cannot hide disabled zones.
 - PGM probing stops at PGM 32 (`MAX_PGM_TO_PROBE`). The protocol maximum is 164,
   but 32 covers a fully-loaded HS2128 and keeps the read to a few seconds.
 - Zone-follower PGM types (201-216) are not enumerated and won't produce

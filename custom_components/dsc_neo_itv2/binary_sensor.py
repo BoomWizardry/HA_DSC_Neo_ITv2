@@ -24,6 +24,7 @@ from .const import (
 )
 from .coordinator import DscNeoCoordinator
 from .dsc_itv2.messages import TROUBLE_GROUP_LABELS
+from .wireless_profiles import profile_from_dls_prefix
 from .zone_definitions import (
     definition_name,
     device_class_for_definition,
@@ -32,7 +33,6 @@ from .zone_definitions import (
     is_interior_zone,
     is_keyswitch,
 )
-from .zone_labels import infer_device_class
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -115,33 +115,18 @@ async def async_setup_entry(
 
 
 def _resolve_device_class(
-    definition: int | None, label: str | None,
+    definition: int | None, prefix: str | None,
 ) -> BinarySensorDeviceClass:
-    """Pick the best HA device_class for a zone.
-
-    Resolution order:
-        1. DSC zone-definition byte (most reliable: fire/gas/CO/water/etc.)
-        2. Zone-label keyword inference ("motion", "door", "glass", ...)
-        3. ``MOTION`` for interior zone definitions (DSC convention)
-        4. ``OPENING`` as a safe generic fallback.
-
-    Panels often program motion detectors as Instant or Delay zones like
-    the doors; then only the label (or HA's "Show as" setting) can tell.
-    """
-    if definition:
-        from_def = device_class_for_definition(definition)
-        if from_def:
-            try:
-                return BinarySensorDeviceClass(from_def)
-            except ValueError:
-                pass
-    raw = infer_device_class(label)
-    if raw == "opening" and definition and is_interior_zone(definition):
+    """Preserve specific panel functions, then use the enrolled hardware."""
+    specific = device_class_for_definition(definition or 0)
+    if specific:
+        return BinarySensorDeviceClass(specific)
+    hardware = profile_from_dls_prefix(prefix).device_class
+    if hardware:
+        return BinarySensorDeviceClass(hardware)
+    if definition and is_interior_zone(definition):
         return BinarySensorDeviceClass.MOTION
-    try:
-        return BinarySensorDeviceClass(raw)
-    except ValueError:
-        return BinarySensorDeviceClass.OPENING
+    return BinarySensorDeviceClass.OPENING
 
 
 class DscNeoZoneEntity(BinarySensorEntity):
@@ -159,6 +144,8 @@ class DscNeoZoneEntity(BinarySensorEntity):
         self._entry = entry
         self.zone_number = zone_number
         self._attr_unique_id = f"{entry.entry_id}_zone_{zone_number}"
+        # First-registration suggestion. HA keeps the registered ID for this unique ID.
+        self.entity_id = f"binary_sensor.dsc_neo_zone_{zone_number:03d}"
         self._attr_device_info = coordinator.panel_device_info
 
     @property
@@ -170,10 +157,9 @@ class DscNeoZoneEntity(BinarySensorEntity):
 
     @property
     def device_class(self) -> BinarySensorDeviceClass | None:
-        zone = self._coordinator.zones.get(self.zone_number)
-        definition = self._coordinator.zone_definitions.get(self.zone_number, 0)
         return _resolve_device_class(
-            definition, zone.label if zone else None,
+            self._coordinator.zone_definitions.get(self.zone_number),
+            self._coordinator.wireless_prefixes.get(self.zone_number),
         )
 
     @property
@@ -197,9 +183,14 @@ class DscNeoZoneEntity(BinarySensorEntity):
         if zone is None:
             return {}
         definition = self._coordinator.zone_definitions.get(self.zone_number, 0)
+        prefix = self._coordinator.wireless_prefixes.get(self.zone_number)
+        profile = profile_from_dls_prefix(prefix)
         # ``is_open`` is intentionally omitted: it duplicates ``is_on``.
         return {
             "zone_number": zone.number,
+            "wireless_enrollment": profile.enrollment,
+            "wireless_prefix": prefix if profile.enrollment == "enrolled" else None,
+            "wireless_family": profile.family or None,
             "label": zone.label,
             "zone_definition": definition,
             "zone_type": definition_name(definition) if definition else None,

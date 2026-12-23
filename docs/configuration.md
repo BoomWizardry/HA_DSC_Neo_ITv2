@@ -107,8 +107,7 @@ Refresh it on demand with the **Reload panel config** button or the
 
 Everything still works, with reduced fidelity:
 
-- Zone device classes fall back to keyword inference from the zone label
-  (`zone_labels.infer_device_class()`), then to `opening`.
+- Without cached panel settings, zones use `opening`. Labels supply display names only.
 - Every zone number up to the panel's reported capability is treated as
   potentially enabled, so unused zones may appear as entities.
 - All four command-output buttons remain available with generic labels because

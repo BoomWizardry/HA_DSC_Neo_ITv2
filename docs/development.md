@@ -15,7 +15,7 @@ HA_DSC_Neo_ITv2/
 │   ├── diagnostics.py         redacted diagnostics
 │   ├── zone_definitions.py    zone-definition byte -> device class / category
 │   ├── zone_attributes.py     section [002] / [307] bit decoders
-│   ├── zone_labels.py         label keyword -> device class
+│   ├── wireless_profiles.py   wireless capabilities and device classes
 │   ├── const.py  manifest.json  services.yaml  strings.json  icons.json
 │   ├── translations/          strings.json mirrors
 │   ├── brand/                 local brand images
@@ -34,7 +34,7 @@ HA_DSC_Neo_ITv2/
 **Rule: nothing under `dsc_itv2/` may import `homeassistant`.** That boundary is
 what makes the protocol layer testable without an event loop or an HA install,
 and what would let it be split out to PyPI later. The same rule applies to
-`zone_definitions.py`, `zone_attributes.py` and `zone_labels.py`, which are pure
+`zone_definitions.py`, `zone_attributes.py` and `wireless_profiles.py`, which are pure
 lookup tables. `tests/protocol/test_layering.py` enforces all of it.
 
 The protocol CI job installs no Home Assistant at all and runs
