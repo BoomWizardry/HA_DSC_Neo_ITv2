@@ -1207,3 +1207,15 @@ async def test_trace_requires_explicit_zone_area_request(hass, hass_ws_client, p
         reply = await _call(client, "read", session_id=session, area=area, trace=enabled)
         assert ("trace" in reply["result"]) is expected
         assert ("trace" in panel.async_read_sections.await_args.kwargs) is expected
+
+
+async def test_zone_nine_identity_only_on_traced_wireless(hass, hass_ws_client, panel):
+    panel.zone_definitions[9] = 42
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    for area, enabled, expected in (
+        ("wireless", False, 0), ("zones", True, 0), ("wireless", True, 1),
+    ):
+        await _call(client, "read", session_id=session, area=area, trace=enabled)
+        reads = panel.async_read_sections.await_args.args[1]
+        assert reads.count(((804, 0, 9), 1)) == expected

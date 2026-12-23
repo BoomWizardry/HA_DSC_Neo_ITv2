@@ -446,6 +446,10 @@ async def _read_area(
         # An area without items (nothing enrolled) needs no panel session.
         options = {"trace": trace} if trace is not None else {}
         if reads and area == "wireless":
+            # Development check only. Keep the extra reply out of settings and snapshots.
+            identity = (804, 0, 9)
+            if trace is not None and 9 in items and not _is_forbidden(identity):
+                reads.append((identity, 1))
             data = await coordinator.async_read_sections(
                 session["code"], reads, wireless_meta=wireless_meta, **options,
             )

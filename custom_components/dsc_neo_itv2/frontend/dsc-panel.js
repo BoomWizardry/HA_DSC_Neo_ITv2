@@ -950,7 +950,7 @@ class DscNeoPanel extends HTMLElement {
     }).join("");
     return `<div class="head"><h2>Zones</h2><span class="muted">${loading ? "Reading from the panel…" : "[001] type · [002] attributes · [804] wireless. Choose a zone."}</span></div>
       <div class="head">
-        <button data-action="trace-toggle">${this._sectionTrace ? "Stop and clear trace" : "Enable read trace"}</button>
+        <button data-action="trace-toggle">${this._sectionTrace ? "Stop and clear trace" : "Enable read trace + zone 9 ID check"}</button>
         ${this._sectionTrace ? `<span class="muted">Latest reads captured: ${Object.keys(this._sectionTrace).length}/3</span>
         <button data-action="trace-download" ${Object.keys(this._sectionTrace).length ? "" : "disabled"}>Download trace</button>` : ""}
       </div>

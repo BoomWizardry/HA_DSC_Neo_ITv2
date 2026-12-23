@@ -34,3 +34,10 @@ def test_wireless_section_truncated_header() -> None:
     for length in range(len(header)):
         with pytest.raises(ValueError):
             _decode(header[:length])
+
+
+def test_identity_address_preserves_zero_subsection() -> None:
+    request = messages.SectionRead(command_sequence=0, section_address=(804, 0, 9), count=1)
+    header = bytes.fromhex("20 03 24 00 00 00 09")
+    assert messages.encode_section_read(request) == b"\x00" + header
+    assert _decode(header + b"abcd").section_address == (804, 0, 9)

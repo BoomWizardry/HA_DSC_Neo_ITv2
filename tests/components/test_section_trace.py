@@ -52,3 +52,22 @@ def test_trace_limit():
         trace.add("request")
     assert len(trace.events) == MAX_EVENTS
     assert trace.dropped == 1
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        (b"320-1234", ["ascii"]),
+        (bytes.fromhex("03 20 12 34"), ["bcd-big"]),
+        ((3_201_234).to_bytes(4, "little"), ["decimal-little"]),
+        (b"", []),
+        (b"\x08\x24", []),
+    ],
+)
+def test_zone_nine_check_never_exports_id(payload, expected):
+    trace = SectionTrace()
+    for matched in (True, False):
+        trace.section(SectionReadResponse((804, 0, 9), payload), matched)
+    assert trace.events[0]["prefix_320_candidates"] == expected
+    assert "prefix_320_candidates" not in trace.events[1]
+    assert all("raw" not in event for event in trace.events)

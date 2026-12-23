@@ -29,6 +29,22 @@ def _width(address: tuple[int, ...]) -> int:
     return 0
 
 
+def _prefix_checks(data: bytes) -> list[str]:
+    """Compare possible zone 9 encodings with DLS prefix 320. Export no ID bytes."""
+    hits = []
+    if data.startswith(b"320"):
+        hits.append("ascii")
+    for order in ("big", "little"):
+        buf = data if order == "big" else data[::-1]
+        if buf.hex().startswith(("320", "0320")):
+            hits.append(f"bcd-{order}")
+        if len(buf) in (3, 4) and int.from_bytes(buf, "big") // 10000 == 320:
+            hits.append(f"decimal-{order}")
+        if len(buf) >= 2 and int.from_bytes(buf[:2], "big") == 320:
+            hits.append(f"prefix16-{order}")
+    return hits
+
+
 class SectionTrace:
     """Store only selected scalars. Never retain message or session objects."""
 
@@ -49,7 +65,9 @@ class SectionTrace:
     def section(self, reply: SectionReadResponse, matched: bool) -> None:
         address = tuple(reply.section_address or ())
         data = reply.section_data or b""
-        fields = {}
+        fields: dict[str, Any] = {}
+        if matched and address == (804, 0, 9):
+            fields["prefix_320_candidates"] = _prefix_checks(bytes(data))
         if matched and data and len(data) == _width(address):
             fields["raw"] = data.hex(" ")
         self.add(
