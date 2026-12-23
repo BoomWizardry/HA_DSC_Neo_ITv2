@@ -867,6 +867,11 @@ class DscNeoPanel extends HTMLElement {
     if (this.s.hidden?.[area]?.[String(item)]?.includes(setting.key)) return "";
     const k = `${area}|${item}|${setting.key}`;
     const read = this._read(area, item, setting.key);
+    if (area === "wireless") {
+      const source = esc(setting.source.replace("[zone]", "[" + String(item).padStart(3, "0") + "]"));
+      const result = read?.raw ? "raw " + esc(read.raw) : "no answer";
+      return `<div class="field"><span class="raw">${source} · ${result}</span></div>`;
+    }
     const value = this._value(area, item, setting.key);
     const changed = k in this.s.edits;
     const title = esc(setting.title) + (setting.verified || setting.title.includes("⚠️") ? "" : " ⚠️");
@@ -939,10 +944,10 @@ class DscNeoPanel extends HTMLElement {
     const waiting = this.s.loading.wireless || this.s.queue.includes("wireless");
     const wlPart = !this.s.reads.wireless
       ? `<div class="sep muted">${waiting ? "Reading wireless settings…" : "Wireless settings unavailable."}</div>`
-      : `<div class="sep"><strong>Wireless settings [804]</strong>
+      : `<details class="sep"><summary>Wireless data [804] · raw replies</summary>
         <p class="muted">Enrollment unknown. Wired zones can also return values here.
-        Some fields may not apply to this device.</p>
-        ${wl.settings.map((setting) => this._field("wireless", zone, setting, true)).join("")}</div>`;
+        Device-specific settings cannot be verified.</p>
+        ${wl.settings.map((setting) => this._field("wireless", zone, setting, true)).join("")}</details>`;
     return `<aside class="detail" aria-label="Zone details">
       <div style="display:flex;align-items:center;gap:10px"><div class="grow"><div class="muted">Zone ${zone}</div>
       <h2 style="margin:2px 0 0;font-size:19px;font-weight:500">${esc(item.title)}</h2></div>
