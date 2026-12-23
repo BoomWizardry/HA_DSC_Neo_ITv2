@@ -1179,3 +1179,20 @@ def test_an_untrusted_since_falls_back_to_five_minutes(since):
     now = panel_mod._dt.datetime(2026, 12, 12, 20, 0, tzinfo=panel_mod._dt.UTC)
     msg = {"since": since} if since else {}
     assert panel_mod._fresh_since(msg, now) == now - panel_mod.SNAPSHOT_MAX_AGE
+
+
+async def test_wireless_metadata_only_in_live_result(panel):
+    meta = {"module": 5, "index": 4, "count": 1, "length": 2}
+
+    async def read_sections(_code, reads, *, wireless_meta):
+        wireless_meta[(804, 6, 1)] = meta
+        return [ANSWERS.get(r) for r in reads]
+
+    panel.async_read_sections.side_effect = read_sections
+    session = {"code": "5555"}
+    result = await panel_mod._read_area(panel, session, "wireless", None)
+    assert result["items"]["6"]["wl_device_options"]["response"] == meta
+    assert "response" not in result["items"]["1"]["wl_device_options"]
+    saved = session["reads"]["wireless"]["items"]["6"]["wl_device_options"]
+    assert "response" not in saved
+    assert saved["raw"] == "09 24"

@@ -432,3 +432,23 @@ async def test_probe_refuses_a_request_that_is_not_allowed(coordinator):
     with pytest.raises(ValueError):
         await coord.async_probe("5555", "1234", [bad])
     connection.send_message.assert_not_called()
+
+
+async def test_wireless_reply_metadata(coordinator):
+    coord, connection = coordinator
+    addresses = [(804, 6, sub) for sub in (1, 2, 3, 16)]
+    connection.answers.update(dict(zip(addresses[:3], [b"\x09\x24", b"\x00", b""], strict=True)))
+    connection.answers.pop(addresses[3], None)
+    meta = {}
+    data = await coord.async_read_sections(
+        "5555", [(a, 2 if a == addresses[0] else 1) for a in addresses],
+        timeout=0.05, wireless_meta=meta,
+    )
+    assert data == [b"\x09\x24", b"\x00", None, None]
+    assert set(meta) == set(addresses)
+    assert [meta[a]["length"] for a in addresses] == [2, 1, 0, None]
+    assert meta[addresses[1]] == {"module": None, "index": 0, "count": 1, "length": 1}
+    assert [m.section_address for m in _sent(connection) if isinstance(m, SectionRead)] == [
+        (1, 1), *addresses,
+    ]
+    assert not coord._section_waiters

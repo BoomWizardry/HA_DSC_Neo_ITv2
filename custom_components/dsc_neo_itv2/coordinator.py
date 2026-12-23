@@ -253,7 +253,7 @@ class DscNeoCoordinator:
         self._last_session_codes: list[int] = []
         # Panel maintenance (E7): futures waiting for a SectionReadResponse,
         # keyed by section address.
-        self._section_waiters: dict[tuple[int, ...], asyncio.Future[bytes]] = {}
+        self._section_waiters: dict[tuple[int, ...], asyncio.Future[SectionReadResponse]] = {}
         self._pending_config: dict[tuple[int, int], SectionReadResponse | None] | None = None
         self._section_capture: list[tuple[tuple[int, ...], bytes]] | None = None
         self._response_capture: list[int] | None = None
@@ -506,6 +506,7 @@ class DscNeoCoordinator:
         installer_code: str,
         reads: list[tuple[tuple[int, ...], int]],
         timeout: float,
+        wireless_meta: dict[tuple[int, ...], dict[str, int | None]] | None = None,
     ) -> tuple[list[bytes | None], list[tuple[tuple[int, ...], bytes]], list[int]]:
         """One read-only installer session: read each (address, count).
 
@@ -537,17 +538,30 @@ class DscNeoCoordinator:
                     for n, (address, count) in enumerate(reads):
                         if not conn.is_open:
                             break
-                        future: asyncio.Future[bytes] = loop.create_future()
+                        future: asyncio.Future[SectionReadResponse] = loop.create_future()
                         self._section_waiters[address] = future
-                        await conn.send_message(SectionRead(
-                            command_sequence=0, section_address=address, count=count,
-                        ))
                         try:
-                            data: bytes | None = await asyncio.wait_for(future, timeout)
-                        except TimeoutError:
-                            data = None
+                            await conn.send_message(SectionRead(
+                                command_sequence=0, section_address=address, count=count,
+                            ))
+                            try:
+                                reply = await asyncio.wait_for(future, timeout)
+                            except TimeoutError:
+                                reply = None
                         finally:
                             self._section_waiters.pop(address, None)
+                        data = None if reply is None else bytes(reply.section_data or b"")
+                        if (
+                            wireless_meta is not None and len(address) == 3
+                            and address[0] == 804 and 1 <= address[1] <= 128
+                            and address[2] in (1, 2, 3, 16)
+                        ):
+                            wireless_meta[address] = {
+                                "module": reply.module if reply else None,
+                                "index": reply.index if reply else None,
+                                "count": reply.count if reply else None,
+                                "length": len(data) if data is not None else None,
+                            }
                         if data is None and n == 0:
                             raise RuntimeError("no_answer")
                         results.append(data or None)
@@ -641,7 +655,7 @@ class DscNeoCoordinator:
                 self._section_capture = None
                 self._response_capture = None
 
-    async def _control_read(self, conn: Any, control: asyncio.Future[bytes],
+    async def _control_read(self, conn: Any, control: asyncio.Future[SectionReadResponse],
                             timeout: float) -> None:
         """[001][001] must answer, else the installer code was wrong."""
         self._section_waiters[(1, 1)] = control
@@ -768,6 +782,7 @@ class DscNeoCoordinator:
         reads: list[tuple[tuple[int, ...], int]],
         *,
         timeout: float = 2.0,
+        wireless_meta: dict[tuple[int, ...], dict[str, int | None]] | None = None,
     ) -> list[bytes | None]:
         """Read arbitrary catalog sections in one read-only session.
 
@@ -788,7 +803,7 @@ class DscNeoCoordinator:
         before = dict(self.zone_definitions)
         try:
             results, _extra, _codes = await self._read_sections_session(
-                installer_code, [((1, 1), 1), *reads], timeout,
+                installer_code, [((1, 1), 1), *reads], timeout, wireless_meta,
             )
         except RuntimeError as err:
             # "Not in the correct programming mode": the panel was still
@@ -800,7 +815,7 @@ class DscNeoCoordinator:
             await asyncio.sleep(CONFIG_RETRY_PAUSE)
             self._check_maintenance_allowed()
             results, _extra, _codes = await self._read_sections_session(
-                installer_code, [((1, 1), 1), *reads], timeout,
+                installer_code, [((1, 1), 1), *reads], timeout, wireless_meta,
             )
         if self.zone_definitions != before and self.has_panel_config:
             _LOGGER.info("Panel read changed zone definitions; updating the cache")
@@ -2322,7 +2337,7 @@ class DscNeoCoordinator:
             )
         waiter = self._section_waiters.get(tuple(msg.section_address or ()))
         if waiter is not None and not waiter.done():
-            waiter.set_result(bytes(msg.section_data or b""))
+            waiter.set_result(msg)
         if not msg.section_address or not msg.section_data:
             return
         if self._pending_config is not None:

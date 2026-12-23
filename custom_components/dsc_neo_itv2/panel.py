@@ -404,6 +404,7 @@ async def _read_area(
     titles = {i["item"]: i["title"] for i in _items(coordinator, area)}
     items = [i for i in (wanted if wanted is not None else titles) if i in titles]
     item_list: list[dict[str, Any]] | None = None
+    wireless_meta: dict[tuple[int, ...], dict[str, int | None]] = {}
     if area == "user_schedules":
         # [*][6] user functions with the master code (user_menus.py).
         if not master_code:
@@ -438,7 +439,12 @@ async def _read_area(
                 if read not in reads:
                     reads.append(read)
         # An area without items (nothing enrolled) needs no panel session.
-        data = await coordinator.async_read_sections(session["code"], reads) if reads else []
+        if reads and area == "wireless":
+            data = await coordinator.async_read_sections(
+                session["code"], reads, wireless_meta=wireless_meta,
+            )
+        else:
+            data = await coordinator.async_read_sections(session["code"], reads) if reads else []
         answers = dict(zip(reads, data, strict=False))
         if AREA_BY_KEY[area].items == "modules" and wanted is None:
             # A slot that answers is an enrolled module; keypads follow it.
@@ -475,6 +481,16 @@ async def _read_area(
         read["item_list"] = item_list
     if wanted is None:  # a full area read is what a snapshot stores
         session.setdefault("reads", {})[area] = {**read, "titles": titles}
+    if wireless_meta:
+        # Keep response metadata in the live sidebar only, outside saved snapshots.
+        live = {key: fields.copy() for key, fields in result.items()}
+        for item in items:
+            for setting in settings_for(area):
+                meta = wireless_meta.get(setting.read(item)[0])
+                if meta is not None:
+                    fields = live[str(item)]
+                    fields[setting.key] = {**fields[setting.key], "response": meta}
+        return {**read, "items": live}
     return read
 
 
