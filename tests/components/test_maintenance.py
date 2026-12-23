@@ -452,3 +452,20 @@ async def test_wireless_reply_metadata(coordinator):
         (1, 1), *addresses,
     ]
     assert not coord._section_waiters
+
+
+async def test_trace_matches_requests_and_clears(coordinator):
+    from custom_components.dsc_neo_itv2.section_trace import SectionTrace
+
+    coord, connection = coordinator
+    connection.answers[(804, 6, 3)] = b"\x00"
+    connection.answers.pop((804, 6, 16), None)
+    trace = SectionTrace()
+    reads = [((804, 6, 3), 1), ((804, 6, 16), 1)]
+    data = await coord.async_read_sections("5555", reads, timeout=0.05, trace=trace)
+    assert data == [b"\x00", None]
+    assert [row["kind"] for row in trace.events] == [
+        "enter", "request", "reply", "request", "reply", "request", "timeout", "exit",
+    ]
+    assert trace.events[4]["raw"] == "00"
+    assert coord._section_trace is None

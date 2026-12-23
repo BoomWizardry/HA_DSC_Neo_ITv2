@@ -105,6 +105,7 @@ from .repairs import (
     set_auth_failed_issue,
     sync_trouble_issues,
 )
+from .section_trace import SectionTrace
 from .storage import CachedPanelConfig, PanelConfigStore
 from .zone_definitions import is_fire_zone
 
@@ -256,6 +257,7 @@ class DscNeoCoordinator:
         # keyed by section address.
         self._section_waiters: dict[tuple[int, ...], asyncio.Future[SectionReadResponse]] = {}
         self._pending_config: dict[tuple[int, int], SectionReadResponse | None] | None = None
+        self._section_trace: SectionTrace | None = None
         self._section_capture: list[tuple[tuple[int, ...], bytes]] | None = None
         self._response_capture: list[int] | None = None
         # Configuration reads other than sections (users, schedules, event
@@ -513,6 +515,7 @@ class DscNeoCoordinator:
         reads: list[tuple[tuple[int, ...], int]],
         timeout: float,
         wireless_meta: dict[tuple[int, ...], dict[str, int | None]] | None = None,
+        trace: SectionTrace | None = None,
     ) -> tuple[list[bytes | None], list[tuple[tuple[int, ...], bytes]], list[int]]:
         """One read-only installer session: read each (address, count).
 
@@ -533,6 +536,9 @@ class DscNeoCoordinator:
                 pause = CONFIG_SESSION_GAP - (time.monotonic() - self._last_config_exit)
                 if pause > 0:
                     await asyncio.sleep(pause)
+                if trace is not None:
+                    trace.add("enter")
+                    self._section_trace = trace
                 await conn.send_message(ConfigurationEnter(
                     command_sequence=0, partition=1,
                     programming_mode=int(ProgrammingMode.InstallersProgramming),
@@ -547,12 +553,16 @@ class DscNeoCoordinator:
                         future: asyncio.Future[SectionReadResponse] = loop.create_future()
                         self._section_waiters[address] = future
                         try:
+                            if trace is not None:
+                                trace.add("request", address=address, count=count)
                             await conn.send_message(SectionRead(
                                 command_sequence=0, section_address=address, count=count,
                             ))
                             try:
                                 reply = await asyncio.wait_for(future, timeout)
                             except TimeoutError:
+                                if trace is not None:
+                                    trace.add("timeout", address=address)
                                 reply = None
                         finally:
                             self._section_waiters.pop(address, None)
@@ -573,6 +583,8 @@ class DscNeoCoordinator:
                         results.append(data or None)
                 finally:
                     if conn.is_open:
+                        if trace is not None:
+                            trace.add("exit")
                         await conn.send_message(ConfigurationExit(
                             command_sequence=0, partition=1,
                         ))
@@ -580,6 +592,7 @@ class DscNeoCoordinator:
                 return results, list(self._section_capture), list(self._response_capture)
             finally:
                 self._last_session_codes = list(self._response_capture or [])
+                self._section_trace = None
                 self._section_capture = None
                 self._response_capture = None
 
@@ -789,6 +802,7 @@ class DscNeoCoordinator:
         *,
         timeout: float = 2.0,
         wireless_meta: dict[tuple[int, ...], dict[str, int | None]] | None = None,
+        trace: SectionTrace | None = None,
     ) -> list[bytes | None]:
         """Read arbitrary catalog sections in one read-only session.
 
@@ -809,7 +823,7 @@ class DscNeoCoordinator:
         before = dict(self.zone_definitions)
         try:
             results, _extra, _codes = await self._read_sections_session(
-                installer_code, [((1, 1), 1), *reads], timeout, wireless_meta,
+                installer_code, [((1, 1), 1), *reads], timeout, wireless_meta, trace,
             )
         except RuntimeError as err:
             # "Not in the correct programming mode": the panel was still
@@ -821,7 +835,7 @@ class DscNeoCoordinator:
             await asyncio.sleep(CONFIG_RETRY_PAUSE)
             self._check_maintenance_allowed()
             results, _extra, _codes = await self._read_sections_session(
-                installer_code, [((1, 1), 1), *reads], timeout, wireless_meta,
+                installer_code, [((1, 1), 1), *reads], timeout, wireless_meta, trace,
             )
         if self.zone_definitions != before and self.has_panel_config:
             _LOGGER.info("Panel read changed zone definitions; updating the cache")
@@ -2108,6 +2122,10 @@ class DscNeoCoordinator:
             return
         # Count each leaf once, including children of MultipleMessagePacket.
         command = msg.command if isinstance(msg, DefaultMessage) else event.command
+        if self._section_trace is not None and not isinstance(msg, SectionReadResponse):
+            # Expanded submessages have no separate original body in the dispatcher.
+            size = len(event.body) if event.body else None
+            self._section_trace.other(command, msg, size)
         self.messages_seen += 1
         if command == Command.Notification_Enrolment_Status:
             self.enrollment_status_seen += 1
@@ -2331,6 +2349,8 @@ class DscNeoCoordinator:
                 (tuple(msg.section_address or ()), bytes(msg.section_data or b"")),
             )
         waiter = self._section_waiters.get(tuple(msg.section_address or ()))
+        if self._section_trace is not None:
+            self._section_trace.section(msg, waiter is not None and not waiter.done())
         if waiter is not None and not waiter.done():
             waiter.set_result(msg)
         if not msg.section_address or not msg.section_data:

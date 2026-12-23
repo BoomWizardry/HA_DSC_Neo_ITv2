@@ -1196,3 +1196,14 @@ async def test_wireless_metadata_only_in_live_result(panel):
     saved = session["reads"]["wireless"]["items"]["6"]["wl_device_options"]
     assert "response" not in saved
     assert saved["raw"] == "09 24"
+
+
+async def test_trace_requires_explicit_zone_area_request(hass, hass_ws_client, panel):
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    for area, enabled, expected in (
+        ("zones", False, False), ("partitions", True, False), ("wireless", True, True),
+    ):
+        reply = await _call(client, "read", session_id=session, area=area, trace=enabled)
+        assert ("trace" in reply["result"]) is expected
+        assert ("trace" in panel.async_read_sections.await_args.kwargs) is expected

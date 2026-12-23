@@ -45,6 +45,7 @@ from .maintenance_catalog import (
     settings_for,
 )
 from .probe import probe_steps, reply_record, status_detail_requests
+from .section_trace import TRACE_AREAS, SectionTrace
 from .secure_box import WrongCodes, open_box, seal
 from .user_menus import schedule_answers, schedule_requests
 from .users import (
@@ -373,6 +374,7 @@ async def ws_start(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
     vol.Required("session_id"): str,
     vol.Required("area"): vol.In(PAGE_AREAS),
     vol.Optional("items"): [vol.Coerce(int)],
+    vol.Optional("trace"): bool,
 })
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -388,17 +390,20 @@ async def ws_read(hass: HomeAssistant, connection: websocket_api.ActiveConnectio
     if coordinator is None:
         _error(connection, msg["id"], "not_found")
         return
+    trace = SectionTrace() if msg.get("trace") and msg["area"] in TRACE_AREAS else None
     try:
-        result = await _read_area(coordinator, session, msg["area"], msg.get("items"))
+        result = await _read_area(coordinator, session, msg["area"], msg.get("items"), trace=trace)
     except RuntimeError as err:
         _error(connection, msg["id"], _runtime_code(err))
         return
+    if trace is not None:
+        result = {**result, "trace": trace.export()}
     connection.send_result(msg["id"], result)
 
 
 async def _read_area(
     coordinator: Any, session: dict[str, Any], area: str, wanted: list[int] | None,
-    master_code: str | None = None,
+    master_code: str | None = None, *, trace: SectionTrace | None = None,
 ) -> dict[str, Any]:
     """Read one area, remember it in the session (for snapshots), return it."""
     titles = {i["item"]: i["title"] for i in _items(coordinator, area)}
@@ -439,12 +444,13 @@ async def _read_area(
                 if read not in reads:
                     reads.append(read)
         # An area without items (nothing enrolled) needs no panel session.
+        options = {"trace": trace} if trace is not None else {}
         if reads and area == "wireless":
             data = await coordinator.async_read_sections(
-                session["code"], reads, wireless_meta=wireless_meta,
+                session["code"], reads, wireless_meta=wireless_meta, **options,
             )
         else:
-            data = await coordinator.async_read_sections(session["code"], reads) if reads else []
+            data = await coordinator.async_read_sections(session["code"], reads, **options) if reads else []
         answers = dict(zip(reads, data, strict=False))
         if AREA_BY_KEY[area].items == "modules" and wanted is None:
             # A slot that answers is an enrolled module; keypads follow it.
