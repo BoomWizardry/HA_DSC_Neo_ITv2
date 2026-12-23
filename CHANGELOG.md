@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.1.3 — 2026-12-23
+
+Version 1.1.3 makes it easier to tell when the panel has reported enough
+information to trust a zone count or partition summary.
+
+### Status during reconnection
+
+- Open and bypassed zone counts can show Unknown until all expected zones
+  in that partition have reported. Automations should check for a numeric
+  state before comparing counts. Avoid converting Unknown to zero.
+- System and burglary summaries wait for enough partition data before
+  reporting OK, Ready or Disarmed. The arm state may appear earlier.
+- Fire status waits for reports from identified fire zones before showing OK.
+  Fire pre-alert can remain Unknown if the panel omits the third status byte.
+
+### Diagnostics and sidebar
+
+- [Diagnostics](docs/troubleshooting.md) now separate listener setup, incoming
+  connection, handshake and synchronization timing. The integration exports
+  only selected troubleshooting fields. Review the full file before sharing.
+- The Zones tab shows the configured zone type. Wired zones can also return
+  wireless settings, so the sidebar no longer guesses enrollment or device
+  type from those replies. Expand **Wireless data [804]** to see raw values.
+
+### Upgrading and hardware testing
+
+Restart Home Assistant after updating. If the old sidebar persists, refresh
+the browser. This update requires no panel configuration refresh.
+
+On one HS2064 with a TL280 running 5.63 (Type 2), all 15 configured zones
+and four partitions reported after a restart. All 112 tracked entities were
+available and the configuration cache was unchanged. In that run, coverage
+completed 12.39 seconds after the listener became ready. Timing varies.
+
 ## 1.1.2 — 2026-12-23
 
 Version 1.1.2 improves recovery after a Home Assistant restart or a lost panel connection.

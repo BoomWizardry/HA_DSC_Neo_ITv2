@@ -206,8 +206,8 @@ settings request does not establish enrollment. A wired zone can return
 option 2 (Reed Switch), and a panic button and camera PIR can both return
 `08 24`. The meaning of the second byte remains unverified.
 
-Display the four existing [804] settings as read-only values with an
-applicability warning. Keep all four results in new snapshots, including
+The collapsed **Wireless data [804]** section shows raw replies and their
+addresses when expanded. New snapshots retain all four results, including
 unanswered fields. Comparisons still skip fields marked hidden by older
 snapshots. No device ID or camera request is added.
 

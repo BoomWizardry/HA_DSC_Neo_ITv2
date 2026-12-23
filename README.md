@@ -8,10 +8,13 @@
 Monitor DSC PowerSeries Neo zones and partitions locally in Home Assistant
 through a TL280-family communicator. The panel connects directly to Home Assistant.
 
-**1.1.2 · [Changelog](CHANGELOG.md) · [Installation](docs/installation.md) · [Report an issue](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)**
+**1.1.3 · [Changelog](CHANGELOG.md) · [Installation](docs/installation.md) · [Report an issue](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)**
 
 ## Changes in the BoomWizardry fork
 
+- Wait for complete zone reports before showing open and bypassed counts.
+- Show connection timings and limit the data included in diagnostics.
+- Show raw wireless replies in the sidebar without guessing device types.
 - Retry missing startup reports and list missing zones and partitions in
   [diagnostics](docs/troubleshooting.md).
 - Preserve zone assignments if a configuration read is interrupted.
@@ -25,13 +28,12 @@ through a TL280-family communicator. The panel connects directly to Home Assista
 
 ## Hardware testing and limitations
 
-On one HS2064 with a TL280 running firmware 5.63 (Type 2), the 1.1.2
-test build reconnected in just under three minutes after an integration
-reload. All 15 zones and four partitions reported. A configuration
-refresh preserved the existing zone assignments.
+On one HS2064 with a TL280 running firmware 5.63 (Type 2), the 1.1.3
+test build received reports from all 15 configured zones and four partitions
+after a Home Assistant restart. All 112 tracked entities were available.
+Connection times vary. See [troubleshooting](docs/troubleshooting.md) for
+timing details and guidance on Unknown states.
 
-Earlier checks on the same installation confirmed all four partition states,
-15 configured zones and 112 available entities. ConnectAlarm remained in use.
 The firmware adjustment is specific to 5.63 Type 2. Other firmware versions
 retain the previous response behavior and have synthetic regression coverage.
 
