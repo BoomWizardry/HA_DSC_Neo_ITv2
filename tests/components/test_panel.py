@@ -7,6 +7,7 @@ import re
 from unittest.mock import AsyncMock, MagicMock
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 import pytest
 
 from custom_components.dsc_neo_itv2 import panel as panel_mod
@@ -1264,3 +1265,63 @@ async def test_camera_flags_and_incomplete_replies(panel, monkeypatch, payload, 
     assert result["items"]["6"]["wl_camera_toggles"]["value"] == expected
     assert "wl_camera_toggles" not in result["items"]["1"]
     assert ((804, 1, 11), 1) not in panel.async_read_sections.await_args.args[1]
+
+
+@pytest.fixture
+def bypass_target(hass, panel, mock_config_entry, monkeypatch):
+    from custom_components.dsc_neo_itv2 import bypass_card
+
+    monkeypatch.setattr(bypass_card, "_debug_logging_on", lambda: False)
+    panel.zone_partition_assignment = {1: [6]}
+    panel.async_bypass_zone = AsyncMock()
+    entity = er.async_get(hass).async_get_or_create(
+        "binary_sensor", "dsc_neo_itv2", f"{mock_config_entry.entry_id}_zone_6",
+        config_entry=mock_config_entry, suggested_object_id="renamed_zone",
+    )
+    return {
+        "type": "dsc_neo_itv2/zone_bypass", "entity_id": entity.entity_id,
+        "partition": 1, "bypass": True,
+    }
+
+
+async def test_card_preflight_and_request(hass, hass_ws_client, panel, bypass_target):
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(dict(bypass_target))
+    assert (await client.receive_json())["result"] == {"zone": 6}
+    panel.async_bypass_zone.assert_not_awaited()
+    await client.send_json_auto_id({**bypass_target, "code": "0123"})
+    reply = await client.receive_json()
+    assert reply["result"] == {"bypassed": True}
+    assert "0123" not in json.dumps(reply)
+    panel.async_bypass_zone.assert_awaited_once_with(1, 6, True, user_code="0123")
+
+
+@pytest.mark.parametrize("override", [
+    {"partition": 2}, {"code": ""}, {"entity_id": "binary_sensor.other"},
+])
+async def test_card_refuses_invalid_request(hass, hass_ws_client, panel, bypass_target, override):
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id({**bypass_target, "code": "0123", **override})
+    assert not (await client.receive_json())["success"]
+    panel.async_bypass_zone.assert_not_awaited()
+
+
+async def test_card_requires_admin(
+    hass, hass_ws_client, panel, bypass_target, hass_read_only_access_token,
+):
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+    await client.send_json_auto_id(dict(bypass_target))
+    assert (await client.receive_json())["error"]["code"] == "unauthorized"
+    panel.async_bypass_zone.assert_not_awaited()
+
+
+async def test_card_debug_logging_blocks_prompt(
+    hass, hass_ws_client, panel, bypass_target, monkeypatch,
+):
+    from custom_components.dsc_neo_itv2 import bypass_card
+
+    monkeypatch.setattr(bypass_card, "_debug_logging_on", lambda: True)
+    client = await hass_ws_client(hass)
+    await client.send_json_auto_id(dict(bypass_target))
+    assert (await client.receive_json())["error"]["code"] == "debug_logging"
+    panel.async_bypass_zone.assert_not_awaited()

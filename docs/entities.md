@@ -278,3 +278,23 @@ The integration fires these on the HA event bus:
 
 Issues are created and deleted idempotently as the panel's trouble bitmap
 changes, and all are cleared on unload.
+
+## Optional zone bypass card
+
+With the DSC Panel feature enabled, an administrator can add the JavaScript
+module `/dsc_neo_itv2_frontend/dsc-bypass-card.js` to dashboard resources.
+Add a manual card using the actual zone binary sensor ID and an assigned
+partition. The bypass switch can remain disabled.
+
+```yaml
+type: custom:dsc-bypass-card
+entity: binary_sensor.dsc_neo_zone_012
+partition: 1
+```
+
+The card asks for a user PIN for each change. It uses a separate WebSocket
+command outside the installer session. The integration does not save this
+PIN to the configuration or fall back to a stored PIN. Keep debug logging
+off for the integration and WebSocket API. Use a trusted connection.
+The target partition must be disarmed. The card waits for the panel's
+bypass report. If the change is unconfirmed, check the keypad before retrying.

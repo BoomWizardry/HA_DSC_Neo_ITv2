@@ -459,12 +459,12 @@ class DscNeoCoordinator:
         await conn.send_message(msg)
 
     async def async_bypass_zone(
-        self, partition: int, zone: int, bypass: bool,
+        self, partition: int, zone: int, bypass: bool, *, user_code: str | None = None,
     ) -> None:
         """Write a bypass inside the normal user bypass menu ([*][1]).
 
         The panel silently ignores a standalone bypass write. Enter User
-        Bypass Programming with the stored user PIN (empty if none is
+        Bypass Programming with a per-call PIN or the stored user PIN (empty if none is
         stored, for panels whose bypass menu needs no code), write, and
         always exit the menu if it was entered. Sessions are serialized so
         concurrent requests never interleave. This never enters installer
@@ -472,8 +472,13 @@ class DscNeoCoordinator:
         """
         from .dsc_itv2.messages import SingleZoneBypassWrite
 
-        entry = self.hass.config_entries.async_get_entry(self.entry_id)
-        pin = ((entry.data.get(CONF_USER_PIN, "") if entry else "") or "").strip()
+        if user_code is None:
+            entry = self.hass.config_entries.async_get_entry(self.entry_id)
+            pin = ((entry.data.get(CONF_USER_PIN, "") if entry else "") or "").strip()
+        elif user_code.isascii() and user_code.isdigit() and 4 <= len(user_code) <= 6:
+            pin = user_code
+        else:
+            raise RuntimeError("Invalid user code format")
         if not pin:
             _LOGGER.debug(
                 "Zone %d bypass=%s: no user PIN stored; entering the bypass "
@@ -481,6 +486,17 @@ class DscNeoCoordinator:
                 zone, bypass,
             )
         async with self._bypass_lock:
+            if user_code is not None:
+                part = self.partitions.get(partition)
+                if (
+                    not part or not part.arm_state_received or part.is_armed
+                    or part.is_exit_delay or part.is_entry_delay or part.is_in_alarm
+                    or not self.is_partition_enabled(partition)
+                    or zone not in self.zone_partition_assignment.get(partition, [])
+                    or not self.has_zone_snapshot(zone) or zone not in self.zones
+                    or self.zones[zone].is_bypassed == bypass
+                ):
+                    raise RuntimeError("Zone or partition state changed")
             conn = self._require_connected()
             entered = False
             try:

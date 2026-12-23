@@ -1131,6 +1131,9 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the commands once per Home Assistant run."""
     if hass.data.get(_DATA_WS):
         return
+    from .bypass_card import ws_zone_bypass
+
+    websocket_api.async_register_command(hass, ws_zone_bypass)
     for command in (ws_info, ws_start, ws_read, ws_snapshot, ws_snapshots,
                     ws_snapshot_get, ws_snapshot_unlock, ws_snapshot_delete,
                     ws_read_users, ws_reveal_codes, ws_status, ws_status_details, ws_probe,

@@ -187,3 +187,38 @@ async def test_confirmation_from_replacement_connection_is_invalid(coordinator):
     with pytest.raises(RuntimeError, match="connection changed"):
         await coord.async_bypass_zone(partition=1, zone=7, bypass=True)
     assert coord._bypass_confirmation is None
+
+
+async def test_one_time_bypass_pin_never_replaces_stored_pin(coordinator, mock_config_entry):
+    coord, connection = coordinator
+    stored = mock_config_entry.data.get(CONF_USER_PIN)
+    coord.zone_partition_assignment = {2: [7]}
+    coord._touch_partition(2).arm_state_received = True
+    coord._update_zones(ModuleZoneStatus(7, 1, 1, bytes(1)))
+    await coord.async_bypass_zone(2, 7, True, user_code="0123")
+    assert connection.send_message.await_args_list[0].args[0].access_code == "0123"
+    assert mock_config_entry.data.get(CONF_USER_PIN) == stored
+    await coord.async_bypass_zone(2, 7, False)
+    assert connection.send_message.await_args_list[3].args[0].access_code == (stored or "")
+
+
+@pytest.mark.parametrize("code", ["", "12", "1234567", "12ab", " 0123", "\uff11\uff12\uff13\uff14"])
+async def test_invalid_explicit_code_does_not_fall_back(coordinator, code):
+    coord, connection = coordinator
+    with pytest.raises(RuntimeError, match="Invalid user code"):
+        await coord.async_bypass_zone(2, 7, True, user_code=code)
+    connection.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["missing", "armed", "stale", "moved", "already"])
+async def test_one_time_request_rechecks_target(coordinator, case):
+    coord, connection = coordinator
+    coord.zone_partition_assignment = {2: [] if case == "moved" else [7]}
+    part = coord._touch_partition(2)
+    part.arm_state_received = case != "missing"
+    part.is_armed = case == "armed"
+    if case != "stale":
+        coord._update_zones(ModuleZoneStatus(7, 1, 1, bytes([128 if case == "already" else 0])))
+    with pytest.raises(RuntimeError, match="state changed"):
+        await coord.async_bypass_zone(2, 7, True, user_code="0123")
+    connection.send_message.assert_not_awaited()
