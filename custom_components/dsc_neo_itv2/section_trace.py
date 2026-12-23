@@ -9,7 +9,6 @@ from .dsc_itv2.messages import CommandError, CommandResponse, SectionReadRespons
 
 TRACE_AREAS = frozenset({"zones", "wireless", "wireless_system"})
 MAX_EVENTS = 1024
-ID_TEST_ZONES = (1, 9, 10, 11, 12, 14, 15)
 
 
 def _width(address: tuple[int, ...]) -> int:
@@ -28,22 +27,6 @@ def _width(address: tuple[int, ...]) -> int:
         if address[1] == 841 and address[2] in (1, 2, 3):
             return 1
     return 0
-
-
-def _prefix_checks(data: bytes) -> list[str]:
-    """Compare possible zone 9 encodings with DLS prefix 320. Export no ID bytes."""
-    hits = []
-    if data.startswith(b"320"):
-        hits.append("ascii")
-    for order in ("big", "little"):
-        buf = data if order == "big" else data[::-1]
-        if buf.hex().startswith(("320", "0320")):
-            hits.append(f"bcd-{order}")
-        if len(buf) in (3, 4) and int.from_bytes(buf, "big") // 10000 == 320:
-            hits.append(f"decimal-{order}")
-        if len(buf) >= 2 and int.from_bytes(buf[:2], "big") == 320:
-            hits.append(f"prefix16-{order}")
-    return hits
 
 
 class SectionTrace:
@@ -68,13 +51,13 @@ class SectionTrace:
         address = tuple(reply.section_address or ())
         data = reply.section_data or b""
         fields: dict[str, Any] = {}
-        if matched and address == (804, 0, 9):
-            fields["prefix_320_candidates"] = _prefix_checks(bytes(data))
         if (
             self.compare_ids and matched and len(data) == 8
             and len(address) == 3 and address[:2] == (804, 0)
-            and address[2] in ID_TEST_ZONES
+            and 1 <= address[2] <= 128
         ):
+            fields["device_prefix"] = int.from_bytes(data[:2], "little")
+            fields["suffix_candidate"] = int.from_bytes(data[2:4], "little") & 0x1FFF
             fields["identity_hex"] = data.hex(" ")
         if matched and data and len(data) == _width(address):
             fields["raw"] = data.hex(" ")

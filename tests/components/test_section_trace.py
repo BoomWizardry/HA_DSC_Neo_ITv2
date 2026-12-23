@@ -54,23 +54,19 @@ def test_trace_limit():
     assert trace.dropped == 1
 
 
-@pytest.mark.parametrize(
-    ("payload", "expected"),
-    [
-        (b"320-1234", ["ascii"]),
-        (bytes.fromhex("03 20 12 34"), ["bcd-big"]),
-        ((3_201_234).to_bytes(4, "little"), ["decimal-little"]),
-        (b"", []),
-        (b"\x08\x24", []),
-    ],
-)
-def test_zone_nine_check_never_exports_id(payload, expected):
-    trace = SectionTrace()
-    for matched in (True, False):
-        trace.section(SectionReadResponse((804, 0, 9), payload), matched)
-    assert trace.events[0]["prefix_320_candidates"] == expected
-    assert "prefix_320_candidates" not in trace.events[1]
-    assert all("raw" not in event for event in trace.events)
+@pytest.mark.parametrize("zone", [1, 9, 13, 40, 128])
+def test_identity_fields_require_comparison(zone):
+    payload = bytes.fromhex("40 01 34 f2 00 00 00 01")
+    reply = SectionReadResponse((804, 0, zone), payload)
+    normal = SectionTrace()
+    normal.section(reply, True)
+    comparison = SectionTrace(compare_ids=True)
+    comparison.section(reply, True)
+    row = comparison.events[0]
+    assert row["device_prefix"] == 320
+    assert row["suffix_candidate"] == 0x1234
+    for key in ("identity_hex", "device_prefix", "suffix_candidate", "raw"):
+        assert key not in normal.events[0]
 
 
 def test_identity_comparison_scope():
@@ -80,7 +76,7 @@ def test_identity_comparison_scope():
         assert trace.events[-1]["identity_hex"] == bytes(8).hex(" ")
     for address, size, matched in (
         ((804, 0, 9), 8, False), ((804, 0, 9), 7, True),
-        ((804, 0, 13), 8, True), ((6, 1), 8, True),
+        ((804, 0, 129), 8, True), ((804, 0, 0), 8, True), ((6, 1), 8, True),
     ):
         trace.section(SectionReadResponse(address, bytes(size)), matched)
         assert "identity_hex" not in trace.events[-1]

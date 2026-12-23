@@ -45,7 +45,7 @@ from .maintenance_catalog import (
     settings_for,
 )
 from .probe import probe_steps, reply_record, status_detail_requests
-from .section_trace import ID_TEST_ZONES, TRACE_AREAS, SectionTrace
+from .section_trace import TRACE_AREAS, SectionTrace
 from .secure_box import WrongCodes, open_box, seal
 from .user_menus import schedule_answers, schedule_requests
 from .users import (
@@ -449,10 +449,10 @@ async def _read_area(
         # An area without items (nothing enrolled) needs no panel session.
         options = {"trace": trace} if trace is not None else {}
         if reads and area == "wireless":
-            if trace is not None:
-                for zone in ID_TEST_ZONES if trace.compare_ids else (9,):
+            if trace is not None and trace.compare_ids:
+                for zone in sorted(set(items)):
                     identity = (804, 0, zone)
-                    if zone in items and not _is_forbidden(identity):
+                    if 1 <= zone <= 128 and not _is_forbidden(identity):
                         reads.append((identity, 1))
             data = await coordinator.async_read_sections(
                 session["code"], reads, wireless_meta=wireless_meta, **options,
