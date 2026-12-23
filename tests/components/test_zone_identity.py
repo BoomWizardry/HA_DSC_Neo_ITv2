@@ -25,6 +25,7 @@ def test_zone_class_precedence(definition, prefix, expected):
 @pytest.fixture
 def zone_entity():
     coordinator = SimpleNamespace(
+        has_zone_snapshot=lambda number: False,
         zones={12: ZoneState(number=12, label="Front door")},
         zone_definitions={12: 1}, wireless_prefixes={}, panel_device_info={},
     )
@@ -60,3 +61,16 @@ def test_profile_refresh_preserves_identity(zone_entity):
         assert attrs["wireless_prefix"] == (prefix if enrollment == "enrolled" else None)
         assert entity.device_class is BinarySensorDeviceClass(expected)
         assert entity.unique_id == "panel_zone_12"
+
+
+@pytest.mark.parametrize(("raw", "delinquent", "memory"), [
+    (0, False, False), (0x10, True, False), (0x40, False, True), (0xFF, True, True),
+])
+def test_zone_status_attributes(zone_entity, raw, delinquent, memory):
+    entity, coordinator = zone_entity
+    coordinator.zones[12].raw_status = raw
+    assert entity.extra_state_attributes["is_delinquent"] is None
+    assert entity.extra_state_attributes["is_alarm_in_memory"] is None
+    coordinator.has_zone_snapshot = lambda number: number == 12
+    assert entity.extra_state_attributes["is_delinquent"] is delinquent
+    assert entity.extra_state_attributes["is_alarm_in_memory"] is memory

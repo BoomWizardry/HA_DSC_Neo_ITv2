@@ -184,13 +184,30 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
             for zn in sorted(partition_zones)
             if zn in zones and zones[zn].is_bypassed
         ]
+        members = self._coordinator.zone_count_members(self.partition_number)
+
+        def flag(value: bool, received: bool) -> bool | None:
+            # Positive events can precede the snapshot that confirms a clear.
+            return value if received or value else None
+
         return {
-            # Partition flags WITHOUT a dedicated binary_sensor are kept
-            # here so they remain reachable from templates. Anything that
-            # already has its own entity (is_ready, is_alarm_in_memory,
-            # is_fire_alarm, is_burglary_alarm, is_fire_pre_alert,
-            # is_trouble, is_programming_mode, is_door_chime_enabled) is
-            # intentionally NOT duplicated - read those entities directly.
+            "partition_number": self.partition_number,
+            "label": part.label,
+            "is_ready": flag(part.is_ready, part.snapshot_received),
+            "is_entry_delay": flag(part.is_entry_delay, part.snapshot_received),
+            "is_exit_delay": flag(part.is_exit_delay, part.snapshot_received),
+            "is_in_alarm": flag(part.is_in_alarm, part.alarm_status_received),
+            "is_burglary_alarm": flag(part.is_burglary_alarm, part.alarm_status_received),
+            "is_fire_alarm": flag(part.is_fire_alarm, part.alarm_status_received),
+            "is_fire_pre_alert": flag(part.is_fire_pre_alert, part.pre_alert_status_received),
+            "is_alarm_in_memory": flag(part.is_alarm_in_memory, part.memory_known),
+            "is_trouble": flag(part.is_trouble, part.alarm_status_received),
+            "is_programming_mode": flag(part.is_programming_mode, part.alarm_status_received),
+            "is_door_chime_enabled": flag(part.is_door_chime_enabled, part.alarm_status_received),
+            "open_zone_count": None if members is None else sum(zones[z].is_open for z in members),
+            "bypassed_zone_count": (
+                None if members is None else sum(zones[z].is_bypassed for z in members)
+            ),
             "is_walk_test": part.is_walk_test,
             "is_audible_bell": part.is_audible_bell,
             "is_quick_exit": part.is_quick_exit,

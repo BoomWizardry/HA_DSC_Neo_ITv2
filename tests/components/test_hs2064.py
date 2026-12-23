@@ -589,3 +589,43 @@ async def test_wireless_timeout_stops_optional_reads(panel):
     assert await panel._read_wireless_prefixes(conn, [1, 2], timeout=0) == {}
     conn.send_message.assert_awaited_once()
     assert not panel._section_waiters
+
+
+def test_partition_attributes_wait_for_each_status_byte(panel):
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    entry = SimpleNamespace(entry_id="test", data={})
+    control = alarms.DscNeoPartitionEntity(panel, entry, 1)
+    status(panel, 1, "02")
+    attrs = control.extra_state_attributes
+    assert attrs["partition_number"] == 1
+    assert attrs["is_ready"] is True
+    assert attrs["is_in_alarm"] is None
+    assert attrs["is_trouble"] is None
+    assert attrs["is_fire_pre_alert"] is None
+    status(panel, 1, "0222")
+    attrs = control.extra_state_attributes
+    assert attrs["is_trouble"] is True
+    assert attrs["is_door_chime_enabled"] is True
+    assert attrs["is_in_alarm"] is False
+    assert attrs["is_fire_pre_alert"] is None
+    status(panel, 1, "020001")
+    assert control.extra_state_attributes["is_fire_pre_alert"] is True
+    assert control.extra_state_attributes["is_trouble"] is False
+
+
+def test_partition_attribute_counts_require_zone_coverage(panel):
+    panel.connection_state = dsc.CONN_STATE_CONNECTED
+    panel.has_panel_config = True
+    panel.zone_definitions = {1: 1, 2: 1}
+    panel.zone_partition_assignment = {1: [1, 2]}
+    entry = SimpleNamespace(entry_id="test", data={})
+    control = alarms.DscNeoPartitionEntity(panel, entry, 1)
+    status(panel, 1, "020000")
+    panel._update_zones(dsc.ModuleZoneStatus(1, 1, 1, bytes([1])))
+    assert control.extra_state_attributes["open_zone_count"] is None
+    assert control.extra_state_attributes["bypassed_zone_count"] is None
+    panel._update_zones(dsc.ModuleZoneStatus(2, 1, 1, bytes([0x80])))
+    assert control.extra_state_attributes["open_zone_count"] == 1
+    assert control.extra_state_attributes["bypassed_zone_count"] == 1
+    panel._zone_snapshots.clear()
+    assert control.extra_state_attributes["open_zone_count"] is None

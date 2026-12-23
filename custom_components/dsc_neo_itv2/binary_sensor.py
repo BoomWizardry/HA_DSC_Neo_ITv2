@@ -23,6 +23,7 @@ from .const import (
     SIGNAL_ZONE_UPDATE,
 )
 from .coordinator import DscNeoCoordinator
+from .dsc_itv2.enums import ZoneStatusFlags
 from .dsc_itv2.messages import TROUBLE_GROUP_LABELS
 from .wireless_profiles import profile_from_dls_prefix
 from .zone_definitions import (
@@ -185,6 +186,7 @@ class DscNeoZoneEntity(BinarySensorEntity):
         definition = self._coordinator.zone_definitions.get(self.zone_number, 0)
         prefix = self._coordinator.wireless_prefixes.get(self.zone_number)
         profile = profile_from_dls_prefix(prefix)
+        reported = self._coordinator.has_zone_snapshot(self.zone_number)
         # ``is_open`` is intentionally omitted: it duplicates ``is_on``.
         return {
             "zone_number": zone.number,
@@ -201,6 +203,8 @@ class DscNeoZoneEntity(BinarySensorEntity):
             "is_low_battery": zone.is_low_battery,
             "is_alarm": zone.is_alarm,
             "is_bypassed": zone.is_bypassed,
+            "is_delinquent": bool(zone.raw_status & ZoneStatusFlags.Delinquency) if reported else None,
+            "is_alarm_in_memory": bool(zone.raw_status & ZoneStatusFlags.AlarmMemory) if reported else None,
             "raw_status": f"0x{zone.raw_status:02X}",
         }
 
