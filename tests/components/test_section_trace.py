@@ -71,3 +71,16 @@ def test_zone_nine_check_never_exports_id(payload, expected):
     assert trace.events[0]["prefix_320_candidates"] == expected
     assert "prefix_320_candidates" not in trace.events[1]
     assert all("raw" not in event for event in trace.events)
+
+
+def test_identity_comparison_scope():
+    trace = SectionTrace(compare_ids=True)
+    for zone in (1, 9, 10, 11, 12, 14, 15):
+        trace.section(SectionReadResponse((804, 0, zone), bytes(8)), True)
+        assert trace.events[-1]["identity_hex"] == bytes(8).hex(" ")
+    for address, size, matched in (
+        ((804, 0, 9), 8, False), ((804, 0, 9), 7, True),
+        ((804, 0, 13), 8, True), ((6, 1), 8, True),
+    ):
+        trace.section(SectionReadResponse(address, bytes(size)), matched)
+        assert "identity_hex" not in trace.events[-1]

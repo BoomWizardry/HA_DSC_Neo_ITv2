@@ -1219,3 +1219,19 @@ async def test_zone_nine_identity_only_on_traced_wireless(hass, hass_ws_client, 
         await _call(client, "read", session_id=session, area=area, trace=enabled)
         reads = panel.async_read_sections.await_args.args[1]
         assert reads.count(((804, 0, 9), 1)) == expected
+
+
+async def test_comparison_requires_trace_and_enabled_zones(hass, hass_ws_client, panel):
+    panel.zone_definitions.update({9: 42, 10: 12, 11: 0, 13: 3})
+    client = await hass_ws_client(hass)
+    session = await _session(client)
+    for enabled in (False, True):
+        reply = await _call(
+            client, "read", session_id=session, area="wireless", trace=enabled, compare_ids=True,
+        )
+        assert reply["success"]
+        call = panel.async_read_sections.await_args
+        ids = [addr[2] for addr, _ in call.args[1] if addr[:2] == (804, 0)]
+        assert ids == ([1, 9, 10] if enabled else [])
+        if enabled:
+            assert call.kwargs["trace"].compare_ids

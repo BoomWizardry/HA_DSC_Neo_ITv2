@@ -273,7 +273,10 @@ class DscNeoPanel extends HTMLElement {
     try {
       const capture = ["zones", "wireless", "wireless_system"].includes(area) && this._sectionTrace;
       if (capture) delete capture[area];
-      const res = await this._ws("read", { session_id: session, area, ...(capture ? { trace: true } : {}) });
+      const res = await this._ws("read", {
+        session_id: session, area, ...(capture ? { trace: true } : {}),
+        ...(capture && this._compareIds && area === "wireless" ? { compare_ids: true } : {}),
+      });
       if (run !== this.s.run || session !== this.s.session) return;
       if (capture && capture === this._sectionTrace && res.trace) capture[area] = res.trace;
       this.s.reads[area] = res.items;
@@ -802,7 +805,8 @@ class DscNeoPanel extends HTMLElement {
     if (!el || el.disabled) return;
     const a = el.dataset.action;
     if (a === "start") this._start();
-    else if (a === "trace-toggle") {
+    else if (a === "trace-toggle" || a === "trace-ids") {
+      this._compareIds = a === "trace-ids" && !this._sectionTrace;
       this._sectionTrace = this._sectionTrace ? null : {};
       this._render();
     }
@@ -951,6 +955,8 @@ class DscNeoPanel extends HTMLElement {
     return `<div class="head"><h2>Zones</h2><span class="muted">${loading ? "Reading from the panel…" : "[001] type · [002] attributes · [804] wireless. Choose a zone."}</span></div>
       <div class="head">
         <button data-action="trace-toggle">${this._sectionTrace ? "Stop and clear trace" : "Enable read trace + zone 9 ID check"}</button>
+        ${!this._sectionTrace ? `<button data-action="trace-ids">Compare 7 IDs (includes raw device IDs)</button>`
+          : this._compareIds ? '<span class="muted">ID comparison active. Keep this trace private.</span>' : ""}
         ${this._sectionTrace ? `<span class="muted">Latest reads captured: ${Object.keys(this._sectionTrace).length}/3</span>
         <button data-action="trace-download" ${Object.keys(this._sectionTrace).length ? "" : "disabled"}>Download trace</button>` : ""}
       </div>

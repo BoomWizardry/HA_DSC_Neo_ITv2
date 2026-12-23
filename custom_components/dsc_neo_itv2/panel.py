@@ -45,7 +45,7 @@ from .maintenance_catalog import (
     settings_for,
 )
 from .probe import probe_steps, reply_record, status_detail_requests
-from .section_trace import TRACE_AREAS, SectionTrace
+from .section_trace import ID_TEST_ZONES, TRACE_AREAS, SectionTrace
 from .secure_box import WrongCodes, open_box, seal
 from .user_menus import schedule_answers, schedule_requests
 from .users import (
@@ -375,6 +375,7 @@ async def ws_start(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
     vol.Required("area"): vol.In(PAGE_AREAS),
     vol.Optional("items"): [vol.Coerce(int)],
     vol.Optional("trace"): bool,
+    vol.Optional("compare_ids"): bool,
 })
 @websocket_api.require_admin
 @websocket_api.async_response
@@ -390,7 +391,9 @@ async def ws_read(hass: HomeAssistant, connection: websocket_api.ActiveConnectio
     if coordinator is None:
         _error(connection, msg["id"], "not_found")
         return
-    trace = SectionTrace() if msg.get("trace") and msg["area"] in TRACE_AREAS else None
+    trace = None
+    if msg.get("trace") and msg["area"] in TRACE_AREAS:
+        trace = SectionTrace(compare_ids=msg["area"] == "wireless" and msg.get("compare_ids", False))
     try:
         result = await _read_area(coordinator, session, msg["area"], msg.get("items"), trace=trace)
     except RuntimeError as err:
@@ -446,10 +449,11 @@ async def _read_area(
         # An area without items (nothing enrolled) needs no panel session.
         options = {"trace": trace} if trace is not None else {}
         if reads and area == "wireless":
-            # Development check only. Keep the extra reply out of settings and snapshots.
-            identity = (804, 0, 9)
-            if trace is not None and 9 in items and not _is_forbidden(identity):
-                reads.append((identity, 1))
+            if trace is not None:
+                for zone in ID_TEST_ZONES if trace.compare_ids else (9,):
+                    identity = (804, 0, zone)
+                    if zone in items and not _is_forbidden(identity):
+                        reads.append((identity, 1))
             data = await coordinator.async_read_sections(
                 session["code"], reads, wireless_meta=wireless_meta, **options,
             )

@@ -9,6 +9,7 @@ from .dsc_itv2.messages import CommandError, CommandResponse, SectionReadRespons
 
 TRACE_AREAS = frozenset({"zones", "wireless", "wireless_system"})
 MAX_EVENTS = 1024
+ID_TEST_ZONES = (1, 9, 10, 11, 12, 14, 15)
 
 
 def _width(address: tuple[int, ...]) -> int:
@@ -48,7 +49,8 @@ def _prefix_checks(data: bytes) -> list[str]:
 class SectionTrace:
     """Store only selected scalars. Never retain message or session objects."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, compare_ids: bool = False) -> None:
+        self.compare_ids = compare_ids
         self.start = time.monotonic()
         self.events: list[dict[str, Any]] = []
         self.dropped = 0
@@ -68,6 +70,12 @@ class SectionTrace:
         fields: dict[str, Any] = {}
         if matched and address == (804, 0, 9):
             fields["prefix_320_candidates"] = _prefix_checks(bytes(data))
+        if (
+            self.compare_ids and matched and len(data) == 8
+            and len(address) == 3 and address[:2] == (804, 0)
+            and address[2] in ID_TEST_ZONES
+        ):
+            fields["identity_hex"] = data.hex(" ")
         if matched and data and len(data) == _width(address):
             fields["raw"] = data.hex(" ")
         self.add(
