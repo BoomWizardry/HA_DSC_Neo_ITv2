@@ -68,14 +68,15 @@ off once you have what you need.
 **Settings > Devices & Services > DSC PowerSeries Neo > overflow menu > Download
 diagnostics.**
 
-Includes the config entry (redacted), connection state, capabilities, all zone
-and partition state, and the trouble bitmap. The following are replaced with
-`**REDACTED**`: `integration_id`, `type1_key`, `type2_key`, `user_pin`,
-`installer_code`, `session_id`, plus anything keyed `access_code`,
-`type1_access_code`, `type2_access_code_hex`.
+The integration exports a summary of the connection, firmware, timing,
+synchronization, capacities, counts and cache format. Missing zone and
+partition numbers are included to help identify gaps. When the integration
+is unloaded, only the entry schema version is available.
 
-`last_user_id` is not redacted. It is a user slot number (1-1000), not a
-credential.
+The summary omits entry titles and IDs, configuration data and options,
+network addresses, labels, zone assignments, user slots, raw status bytes
+and live alarm states. Older downloads may contain the Integration ID in
+the title even if its own field says it was redacted.
 
 ## Network checks
 
@@ -99,11 +100,9 @@ hypervisor's NAT/bridge configuration.
   panel.
 - Do not port-forward the ITv2 port from the internet. If you need remote
   access, use a VPN.
-- Redaction covers credentials, not your zone and partition labels. Those are
-  read from the panel and included in the diagnostics download verbatim,
-  because the device-class inference depends on them. They describe the layout
-  of your home, so edit them out before attaching the file to a public issue if
-  that bothers you.
+- Share only the fields needed to reproduce the issue. Review missing slot
+  numbers and counts before posting. The surrounding Home Assistant report,
+  filenames, debug logs and older downloads can contain identifying details.
 - On a multi-homed host, bind to the specific LAN interface rather than
   `0.0.0.0`.
 - Change the factory defaults: Type 2 key `12345678...`, Type 1 access code
@@ -120,9 +119,9 @@ Include:
 2. Panel model and communicator model + firmware (from the firmware sensor)
 3. What you expected vs. what happened
 4. Relevant `custom_components.dsc_neo_itv2` debug log lines, scrubbed
-5. A redacted diagnostics download
+5. The relevant diagnostic summary after review
 
-<https://github.com/LawPaul/HA_DSC_Neo_ITv2/issues>
+<https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues>
 
 ## Checking status after a reconnect
 
@@ -143,7 +142,7 @@ a device reported. It sends no requests.
 
 Counts depend on the cached configuration. A complete result does not verify
 zone assignments or the current physical state. Share only the summary if
-reporting a synchronization issue. The full export can contain zone names.
+reporting a synchronization issue. Older exports can contain zone names.
 
 ## Timing a slow reconnect
 
