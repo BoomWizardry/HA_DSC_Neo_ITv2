@@ -45,3 +45,19 @@ def profile_from_dls_prefix(prefix: str | None) -> WirelessProfile:
     if not isinstance(prefix, str) or len(prefix) != 3 or not prefix.isascii() or not prefix.isdigit():
         return _UNKNOWN
     return _PROFILES.get(prefix, _UNMAPPED)
+
+
+def decode_wireless_prefix(record: bytes | None) -> str | None:
+    """Extract the DLS family from a matched [804][000][zone] reply.
+
+    Only an entirely empty slot confirms no enrollment. The remaining bytes
+    of a populated slot are opaque and are never retained by this decoder.
+    """
+    if not isinstance(record, bytes) or len(record) != 8:
+        return None
+    if record == bytes(8):
+        return "000"
+    prefix = int.from_bytes(record[:2], "little")
+    if not 1 <= prefix <= 999:
+        return None
+    return f"{prefix:03d}"

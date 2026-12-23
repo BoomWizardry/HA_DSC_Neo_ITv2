@@ -63,8 +63,9 @@ def test_identity_fields_require_comparison(zone):
     comparison = SectionTrace(compare_ids=True)
     comparison.section(reply, True)
     row = comparison.events[0]
-    assert row["device_prefix"] == 320
-    assert row["suffix_candidate"] == 0x1234
+    assert row["device_prefix"] == "320"
+    assert row["enrollment"] == "enrolled"
+    assert not {"identity_hex", "suffix_candidate", "raw"}.intersection(row)
     for key in ("identity_hex", "device_prefix", "suffix_candidate", "raw"):
         assert key not in normal.events[0]
 
@@ -73,10 +74,11 @@ def test_identity_comparison_scope():
     trace = SectionTrace(compare_ids=True)
     for zone in (1, 9, 10, 11, 12, 14, 15):
         trace.section(SectionReadResponse((804, 0, zone), bytes(8)), True)
-        assert trace.events[-1]["identity_hex"] == bytes(8).hex(" ")
+        assert trace.events[-1]["device_prefix"] == "000"
+        assert trace.events[-1]["enrollment"] == "none"
     for address, size, matched in (
         ((804, 0, 9), 8, False), ((804, 0, 9), 7, True),
         ((804, 0, 129), 8, True), ((804, 0, 0), 8, True), ((6, 1), 8, True),
     ):
         trace.section(SectionReadResponse(address, bytes(size)), matched)
-        assert "identity_hex" not in trace.events[-1]
+        assert "device_prefix" not in trace.events[-1]

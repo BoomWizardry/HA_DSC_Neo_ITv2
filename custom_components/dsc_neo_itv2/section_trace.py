@@ -6,6 +6,7 @@ import time
 from typing import Any
 
 from .dsc_itv2.messages import CommandError, CommandResponse, SectionReadResponse
+from .wireless_profiles import decode_wireless_prefix, profile_from_dls_prefix
 
 TRACE_AREAS = frozenset({"zones", "wireless", "wireless_system"})
 MAX_EVENTS = 1024
@@ -56,9 +57,9 @@ class SectionTrace:
             and len(address) == 3 and address[:2] == (804, 0)
             and 1 <= address[2] <= 128
         ):
-            fields["device_prefix"] = int.from_bytes(data[:2], "little")
-            fields["suffix_candidate"] = int.from_bytes(data[2:4], "little") & 0x1FFF
-            fields["identity_hex"] = data.hex(" ")
+            prefix = decode_wireless_prefix(bytes(data))
+            fields["device_prefix"] = prefix
+            fields["enrollment"] = profile_from_dls_prefix(prefix).enrollment
         if matched and data and len(data) == _width(address):
             fields["raw"] = data.hex(" ")
         self.add(
