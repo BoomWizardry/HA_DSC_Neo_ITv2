@@ -40,6 +40,12 @@ async def async_get_config_entry_diagnostics(
                     "session_start_ms", "handshake_ms", "coverage_ms",
                 )
             },
+            "message_counts": {
+                "total": coord.messages_seen,
+                "enrollment_status": coord.enrollment_status_seen,
+                "device_enrollment": coord.device_enrollment_seen,
+                "section_replies": coord.section_replies_seen,
+            },
             "synchronization": coverage,
             "panel_firmware": coord.panel_firmware,
             "max_zones": coord.max_zones,

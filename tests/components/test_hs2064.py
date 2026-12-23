@@ -523,3 +523,31 @@ def test_status_summaries_keep_early_alarm_evidence(panel):
     panel._touch_zone(1).is_alarm = True
     panel._recompute_alarm(part)
     assert counts.DscNeoPartitionFireStatusSensor(panel, entry, 1).native_value == "alarm"
+
+
+def test_passive_counts_include_batched_messages_once(panel):
+    assert panel.messages_seen == 0
+    batch = dsc.MultipleMessagePacket(messages=(
+        dsc.DefaultMessage(command=0x0234),
+        dsc.DefaultMessage(command=0x0615),
+        dsc.DefaultMessage(command=0x0234),
+    ))
+    panel._handle_notification(dsc.Notification(0, "batch", b"", batch))
+    panel._handle_notification(dsc.Notification(0x4721, "section", b"", None))
+    panel._handle_notification(dsc.Notification(0xFFFF, "other", b"", None))
+    assert panel.messages_seen == 5
+    assert panel.enrollment_status_seen == 2
+    assert panel.device_enrollment_seen == 1
+    assert panel.section_replies_seen == 1
+
+
+def test_unhandled_info_log_omits_payload_and_decoder_error(panel, caplog):
+    caplog.set_level("INFO", logger=dsc.__name__)
+    payload = b"private-data"
+    unknown = dsc.DefaultMessage(command=0x0615, data=payload, deserialization_error="private-error")
+    panel._handle_notification(dsc.Notification(0x0615, "unknown", payload, unknown))
+    panel._handle_notification(dsc.Notification(0x0234, "unknown", payload, None))
+    assert "cmd=0x0615" in caplog.text
+    assert "cmd=0x0234" in caplog.text
+    assert "private-error" not in caplog.text
+    assert payload.hex(" ") not in caplog.text

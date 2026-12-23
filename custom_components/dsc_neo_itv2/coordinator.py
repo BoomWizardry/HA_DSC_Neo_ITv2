@@ -50,6 +50,7 @@ from .const import (
     SIGNAL_ZONE_UPDATE,
     SIGNAL_ZONES_CHANGED,
 )
+from .dsc_itv2.commands import Command
 from .dsc_itv2.enums import ArmingMode, ProgrammingMode, ZoneStatusFlags
 from .dsc_itv2.messages import (
     TROUBLE_GROUP_LABELS,
@@ -332,6 +333,11 @@ class DscNeoCoordinator:
         self._listener_ready: float | None = None
         self._listener_setup_ms: int | None = None
         self._first_incoming: float | None = None
+        # Lifetime of this coordinator, including reconnects. No message bodies.
+        self.messages_seen = 0
+        self.enrollment_status_seen = 0
+        self.device_enrollment_seen = 0
+        self.section_replies_seen = 0
         self._incoming_count = 0
         self._session_started: float | None = None
         self._session_ready: float | None = None
@@ -2100,6 +2106,15 @@ class DscNeoCoordinator:
                 )
                 self._handle_notification(sub_event)
             return
+        # Count each leaf once, including children of MultipleMessagePacket.
+        command = msg.command if isinstance(msg, DefaultMessage) else event.command
+        self.messages_seen += 1
+        if command == Command.Notification_Enrolment_Status:
+            self.enrollment_status_seen += 1
+        elif command == Command.Connection_Device_Enrolment:
+            self.device_enrollment_seen += 1
+        elif command == Command.Response_Installers_Section_Read:
+            self.section_replies_seen += 1
         if self._probe_capture is not None and len(self._probe_capture) < PROBE_CAPTURE_MAX:
             self._probe_capture.append(_capture_row(event))
         waiter = self._msg_waiters.get(type(msg))
@@ -2243,28 +2258,8 @@ class DscNeoCoordinator:
                 msg.command_sequence, msg.response_code,
             )
             return
-        # Anything that reaches here is an inbound message we have no
-        # handler for. Log at INFO with the wire command id and raw
-        # payload so users diagnosing missing features (e.g. firmware-
-        # specific trouble messages) can copy the hex out of their log.
-        # ``DefaultMessage`` carries the actual command id + payload
-        # captured before decoding; for everything else fall back to
-        # the dispatcher event metadata.
-        if isinstance(msg, DefaultMessage):
-            _LOGGER.info(
-                "Unhandled message cmd=0x%04X (%d bytes): %s%s",
-                msg.command,
-                len(msg.data),
-                msg.data.hex(" "),
-                f"  [decode error: {msg.deserialization_error}]"
-                if msg.deserialization_error else "",
-            )
-            return
-        _LOGGER.info(
-            "Unhandled notification: %s (cmd=0x%04X, %d bytes): %s",
-            event.command_name, event.command, len(event.body),
-            event.body.hex(" "),
-        )
+        # Unknown payloads and decoder errors may contain private information.
+        _LOGGER.info("Unhandled message cmd=0x%04X", command)
 
     @callback
     def _update_system_trouble(
