@@ -104,30 +104,21 @@ def test_missing_data_decodes_to_none():
     assert _setting("zone_type").describe(None) == "no answer"
 
 
-def test_hidden_settings_point_at_real_settings_and_kinds():
-    from custom_components.dsc_neo_itv2.maintenance_catalog import (
-        DEVICE_KINDS,
-        HIDDEN_SETTINGS,
-    )
-
-    keys = {s.key for s in CATALOG}
-    for hidden in HIDDEN_SETTINGS:
-        assert hidden.key in keys
-        assert hidden.applies_to in DEVICE_KINDS
-        assert hidden.reason and hidden.evidence and hidden.since
+def test_wireless_reads_keep_existing_scope():
+    assert set(reads_for("wireless", 10)) == {
+        ((804, 10, sub), 1) for sub in (1, 2, 3, 16)
+    }
 
 
-@pytest.mark.parametrize("options,hidden", [
-    ([1, 2, 4], ["wl_event_counter"]),   # door contact (Reed Switch)
-    ([1, 4], ["wl_zone_eol"]),           # motion sensor: no external input
-    (None, []),                          # no answer
+@pytest.mark.parametrize(("raw", "options"), [
+    ("02 00", [2]),  # a wired slot can also return the reed-switch bit
+    ("08 24", [4]),  # same options on a panic button and a camera PIR
+    ("0b 24", [1, 2, 4]),
+    ("00 00", []),
+    ("", None),
 ])
-def test_hidden_keys_follow_the_device_kind(options, hidden):
-    from custom_components.dsc_neo_itv2.maintenance_catalog import hidden_keys
-
-    values = {"wl_device_options": {"value": options}}
-    assert hidden_keys("wireless", values) == hidden
-    assert hidden_keys("zones", values) == []
+def test_wireless_option_bytes_are_only_settings(raw, options):
+    assert _setting("wl_device_options").decode(bytes.fromhex(raw)) == options
 
 
 def test_every_setting_is_safe_for_every_item():

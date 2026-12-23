@@ -19,13 +19,6 @@ const TAB_ICONS = {
   status: "mdi:information-outline",
 };
 
-// Wireless door contact: MDI "door" moved left, plus the exact wave arcs of
-// MDI "motion-sensor", so both wireless icons look the same.
-const WIRELESS_DOOR_SVG = '<svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true">'
-  + '<path transform="translate(-4 0)" d="M8,3C6.89,3 6,3.89 6,5V21H18V5C18,3.89 17.11,3 16,3H8M8,5H16V19H8V5M13,11V13H15V11H13Z"/>'
-  + '<path d="M15.67,1A7.33,7.33 0 0,0 23,8.33V7A6,6 0 0,1 17,1H15.67M18.33,1C18.33,3.58 20.42,5.67 23,5.67V4.33'
-  + 'C21.16,4.33 19.67,2.84 19.67,1H18.33M21,1A2,2 0 0,0 23,3V1H21"/></svg>';
-
 // Differences between two snapshots (same shape as the saved JSON). Returns
 // one row per setting whose value differs, plus items present on one side
 // only. Pure function: also used by the tests.
@@ -48,7 +41,7 @@ function diffSnapshots(before, after) {
         continue;
       }
       const keys = [...new Set([...Object.keys(ia.settings || {}), ...Object.keys(ib.settings || {})])];
-      // A setting hidden on either side (HIDDEN_SETTINGS) is not compared:
+      // A setting hidden in either snapshot is not compared:
       // older snapshots still have it.
       const hiddenKeys = new Set([...(ia.hidden || []), ...(ib.hidden || [])]);
       for (const key of keys) {
@@ -105,7 +98,6 @@ button.card{cursor:pointer}
 .card.sel{border-color:var(--primary-color)}
 .card.chg{border-color:var(--warning-color,#ffa600)}
 .card.sel.chg{border-color:var(--primary-color);box-shadow:0 0 0 2px var(--warning-color,#ffa600)}
-.wicon{display:inline-flex}
 .ico{width:40px;height:40px;border-radius:20px;background:var(--secondary-background-color);color:var(--primary-color);display:flex;align-items:center;justify-content:center}
 .tag{font-size:12px;padding:3px 8px;border-radius:10px;background:var(--secondary-background-color);color:var(--secondary-text-color)}
 .changed{font-size:11px;font-weight:700;color:var(--warning-color,#ffa600)}
@@ -791,26 +783,6 @@ class DscNeoPanel extends HTMLElement {
     });
   }
 
-  _isWireless(zone) {
-    const values = this.s.reads.wireless?.[String(zone)];
-    return !!values && Object.values(values).some((v) => v.value !== null);
-  }
-
-  // Kind of zone for the icon: a wireless zone with option 2 (Reed Switch)
-  // on is a door/window contact; other wireless zones are motion sensors.
-  _zoneKind(zone) {
-    if (!this._isWireless(zone)) return { icon: "mdi:door", label: "wired zone", waves: false };
-    const options = this._read("wireless", zone, "wl_device_options")?.value || [];
-    return options.includes(2)
-      ? { icon: "mdi:door", label: "wireless door contact", waves: true }
-      : { icon: "mdi:motion-sensor", label: "wireless motion sensor", waves: false };
-  }
-
-  // The motion icon has its own waves; a wireless door uses the same waves.
-  _kindIcon(kind) {
-    return `<span class="wicon">${kind.waves ? WIRELESS_DOOR_SVG : `<ha-icon icon="${kind.icon}"></ha-icon>`}</span>`;
-  }
-
   _zoneChanged(zone) {
     return Object.keys(this.s.edits).some((k) => {
       const [area, item] = k.split("|");
@@ -891,7 +863,7 @@ class DscNeoPanel extends HTMLElement {
   // ------------------------------------------------------------- render
 
   _field(area, item, setting, readOnly) {
-    // Hidden for this device kind (HIDDEN_SETTINGS in the catalog).
+    // Respect hidden fields from older servers.
     if (this.s.hidden?.[area]?.[String(item)]?.includes(setting.key)) return "";
     const k = `${area}|${item}|${setting.key}`;
     const read = this._read(area, item, setting.key);
@@ -943,19 +915,15 @@ class DscNeoPanel extends HTMLElement {
       || (this.s.plan.includes(a) && !this.s.done.includes(a));
     const loading = this._parts("zones").some(pending);
     const cards = zones.items.map((z) => {
-      const wireless = this._isWireless(z.item);
-      const kind = this._zoneKind(z.item);
       const type = this._read("zones", z.item, "zone_type");
       const typeText = type ? this._describe(zones.settings[0], this._value("zones", z.item, "zone_type")) : pending("zones") ? "Reading…" : "Unavailable";
-      // Icon only once the wireless read says what the zone is.
-      const known = !!this.s.reads.wireless;
       const changed = this._zoneChanged(z.item);
       const cls = "card" + (this.s.sel === z.item ? " sel" : "") + (changed ? " chg" : "");
       return `<button class="${cls}" data-action="sel" data-item="${z.item}" aria-pressed="${this.s.sel === z.item}">
-        <div style="display:flex;align-items:center;gap:10px"><span class="ico" title="${known ? kind.label : pending("wireless") ? "reading" : "Unavailable"}">${known ? this._kindIcon(kind) : pending("wireless") ? '<span class="spin md" aria-label="reading"></span>' : "—"}</span>
+        <div style="display:flex;align-items:center;gap:10px"><span class="ico"><ha-icon icon="mdi:shield-outline"></ha-icon></span>
         <span class="muted grow">Zone ${z.item}</span>${changed ? '<span class="changed">CHANGED</span>' : ""}</div>
         <span style="font-size:15px;font-weight:500">${esc(z.title)}</span>
-        <div style="display:flex;flex-wrap:wrap;gap:6px"><span class="tag${type || !pending("zones") ? "" : " shimmer"}">${esc(typeText)}</span>${wireless ? '<span class="tag">Wireless</span>' : ""}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px"><span class="tag${type || !pending("zones") ? "" : " shimmer"}">${esc(typeText)}</span></div>
       </button>`;
     }).join("");
     return `<div class="head"><h2>Zones</h2><span class="muted">${loading ? "Reading from the panel…" : "[001] type · [002] attributes · [804] wireless. Choose a zone."}</span></div>
@@ -967,16 +935,16 @@ class DscNeoPanel extends HTMLElement {
     const zones = this._area("zones");
     const item = zones.items.find((z) => z.item === zone);
     if (!item) return "";
-    const wireless = this._isWireless(zone);
-    const kind = this._zoneKind(zone);
     const wl = this._area("wireless");
+    const waiting = this.s.loading.wireless || this.s.queue.includes("wireless");
     const wlPart = !this.s.reads.wireless
-      ? `<div class="sep muted">Reading wireless settings…</div>`
-      : wireless
-        ? `<div class="sep"><span style="display:flex;align-items:center;gap:8px;font-weight:500">${this._kindIcon(kind)}Wireless device</span>${wl.settings.map((s) => this._field("wireless", zone, s)).join("")}</div>`
-        : `<div class="sep muted">Wired zone: no wireless settings.</div>`;
+      ? `<div class="sep muted">${waiting ? "Reading wireless settings…" : "Wireless settings unavailable."}</div>`
+      : `<div class="sep"><strong>Wireless settings [804]</strong>
+        <p class="muted">Enrollment unknown. Wired zones can also return values here.
+        Some fields may not apply to this device.</p>
+        ${wl.settings.map((setting) => this._field("wireless", zone, setting, true)).join("")}</div>`;
     return `<aside class="detail" aria-label="Zone details">
-      <div style="display:flex;align-items:center;gap:10px"><div class="grow"><div class="muted">Zone ${zone} · ${this.s.reads.wireless ? kind.label : "reading…"}</div>
+      <div style="display:flex;align-items:center;gap:10px"><div class="grow"><div class="muted">Zone ${zone}</div>
       <h2 style="margin:2px 0 0;font-size:19px;font-weight:500">${esc(item.title)}</h2></div>
       <button class="btn ghost" data-action="close" aria-label="Close zone details"><ha-icon icon="mdi:close"></ha-icon></button></div>
       ${zones.settings.map((s) => this._field("zones", zone, s)).join("")}

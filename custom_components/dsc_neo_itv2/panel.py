@@ -41,7 +41,6 @@ from .maintenance_catalog import (
     Setting,
     access_code_matches,
     code_text,
-    hidden_keys,
     reads_for,
     settings_for,
 )
@@ -448,7 +447,6 @@ async def _read_area(
             titles = {m: titles[m] for m in items}
             item_list = [{"item": m, "title": titles[m]} for m in items]
     result: dict[str, Any] = {}
-    hidden: dict[str, list[str]] = {}
     for item in items:
         values: dict[str, Any] = {}
         for setting in settings_for(area):
@@ -467,15 +465,11 @@ async def _read_area(
                 names = setting.bits_by[1].get(plain.get(setting.bits_by[0]))
                 if names is not None:
                     values[setting.key]["names"] = {str(n): t for n, t in names.items()}
-        hide = hidden_keys(area, values)
-        for key in hide:
-            del values[key]
-        if hide:
-            hidden[str(item)] = hide
+        # Wireless option bytes alone cannot identify the device or enrollment.
         result[str(item)] = values
     read = {
         "area": area, "read_at": _dt.datetime.now(_dt.UTC).isoformat(),
-        "items": result, "hidden": hidden,
+        "items": result, "hidden": {},
     }
     if item_list is not None:
         read["item_list"] = item_list

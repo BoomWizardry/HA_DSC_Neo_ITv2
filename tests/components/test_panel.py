@@ -475,22 +475,23 @@ async def test_snapshot_rereads_areas_older_than_five_minutes(
 
 
 # --------------------------------------------------------------------------
-# Hidden settings
+# Wireless settings
 # --------------------------------------------------------------------------
 
 
-async def test_event_counter_is_hidden_for_door_contacts_only(hass, hass_ws_client, panel):
+async def test_wireless_options_do_not_filter_other_replies(hass, hass_ws_client, panel):
     client = await hass_ws_client(hass)
     session = await _session(client)
 
     res = (await _call(client, "read", session_id=session, area="wireless"))["result"]
 
-    assert "wl_event_counter" not in res["items"]["1"]
-    assert res["hidden"] == {"1": ["wl_event_counter"], "6": ["wl_zone_eol"]}
-    assert res["items"]["6"]["wl_event_counter"]["value"] == 1  # motion sensor keeps it
+    assert res["hidden"] == {}
+    assert res["items"]["1"]["wl_event_counter"]["value"] == 3
+    assert res["items"]["6"]["wl_event_counter"]["value"] == 1
+    assert "wl_zone_eol" in res["items"]["6"]
 
 
-async def test_snapshot_records_hidden_settings(hass, hass_ws_client, panel, snap_dir):
+async def test_snapshot_preserves_wireless_replies(hass, hass_ws_client, panel, snap_dir):
     client = await hass_ws_client(hass)
     session = await _session(client)
 
@@ -498,9 +499,9 @@ async def test_snapshot_records_hidden_settings(hass, hass_ws_client, panel, sna
 
     content = json.loads((snap_dir / name).read_text(encoding="utf-8"))
     door = content["areas"]["wireless"]["items"]["1"]
-    assert door["hidden"] == ["wl_event_counter"]
-    assert "wl_event_counter" not in door["settings"]
-    assert content["areas"]["wireless"]["items"]["6"]["hidden"] == ["wl_zone_eol"]
+    assert "hidden" not in door
+    assert door["settings"]["wl_event_counter"]["raw"] == "03"
+    assert "wl_zone_eol" in content["areas"]["wireless"]["items"]["6"]["settings"]
 
 
 async def test_info_lists_every_area_with_icon_and_items(hass, hass_ws_client, panel):

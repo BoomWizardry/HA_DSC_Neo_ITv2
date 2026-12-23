@@ -46,7 +46,7 @@ Configure → **Panel maintenance** → installer code (per session, never store
 ```
 Panel maintenance
 ├── Zones                         [001] type, [002] attributes, labels
-│   └── Zone N  (one screen per zone: type, attributes, label, wireless options if wireless)
+│   └── Zone N  (one screen per zone: type, attributes, label, wireless section replies)
 ├── System times                  [005] partition 1-8 delays, [005][000] system times
 ├── Keypads                       [861]-[876] function keys, keypad options [021]-[023]
 ├── Wireless devices              [804] per zone: [003] active while disarmed, [016] event counter, ...
@@ -199,20 +199,17 @@ the daily HA backups.
 **Old maintenance menu:** stays until the page works on the panel; then the options flow keeps
 only a hint pointing to the sidebar page.
 
-## 10. Hidden settings
+## 10. Wireless settings and snapshot compatibility
 
-Some catalog settings are read from the panel but are not shown on the DSC Panel page and are
-not stored in snapshots, for a given device kind. The list lives in `maintenance_catalog.py`
-(`HIDDEN_SETTINGS`, device kinds in `DEVICE_KINDS`); each entry carries the reason, the evidence
-and the date. To put a setting back, delete its entry (and this table row). The compare view
-skips a setting hidden on either side, so older snapshots that still contain it show no
-difference.
+The Zones tab shows the configured zone type. A reply to a wireless
+settings request does not establish enrollment. A wired zone can return
+option 2 (Reed Switch), and a panic button and camera PIR can both return
+`08 24`. The meaning of the second byte remains unverified.
 
-| Setting | Hidden for | Since | Why | Evidence |
-|---|---|---|---|---|
-| `wl_event_counter` (Event counter, `[804][zone][016]`) | Wireless door/window contacts (option 2 Reed Switch on) | 2026-12-12 | A motion-sensor (PIR) setting; on a door contact `[016]` has no known meaning | Zone 2 (door) stayed `02` through 5 opens/closes; zone 3 (door) read `03`, once `0c`, then `03` again with no keypad change |
-
-| `wl_zone_eol` (External input wiring, `[804][zone][002]`) | Wireless motion sensors (no Reed Switch) | 2026-12-12 | For contacts with an external terminal; a PIR has none | Full read 2026-12-12: every PIR answered `01` (Single EOL) |
+Display the four existing [804] settings as read-only values with an
+applicability warning. Keep all four results in new snapshots, including
+unanswered fields. Comparisons still skip fields marked hidden by older
+snapshots. No device ID or camera request is added.
 
 **Codes tab (user decision 2026-12-12).** These sections stay out of every session read,
 snapshot and compare, but the page's **Codes** tab can show them on demand
@@ -233,8 +230,8 @@ gated view.
 ### Not read on this panel
 
 Settings from the manuals that this panel does not have (or that only apply to devices not
-installed). They are not read at all (`NOT_READ_SETTINGS` in `maintenance_catalog.py`, same
-fields as the hidden list); delete an entry to read the setting again.
+installed). They are not read at all (`NOT_READ_SETTINGS` in `maintenance_catalog.py`, including
+the original evidence); delete an entry to read the setting again.
 
 | Settings | Why | Evidence |
 |---|---|---|
@@ -243,7 +240,7 @@ fields as the hidden list); delete an entry to read the setting again.
 
 ### Never read (codes)
 
-Not to be confused with the hidden list above: these sections hold codes and are **never
+These sections hold codes and are **never
 requested from the panel**, permanently. They are not in the catalog, and the backend skips any
 read under them even if a catalog entry pointed there (`FORBIDDEN_SECTIONS` in
 `maintenance_catalog.py`, checked again in `panel.py`; both covered by tests). Not meant to be
@@ -319,7 +316,7 @@ partition call directions `[311]`-`[318]`, module PGMs beyond 1-4.
 settings had a value, the 14 without are the TL280 sections above. Fixes from that read: HH:MM is
 two **binary** bytes (`[377][004]` = `63 63` = 99:99, not BCD); PGM `[011]` is three **2-byte**
 values (PGM 1: `00 01 00 01 00 01`); the camera/shock subsections answer `01` on every device (now
-not read) and a PIR's external-input wiring is hidden. Top-level (`[013]` → `(13,)`) and `000`
+not read) and earlier versions hid external-input wiring for presumed PIRs. Top-level (`[013]` → `(13,)`) and `000`
 (`[005][000]` → `(5, 0)`) addresses work; `[005][000]` is 6 values, `[012]` 4, `[042]` 3.
 Values to check first at the keypad: main bell partitions `[007][000]` read `fe` (partitions 2-8,
 not 1: suspicious), `[024]` option 1 (50 Hz) read off on a South African panel, PGM 2 attributes
