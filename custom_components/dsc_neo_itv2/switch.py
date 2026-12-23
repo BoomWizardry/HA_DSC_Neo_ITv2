@@ -140,9 +140,21 @@ class DscNeoZoneBypassSwitch(SwitchEntity):
         await self._set_bypass(False)
 
     async def _set_bypass(self, bypass: bool) -> None:
+        # Resolve at click time because a config reload can move a zone.
+        coord = self._coordinator
+        partitions = [
+            number for number, zones in coord.zone_partition_assignment.items()
+            if self.zone_number in zones and coord.is_partition_enabled(number)
+        ]
+        if len(partitions) != 1:
+            raise HomeAssistantError(
+                f"Zone {self.zone_number} has no unique enabled partition. "
+                "Check panel assignments or use dsc_neo_itv2.bypass_zone "
+                "with an explicit partition."
+            )
         try:
-            await self._coordinator.async_bypass_zone(
-                partition=1, zone=self.zone_number, bypass=bypass,
+            await coord.async_bypass_zone(
+                partition=partitions[0], zone=self.zone_number, bypass=bypass,
             )
         except RuntimeError as exc:
             raise HomeAssistantError(str(exc)) from exc

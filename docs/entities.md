@@ -198,8 +198,14 @@ One per enabled zone that is neither a keyswitch nor a 24-hour zone
 
 Attributes: `zone_number`, `label`.
 
-Turning the switch on/off issues `Configuration_Write_Single_Zone_Bypass_Write`
-for that partition + zone.
+The switch looks up the zone assignment on each use. It sends a request
+only when exactly one enabled partition matches. For a shared zone, use
+`dsc_neo_itv2.bypass_zone` with the intended partition. If assignments are
+missing, check the panel configuration before using the switch.
+
+The integration uses the stored user PIN if available. The switch reflects
+the bypass flag reported by the panel. Sending a request alone does not
+confirm a change.
 
 ## `button`
 
