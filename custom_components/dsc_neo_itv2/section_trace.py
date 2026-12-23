@@ -24,7 +24,7 @@ def _width(address: tuple[int, ...]) -> int:
             return 1
     if len(address) == 3 and address[0] == 804:
         if 1 <= address[1] <= 128:
-            return {1: 2, 2: 1, 3: 1, 16: 1}.get(address[2], 0)
+            return {1: 2, 2: 1, 3: 1, 4: 1, 5: 1, 11: 2, 16: 1}.get(address[2], 0)
         if address[1] == 841 and address[2] in (1, 2, 3):
             return 1
     return 0

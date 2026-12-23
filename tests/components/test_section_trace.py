@@ -82,3 +82,11 @@ def test_identity_comparison_scope():
     ):
         trace.section(SectionReadResponse(address, bytes(size)), matched)
         assert "device_prefix" not in trace.events[-1]
+
+
+@pytest.mark.parametrize("section,width", [(4, 1), (5, 1), (11, 2)])
+def test_camera_trace_only_matched_expected_width(section, width):
+    trace = SectionTrace()
+    for matched, size in ((True, width), (False, width), (True, width + 1)):
+        trace.section(SectionReadResponse((804, 10, section), bytes(size)), matched)
+        assert ("raw" in trace.events[-1]) == (matched and size == width)

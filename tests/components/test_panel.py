@@ -1263,3 +1263,17 @@ async def test_contact_and_panic_settings_are_distinct(panel):
     assert set(result["items"]["1"]) == {"wl_device_options", "wl_zone_eol"}
     assert result["items"]["6"]["wl_device_options"]["value"] == [4]
     assert panel_mod._items(panel, "zones")[1]["device"]["family"] == "Panic button"
+
+
+@pytest.mark.parametrize("enabled,compare", [(False, False), (True, True), (True, False)])
+async def test_camera_sections_only_in_regular_trace(panel, enabled, compare):
+    panel.wireless_prefixes = {1: "101", 6: "140"}
+    trace = panel_mod.SectionTrace(compare_ids=compare) if enabled else None
+    session = {"code": "4321"}
+    result = await panel_mod._read_area(panel, session, "wireless", None, trace=trace)
+    reads = panel.async_read_sections.await_args.args[1]
+    camera = [(a, count) for a, count in reads if a[1] and a[2] in (4, 5, 11)]
+    expected = [((804, 6, sub), 1) for sub in (4, 5, 11)]
+    assert camera == (expected if enabled and not compare else [])
+    assert set(result["items"]["6"]) == {"wl_device_options", "wl_disarm_activity", "wl_event_counter"}
+    assert session["reads"]["wireless"]["items"] == result["items"]

@@ -467,6 +467,13 @@ async def _read_area(
                 setting.read(item) for setting in settings_for(area)
                 if setting.key in device["settings"]
             ]
+            # Compare DLS camera settings only during an explicit read trace.
+            # Keep unverified replies out of the regular UI and snapshots.
+            if (
+                area == "wireless" and device and device["prefix"] == "140"
+                and trace is not None and not trace.compare_ids and 1 <= item <= 128
+            ):
+                requested.extend(((804, item, sub), 1) for sub in (4, 5, 11))
             for read in requested:
                 if _is_forbidden(read[0]):  # never, whatever the catalog says
                     continue

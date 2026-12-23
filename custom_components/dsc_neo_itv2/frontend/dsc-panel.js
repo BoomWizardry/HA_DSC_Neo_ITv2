@@ -899,7 +899,7 @@ class DscNeoPanel extends HTMLElement {
           title = "Device options";
           if (Array.isArray(read?.value)) {
             text = setting.bits.filter(b => device.option_bits.includes(b.value))
-              .map(b => b.label + (read.value.includes(b.value) ? " on" : " off")).join(" · ");
+              .map(b => (b.label === "External Input On" ? "External input" : b.label) + (read.value.includes(b.value) ? " on" : " off")).join(" · ");
           }
         } else if (setting.key === "wl_disarm_activity") title = "High traffic shutdown";
         else if (setting.key === "wl_event_counter" && read?.value != null) text = String(read.value);
@@ -972,7 +972,7 @@ class DscNeoPanel extends HTMLElement {
     }).join("");
     return `<div class="head"><h2>Zones</h2><span class="muted">${loading ? "Reading from the panel…" : "[001] type · [002] attributes · [804] wireless. Choose a zone."}</span></div>
       <div class="head">
-        <button data-action="trace-toggle">${this._sectionTrace ? "Stop and clear trace" : "Enable read trace"}</button>
+        <button data-action="trace-toggle">${this._sectionTrace ? "Stop and clear trace" : "Enable read trace + camera settings check"}</button>
         ${!this._sectionTrace ? `<button data-action="trace-ids">Trace wireless device prefixes</button>`
           : this._compareIds ? '<span class="muted">Wireless prefix trace active. Device serials are omitted.</span>' : ""}
         ${this._sectionTrace ? `<span class="muted">Latest reads captured: ${Object.keys(this._sectionTrace).length}/3</span>
