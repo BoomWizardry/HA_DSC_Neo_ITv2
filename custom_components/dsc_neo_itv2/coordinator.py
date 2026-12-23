@@ -107,6 +107,7 @@ from .repairs import (
 )
 from .section_trace import SectionTrace
 from .storage import CachedPanelConfig, PanelConfigStore
+from .wireless_profiles import decode_wireless_prefix
 from .zone_definitions import is_fire_zone
 
 _LOGGER = logging.getLogger(__name__)
@@ -301,6 +302,7 @@ class DscNeoCoordinator:
         # When non-empty, entity creation can filter to enabled items only.
         # Map: zone_number -> zone_definition byte (0 = NullZone = disabled).
         self.zone_definitions: dict[int, int] = {}
+        self.wireless_prefixes: dict[int, str] = {}
         # Map: partition_number -> bool (True = enabled, False = disabled).
         self.partition_enabled: dict[int, bool] = {}
         # Map: partition_number -> sorted list of zone numbers assigned to it,
@@ -989,6 +991,7 @@ class DscNeoCoordinator:
                 conn,
                 self.max_zones or 128,
                 self.max_partitions or 8,
+                read_wireless=True,
             )
         except asyncio.CancelledError:
             raise
@@ -1460,9 +1463,12 @@ class DscNeoCoordinator:
                 and (not self.has_panel_config or self._force_reload_config)
             )
             if should_read_config:
+                manual_reload = self._force_reload_config
                 self._force_reload_config = False
                 try:
-                    await self._read_panel_config(conn, max_zones, max_partitions)
+                    await self._read_panel_config(
+                        conn, max_zones, max_partitions, read_wireless=manual_reload,
+                    )
                 except Exception:  # pragma: no cover (best-effort)
                     _LOGGER.exception("Installer-mode config read failed")
             elif self.has_panel_config:
@@ -1588,6 +1594,7 @@ class DscNeoCoordinator:
 
     async def _read_panel_config(
         self, conn: ITv2Connection, max_zones: int, max_partitions: int,
+        *, read_wireless: bool = False,
     ) -> None:
         """Read installer-mode-only data and cache it.
 
@@ -1610,6 +1617,7 @@ class DscNeoCoordinator:
             if self._active_conn is not conn or not conn.is_open:
                 return
             replies: dict[tuple[int, int], SectionReadResponse | None] = {}
+            prefixes: dict[int, str] = {}
             self._pending_config = replies
             try:
                 await conn.send_message(ConfigurationEnter(
@@ -1620,6 +1628,13 @@ class DscNeoCoordinator:
                 try:
                     await asyncio.sleep(0.5)
                     await self._request_panel_sections(conn, max_zones, max_partitions, replies)
+                    if read_wireless:
+                        zones = [
+                            z for z in range(1, min(max_zones, 128) + 1)
+                            if (reply := replies.get((1, z))) and reply.section_data
+                            and reply.section_data[0]
+                        ]
+                        prefixes = await self._read_wireless_prefixes(conn, zones)
                 finally:
                     if conn.is_open:
                         await conn.send_message(ConfigurationExit(command_sequence=0, partition=1))
@@ -1631,7 +1646,39 @@ class DscNeoCoordinator:
                 _LOGGER.warning("Panel disconnected during config read, discarding partial data")
                 return
             if self._commit_panel_sections(replies, max_zones, max_partitions):
+                # A missing optional reply leaves that zone unidentified. Never
+                # carry a previous device over to a potentially reassigned slot.
+                self.wireless_prefixes = {
+                    z: prefix for z, prefix in prefixes.items() if self.zone_definitions.get(z)
+                }
                 await self._publish_panel_config()
+
+    async def _read_wireless_prefixes(
+        self, conn: ITv2Connection, zones: list[int], *, timeout: float = 2.0,
+    ) -> dict[int, str]:
+        """Read optional identity records within the locked installer session."""
+        prefixes = {}
+        loop = asyncio.get_running_loop()
+        for zone in zones:
+            if not conn.is_open or self._active_conn is not conn:
+                break
+            address = (804, 0, zone)
+            future: asyncio.Future[SectionReadResponse] = loop.create_future()
+            self._section_waiters[address] = future
+            try:
+                await conn.send_message(SectionRead(command_sequence=0, section_address=address, count=1))
+                try:
+                    reply = await asyncio.wait_for(future, timeout)
+                except TimeoutError:
+                    # Bound the delay on panels without wireless support.
+                    _LOGGER.debug("Wireless identification timed out at zone %d", zone)
+                    break
+            finally:
+                self._section_waiters.pop(address, None)
+            prefix = decode_wireless_prefix(bytes(reply.section_data or b""))
+            if prefix is not None:
+                prefixes[zone] = prefix
+        return prefixes
 
     async def _request_panel_sections(
         self, conn: ITv2Connection, max_zones: int, max_partitions: int,
@@ -1842,6 +1889,9 @@ class DscNeoCoordinator:
         self.zone_definitions = {int(k): v for k, v in cached.zone_definitions.items()}
         self.partition_enabled = {int(k): v for k, v in cached.partition_enabled.items()}
         self.assignment_encoding = cached.assignment_encoding
+        self.wireless_prefixes = {
+            int(k): v for k, v in cached.wireless_prefixes.items() if self.zone_definitions.get(int(k))
+        }
         self.zone_partition_assignment = {
             int(k): sorted(int(z) for z in v)
             for k, v in cached.zone_partition_assignment.items()
@@ -1957,6 +2007,9 @@ class DscNeoCoordinator:
         """Snapshot current state to storage."""
         cached = CachedPanelConfig(
             assignment_encoding=self.assignment_encoding,
+            wireless_prefixes={
+                str(z): v for z, v in self.wireless_prefixes.items() if self.zone_definitions.get(z)
+            },
             max_zones=self.max_zones,
             max_partitions=self.max_partitions,
             max_users=self.max_users,

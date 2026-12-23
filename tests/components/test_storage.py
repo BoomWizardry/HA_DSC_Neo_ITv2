@@ -136,3 +136,11 @@ def test_unmarked_assignments_survive_without_guessing_bit_order():
 def test_assignment_encoding_round_trip():
     cached = CachedPanelConfig(assignment_encoding="lsb-first-v1")
     assert CachedPanelConfig.from_dict(cached.to_dict()).assignment_encoding == "lsb-first-v1"
+
+
+def test_wireless_prefix_cache_validation():
+    assert CachedPanelConfig.from_dict({"zone_definitions": {"1": 1}}).wireless_prefixes == {}
+    assert CachedPanelConfig.from_dict({"wireless_prefixes": []}).wireless_prefixes == {}
+    prefixes = {"1": "000", "9": "320", "2": "101-1234", "3": 123, "129": "123", "x": "101"}
+    cached = CachedPanelConfig.from_dict({"wireless_prefixes": prefixes})
+    assert cached.to_dict()["wireless_prefixes"] == {"1": "000", "9": "320"}

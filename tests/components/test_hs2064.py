@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -148,6 +148,7 @@ async def test_manual_refresh_preserves_map_until_complete(panel, failure):
     panel.max_partitions = 2
     panel.has_panel_config = True
     panel.zone_definitions = {8: 3}
+    panel.wireless_prefixes = {8: "101"}
     panel.partition_enabled = {1: True, 2: False}
     panel.zone_partition_assignment = {1: [8]}
     exits = []
@@ -165,6 +166,10 @@ async def test_manual_refresh_preserves_map_until_complete(panel, failure):
             return
         value = {(1, 1): 3, (200, 1): 3, (201, 1): 1, (202, 1): 1, (202, 3): 1}.get(address, 0)
         data = bytes([value])
+        if address[0] == 804:
+            assert address == (804, 0, 1)
+            assert panel.wireless_prefixes == {8: "101"}
+            data = bytes.fromhex("40 01 10 20 30 40 50 01")
         if address == (201, 2):
             if failure == "missing":
                 return
@@ -196,10 +201,12 @@ async def test_manual_refresh_preserves_map_until_complete(panel, failure):
         assert panel.has_panel_config
         if failure == "success":
             assert panel.zone_partition_assignment == {1: [1], 2: [1, 17]}
+            assert panel.wireless_prefixes == {1: "320"}
             assert panel.assignment_encoding == "lsb-first-v1"
             save.assert_awaited_once()
             prune.assert_called_once()
         else:
+            assert panel.wireless_prefixes == {8: "101"}
             assert panel.zone_definitions == {8: 3}
             assert panel.partition_enabled == {1: True, 2: False}
             assert panel.zone_partition_assignment == {1: [8]}
@@ -551,3 +558,34 @@ def test_unhandled_info_log_omits_payload_and_decoder_error(panel, caplog):
     assert "cmd=0x0234" in caplog.text
     assert "private-error" not in caplog.text
     assert payload.hex(" ") not in caplog.text
+
+
+async def test_wireless_cache_omits_serials_and_invalid_replies(panel):
+    records = {1: bytes(8), 3: b"bad", 9: bytes.fromhex("40 01 10 20 30 40 50 01")}
+
+    async def send(message):
+        address = message.section_address
+        panel._handle_section_read_response(dsc.SectionReadResponse(address, records[address[2]]))
+
+    conn = SimpleNamespace(is_open=True, send_message=send)
+    panel._active_conn = conn
+    panel.zone_definitions = {1: 1, 3: 12, 9: 42, 10: 0}
+    panel.wireless_prefixes = await panel._read_wireless_prefixes(conn, list(records))
+    assert panel.wireless_prefixes == {1: "000", 9: "320"}
+    assert not panel._section_waiters
+    with patch.object(panel._store, "async_save", new_callable=AsyncMock) as save:
+        await panel._save_cache_now()
+    snapshot = save.await_args.args[0].to_dict()
+    assert snapshot["wireless_prefixes"] == {"1": "000", "9": "320"}
+    snapshot["wireless_prefixes"]["10"] = "140"
+    panel.wireless_prefixes = {}
+    panel._apply_cached_config(dsc.CachedPanelConfig.from_dict(snapshot))
+    assert panel.wireless_prefixes == {1: "000", 9: "320"}
+
+
+async def test_wireless_timeout_stops_optional_reads(panel):
+    conn = SimpleNamespace(is_open=True, send_message=AsyncMock())
+    panel._active_conn = conn
+    assert await panel._read_wireless_prefixes(conn, [1, 2], timeout=0) == {}
+    conn.send_message.assert_awaited_once()
+    assert not panel._section_waiters
