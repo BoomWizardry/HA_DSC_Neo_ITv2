@@ -1,0 +1,47 @@
+"""Observed DLS settings for explicit zone device prefixes.
+
+These profiles describe one HS2064 installation. Missing fields are unverified.
+Never infer enrollment from a settings reply, zone definition or loop type.
+"""
+
+from dataclasses import dataclass
+from typing import Literal
+
+
+@dataclass(frozen=True)
+class WirelessProfile:
+    """Subset of settings observed in the four existing wireless reads."""
+
+    enrollment: Literal["unknown", "none", "enrolled"]
+    settings: frozenset[str] = frozenset()
+    option_bits: frozenset[int] = frozenset()
+
+
+_UNKNOWN = WirelessProfile("unknown")
+_NONE = WirelessProfile("none")
+_UNMAPPED = WirelessProfile("enrolled")
+_SUPERVISION = WirelessProfile("enrolled", frozenset({"wl_device_options"}), frozenset({4}))
+_CONTACT = WirelessProfile(
+    "enrolled", frozenset({"wl_device_options", "wl_zone_eol"}), frozenset({1, 2, 3, 4}),
+)
+_MOTION = WirelessProfile(
+    "enrolled", frozenset({"wl_device_options", "wl_disarm_activity", "wl_event_counter"}),
+    frozenset({1, 4}),
+)
+_PROFILES = {
+    "000": _NONE,
+    "101": _CONTACT,
+    "104": _SUPERVISION,
+    "123": _MOTION,
+    "126": _MOTION,
+    "140": _MOTION,
+    "150": _MOTION,
+    "320": _SUPERVISION,
+}
+
+
+def profile_from_dls_prefix(prefix: str | None) -> WirelessProfile:
+    """Accept only a separate three-digit DLS zone prefix, never a serial."""
+    if not isinstance(prefix, str) or len(prefix) != 3 or not prefix.isascii() or not prefix.isdigit():
+        return _UNKNOWN
+    return _PROFILES.get(prefix, _UNMAPPED)
