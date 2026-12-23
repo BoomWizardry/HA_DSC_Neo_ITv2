@@ -32,6 +32,7 @@ from .catalog_types import Area, Setting
 from .maintenance import FUNCTION_KEY_NAMES, zone_type_label
 from .user_menus import SCHEDULE_SETTINGS
 from .users import USER_SETTINGS
+from .wireless_profiles import CAMERA_SETTINGS
 from .zone_definitions import ZoneDefinition
 
 __all__ = ["Area", "Setting"]
@@ -313,7 +314,7 @@ class NotRead:
 
 _NO_V0503 = ("Not on TL280 firmware V05.03 (the manual describes V5.5).",
              "2026-12-12 full read: no answer.")
-_NO_CAMERA = ("Only for PowerG cameras and shock sensors; none on this system.",
+_UNVERIFIED_SENSOR = ("No verified profile for range or sensitivity.",
               "2026-12-12 full read: every door contact and PIR answered 01.")
 
 # Settings left out of the catalog for this panel. Delete an entry to read
@@ -326,9 +327,8 @@ NOT_READ_SETTINGS: tuple[NotRead, ...] = (
         "comm_retry_timeout", "comm_log_sync_timeout", "comm_inactivity_timeout",
         "comm_lifestyle_reset", "comm_debug_port",
     )),
-    *(NotRead(key, *_NO_CAMERA, "2026-12-12") for key in (
-        "wl_image_brightness", "wl_image_contrast", "wl_detection_range",
-        "wl_detection_sensitivity", "wl_camera_toggles", "wl_shock_sensitivity",
+    *(NotRead(key, *_UNVERIFIED_SENSOR, "2026-12-12") for key in (
+        "wl_detection_range", "wl_detection_sensitivity", "wl_shock_sensitivity",
     )),
 )
 _NOT_READ_KEYS = {n.key for n in NOT_READ_SETTINGS}
@@ -348,6 +348,8 @@ def reads_for(area: str, item: int) -> list[tuple[tuple[int, ...], int]]:
     """Unique (address, count) reads needed for one item of an area."""
     seen: list[tuple[tuple[int, ...], int]] = []
     for setting in settings_for(area):
+        if setting.key in CAMERA_SETTINGS:  # Requires an explicit camera profile.
+            continue
         read = setting.read(item)
         if read not in seen:
             seen.append(read)

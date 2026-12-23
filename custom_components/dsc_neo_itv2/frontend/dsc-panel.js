@@ -893,20 +893,30 @@ class DscNeoPanel extends HTMLElement {
       const device = this._area("zones").items.find(z => z.item === item)?.device;
       if (device) {
         if (!device.settings.includes(setting.key)) return "";
-        let title = setting.title;
-        let text = read?.text ?? "No answer";
-        if (setting.key === "wl_device_options") {
-          title = "Device options";
-          if (Array.isArray(read?.value)) {
-            text = setting.bits.filter(b => device.option_bits.includes(b.value))
-              .map(b => (b.label === "External Input On" ? "External input" : b.label) + (read.value.includes(b.value) ? " on" : " off")).join(" · ");
-          }
-        } else if (setting.key === "wl_disarm_activity") title = "High traffic shutdown";
-        else if (setting.key === "wl_event_counter" && read?.value != null) text = String(read.value);
-        else if (setting.key === "wl_zone_eol") title = "External input wiring";
-        return `<div class="field"><span class="t">${esc(title)}</span><span>${esc(text)}</span>
+        const value = read?.value;
+        const row = (label, text) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:4px 0">
+          <span>${esc(label)}</span><strong style="text-align:right">${esc(text)}</strong></div>`;
+        const flag = (bit, yes = "On", no = "Off") =>
+          Array.isArray(value) ? (value.includes(bit) ? yes : no) : "Unavailable";
+        let rows;
+        if (setting.key === "wl_camera_toggles") {
+          rows = row("Image colour", flag(1)) + row("Resolution", flag(2, "High", "Low"))
+            + row("Image quality", flag(3, "Low", "High")) + row("Microphone", flag(4))
+            + row("AC power", flag(9));
+        } else if (setting.key === "wl_device_options") {
+          rows = setting.bits.filter(b => device.option_bits.includes(b.value))
+            .map(b => row(b.value === 3 ? "External input" : b.label, flag(b.value))).join("");
+        } else {
+          const label = setting.key === "wl_disarm_activity" ? "High traffic shutdown" : setting.title;
+          let text = value == null ? "Unavailable" : read.text;
+          if (value != null && setting.key === "wl_event_counter") text = String(value);
+          if (value === 4 && ["wl_image_brightness", "wl_image_contrast"].includes(setting.key)) text = "0 (neutral)";
+          rows = row(label, text);
+        }
+        return `<div class="field"><div>${rows}</div>
           <span class="raw">${source}${read?.raw ? " · raw " + esc(read.raw) : ""}</span></div>`;
       }
+      if (!read) return "";
       const result = read?.raw ? "raw " + esc(read.raw) : "no answer";
       return `<div class="field"><span class="raw">${source} · ${result}</span></div>`;
     }
@@ -972,7 +982,7 @@ class DscNeoPanel extends HTMLElement {
     }).join("");
     return `<div class="head"><h2>Zones</h2><span class="muted">${loading ? "Reading from the panel…" : "[001] type · [002] attributes · [804] wireless. Choose a zone."}</span></div>
       <div class="head">
-        <button data-action="trace-toggle">${this._sectionTrace ? "Stop and clear trace" : "Enable read trace + camera settings check"}</button>
+        <button data-action="trace-toggle">${this._sectionTrace ? "Stop and clear trace" : "Enable read trace"}</button>
         ${!this._sectionTrace ? `<button data-action="trace-ids">Trace wireless device prefixes</button>`
           : this._compareIds ? '<span class="muted">Wireless prefix trace active. Device serials are omitted.</span>' : ""}
         ${this._sectionTrace ? `<span class="muted">Latest reads captured: ${Object.keys(this._sectionTrace).length}/3</span>

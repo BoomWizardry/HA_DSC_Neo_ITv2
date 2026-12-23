@@ -1244,6 +1244,7 @@ async def test_cached_wireless_profiles_limit_reads_and_options(panel):
     result = await panel_mod._read_area(panel, {"code": "4321"}, "wireless", None)
     assert panel.async_read_sections.await_args.args[1] == [
         ((804, 1, 1), 1), ((804, 6, 1), 1), ((804, 6, 3), 1), ((804, 6, 16), 1),
+        ((804, 6, 4), 1), ((804, 6, 5), 1), ((804, 6, 11), 1),
     ]
     assert set(result["items"]["1"]) == {"wl_device_options"}
     assert result["items"]["1"]["wl_device_options"]["value"] == [4]
@@ -1266,7 +1267,7 @@ async def test_contact_and_panic_settings_are_distinct(panel):
 
 
 @pytest.mark.parametrize("enabled,compare", [(False, False), (True, True), (True, False)])
-async def test_camera_sections_only_in_regular_trace(panel, enabled, compare):
+async def test_camera_sections_independent_of_trace(panel, enabled, compare):
     panel.wireless_prefixes = {1: "101", 6: "140"}
     trace = panel_mod.SectionTrace(compare_ids=compare) if enabled else None
     session = {"code": "4321"}
@@ -1274,6 +1275,21 @@ async def test_camera_sections_only_in_regular_trace(panel, enabled, compare):
     reads = panel.async_read_sections.await_args.args[1]
     camera = [(a, count) for a, count in reads if a[1] and a[2] in (4, 5, 11)]
     expected = [((804, 6, sub), 1) for sub in (4, 5, 11)]
-    assert camera == (expected if enabled and not compare else [])
-    assert set(result["items"]["6"]) == {"wl_device_options", "wl_disarm_activity", "wl_event_counter"}
+    assert camera == expected
+    assert set(result["items"]["6"]) == {
+        "wl_device_options", "wl_disarm_activity", "wl_event_counter",
+        "wl_image_brightness", "wl_image_contrast", "wl_camera_toggles",
+    }
     assert session["reads"]["wireless"]["items"] == result["items"]
+
+
+@pytest.mark.parametrize(("payload", "expected"), [
+    (b"\x03\x00", [1, 2]), (b"\x0c\x01", [3, 4, 9]), (b"\x03", None), (None, None),
+])
+async def test_camera_flags_and_incomplete_replies(panel, monkeypatch, payload, expected):
+    panel.wireless_prefixes = {6: "140"}
+    monkeypatch.setitem(ANSWERS, ((804, 6, 11), 1), payload)
+    result = await panel_mod._read_area(panel, {"code": "4321"}, "wireless", None)
+    assert result["items"]["6"]["wl_camera_toggles"]["value"] == expected
+    assert "wl_camera_toggles" not in result["items"]["1"]
+    assert ((804, 1, 11), 1) not in panel.async_read_sections.await_args.args[1]

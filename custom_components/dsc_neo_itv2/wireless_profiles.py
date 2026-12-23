@@ -30,13 +30,14 @@ _MOTION = WirelessProfile(
     "enrolled", frozenset({"wl_device_options", "wl_disarm_activity", "wl_event_counter"}),
     frozenset({1, 4}), "Motion detector", "mdi:motion-sensor",
 )
+CAMERA_SETTINGS = frozenset({"wl_image_brightness", "wl_image_contrast", "wl_camera_toggles"})
 _PROFILES = {
     "000": _NONE,
     "101": replace(_CONTACT, family="Magnetic contact", icon="mdi:door-closed"),
     "104": replace(_SUPERVISION, family="Magnetic contact", icon="mdi:door-closed"),
     "123": _MOTION,
     "126": _MOTION,
-    "140": replace(_MOTION, family="Camera PIR", icon="mdi:camera"),
+    "140": replace(_MOTION, settings=_MOTION.settings | CAMERA_SETTINGS, family="Camera PIR", icon="mdi:camera"),
     "150": _MOTION,
     "320": replace(_SUPERVISION, family="Panic button", icon="mdi:gesture-tap-button"),
 }

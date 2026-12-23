@@ -30,7 +30,7 @@ def test_supervision_only(prefix):
     assert profile.option_bits == {4}
 
 
-@pytest.mark.parametrize("prefix", ["123", "126", "140", "150"])
+@pytest.mark.parametrize("prefix", ["123", "126", "150"])
 def test_motion_options(prefix):
     profile = profile_from_dls_prefix(prefix)
     assert profile.settings == {"wl_device_options", "wl_disarm_activity", "wl_event_counter"}
@@ -41,3 +41,12 @@ def test_contact_options():
     profile = profile_from_dls_prefix("101")
     assert profile.settings == {"wl_device_options", "wl_zone_eol"}
     assert profile.option_bits == {1, 2, 3, 4}
+
+
+def test_camera_options():
+    camera = profile_from_dls_prefix("140")
+    motion = profile_from_dls_prefix("123")
+    assert camera.settings == motion.settings | {
+        "wl_image_brightness", "wl_image_contrast", "wl_camera_toggles",
+    }
+    assert camera.option_bits == motion.option_bits

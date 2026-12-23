@@ -56,7 +56,7 @@ from .users import (
     user_code_values,
     user_title,
 )
-from .wireless_profiles import profile_from_dls_prefix
+from .wireless_profiles import CAMERA_SETTINGS, profile_from_dls_prefix
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -467,13 +467,6 @@ async def _read_area(
                 setting.read(item) for setting in settings_for(area)
                 if setting.key in device["settings"]
             ]
-            # Compare DLS camera settings only during an explicit read trace.
-            # Keep unverified replies out of the regular UI and snapshots.
-            if (
-                area == "wireless" and device and device["prefix"] == "140"
-                and trace is not None and not trace.compare_ids and 1 <= item <= 128
-            ):
-                requested.extend(((804, item, sub), 1) for sub in (4, 5, 11))
             for read in requested:
                 if _is_forbidden(read[0]):  # never, whatever the catalog says
                     continue
@@ -504,10 +497,14 @@ async def _read_area(
         values: dict[str, Any] = {}
         for setting in settings_for(area):
             device = devices.get(item)
+            if device is None and setting.key in CAMERA_SETTINGS:
+                continue
             if device is not None and setting.key not in device["settings"]:
                 continue
             raw = answers.get(setting.read(item))
             value = setting.decode(raw)
+            if setting.key in CAMERA_SETTINGS and raw is not None and len(raw) != setting.size:
+                value = None
             if device is not None and setting.key == "wl_device_options" and value is not None:
                 value = [bit for bit in value if bit in device["option_bits"]]
             values[setting.key] = {
