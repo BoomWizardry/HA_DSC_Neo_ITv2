@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.1.2 — 2026-12-23
+
+Version 1.1.2 improves recovery after a Home Assistant restart or a lost panel connection.
+
+### Reconnection and status
+
+- Alarm, fire and burglary sensors can show Unknown while waiting for enough
+  partition data to report Off. Partial updates no longer clear known alarm flags.
+- An older connection closing or failing can no longer mark a newer active session offline.
+- The integration retries missing zone and partition reports after startup.
+  It also checks previously observed partitions when installer configuration is unavailable.
+- Download [diagnostics](docs/troubleshooting.md) to see which zones and
+  partitions have reported since connection. Complete coverage does not tell
+  you how recently each zone reported.
+
+### Configuration and upgrades
+
+Incomplete or interrupted installer reads leave the previous zone mappings
+in place. Existing caches remain usable without an automatic installer read.
+If the assignments match the panel, no refresh is needed. If they differ,
+follow the [installation guide](docs/installation.md) to use **Reload panel config**
+with all partitions disarmed and the installer code available.
+
+### Hardware testing
+
+On one HS2064 with a TL280 running 5.63 (Type 2), all 15 zones and four
+partitions reported after an integration reload. Reconnection took nearly
+three minutes in that test. A manual configuration refresh preserved the
+zone assignments and recorded the new encoding marker.
+
 ## 1.1.1 — 2026-12-22
 
 First BoomWizardry stable release, based on [lnikon84's 1.1.0](https://github.com/lnikon84/HA_DSC_Neo_ITv2/tree/v1.1.0).

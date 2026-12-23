@@ -8,10 +8,14 @@
 Monitor DSC PowerSeries Neo zones and partitions locally in Home Assistant
 through a TL280-family communicator. The panel connects directly to Home Assistant.
 
-**1.1.1 · [Changelog](CHANGELOG.md) · [Installation](docs/installation.md) · [Report an issue](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)**
+**1.1.2 · [Changelog](CHANGELOG.md) · [Installation](docs/installation.md) · [Report an issue](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)**
 
 ## Changes in the BoomWizardry fork
 
+- Retry missing startup reports and list missing zones and partitions in
+  [diagnostics](docs/troubleshooting.md).
+- Preserve zone assignments if a configuration read is interrupted.
+- Avoid false alarm clears while reconnecting.
 - Restore local connectivity on the tested TL280 running firmware 5.63 with Type 2.
 - Correct zone assignments within each group of eight zones.
 - Request each partition's status separately and refresh it after reconnecting.
@@ -21,9 +25,10 @@ through a TL280-family communicator. The panel connects directly to Home Assista
 
 ## Hardware testing and limitations
 
-The 1.1.1 candidate connected to an HS2064 with a TL280 running firmware
-5.63 (Type 2). After restarting Home Assistant, the entities appeared
-together without waiting several minutes for partition sensors.
+On one HS2064 with a TL280 running firmware 5.63 (Type 2), the 1.1.2
+test build reconnected in just under three minutes after an integration
+reload. All 15 zones and four partitions reported. A configuration
+refresh preserved the existing zone assignments.
 
 Earlier checks on the same installation confirmed all four partition states,
 15 configured zones and 112 available entities. ConnectAlarm remained in use.
