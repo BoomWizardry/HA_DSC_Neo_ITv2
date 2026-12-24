@@ -246,6 +246,7 @@ class DscNeoCoordinator:
     ) -> None:
         self.hass = hass
         self.entry_id = entry_id
+        self.parent_device_id: str | None = None
         self.settings = settings
         self.host = host
         self.port = port
@@ -1140,10 +1141,13 @@ class DscNeoCoordinator:
 
     @callback
     def async_register_parent(self) -> None:
-        """Make via_device resolvable even if a child platform loads first."""
-        dr.async_get(self.hass).async_get_or_create(
-            config_entry_id=self.entry_id, **self.panel_device_info,
+        """Register the parent before any child platform loads."""
+        info = self.panel_device_info
+        parent = dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.entry_id,
+            **(info.as_dict() if hasattr(info, "as_dict") else info),
         )
+        self.parent_device_id = parent.id
 
     @property
     def panel_device_info(self) -> DeviceInfo:

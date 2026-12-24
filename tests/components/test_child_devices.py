@@ -40,7 +40,13 @@ async def test_existing_zone_moves_with_same_id(hass, mock_config_entry, monkeyp
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
     coord = entry.runtime_data
-    zone = devices.async_get_device(identifiers=zone_device(coord, entry.entry_id, 12)["identifiers"])
+    assert coord.parent_device_id == parent.id
+    info = zone_device(coord, entry.entry_id, 12)
+    data = info.as_dict() if hasattr(info, "as_dict") else info
+    if "via_device_id" in getattr(dr.DeviceInfo, "__annotations__", {}):
+        assert data["via_device_id"] == parent.id
+        assert not data.get("via_device")
+    zone = devices.async_get_device(identifiers=data["identifiers"])
     assert zone.via_device_id == parent.id
     assert zone.name == "Front door"
     assert zone.model == "Magnetic contact"
@@ -50,9 +56,10 @@ async def test_existing_zone_moves_with_same_id(hass, mock_config_entry, monkeyp
     assert entities.async_get(bypass).device_id == zone.id
     for number in (1, 2):
         info = partition_device(coord, entry.entry_id, number)
-        part = devices.async_get_device(identifiers=info["identifiers"])
+        data = info.as_dict() if hasattr(info, "as_dict") else info
+        part = devices.async_get_device(identifiers=data["identifiers"])
         assert part.via_device_id == parent.id
-        assert part.name == info["name"]
+        assert part.name == data["name"]
         uid = f"{entry.entry_id}_partition_{number}"
         for domain, suffix in (("alarm_control_panel", ""), ("binary_sensor", "_ready"),
                                ("sensor", "_open_zones")):

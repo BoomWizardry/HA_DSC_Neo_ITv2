@@ -37,7 +37,8 @@ def zone_entity():
 @pytest.mark.parametrize("label", ["Smoke", "Garage door", "Motion", "Détecteur", None])
 def test_rename_only_changes_display_name(zone_entity, label):
     entity, coordinator = zone_entity
-    assert entity.device_info["name"] == "Front door"
+    info = entity.device_info
+    assert (info.name if hasattr(info, "as_dict") else info["name"]) == "Front door"
     assert entity.name is None
     coordinator.zones[12].label = label
     assert zone_device(coordinator, "panel", 12)["name"] == (label or "Zone 12")
