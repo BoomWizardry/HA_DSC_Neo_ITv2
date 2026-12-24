@@ -387,3 +387,18 @@ can end the post-write wait early. Each wait is capped at 500 ms. A panel
 without menu notifications retains the original entry delay. Exit is still
 sent on cleanup. A missing exit report does not negate a confirmed zone
 state. Generic command responses alone cannot confirm a bypass.
+
+
+## Partition refresh timing
+
+The coordinator checks for work every minute after startup recovery. A complete
+three-byte ready/disarmed report with no flags except optional chime allows
+the next two ordinary reads for that partition to be skipped. A report aged
+150 seconds or more is due at the next pass (normally about three minutes
+after receipt). This can delay correction of a missed notification. Busy
+sessions and transport failures can delay reads further.
+
+Armed, incomplete and troubled partitions keep their usual cadence. Trouble,
+programming and bypass notifications invalidate quiet periods across the
+panel. Live events are processed immediately. The heartbeat, initial sync,
+reconnect and missing-data retry are unchanged.

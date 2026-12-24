@@ -159,6 +159,7 @@ class PartitionState:
     alarm_status_received: bool = _status_field(default=False, kw_only=True)
     pre_alert_status_received: bool = _status_field(default=False, kw_only=True)
     snapshot_received: bool = _status_field(default=False, kw_only=True)
+    quiet_since: float | None = _status_field(default=None, kw_only=True)
     exit_ended_at: float | None = _status_field(default=None, kw_only=True)
     arming_mode: int = 0
     is_ready: bool = False
@@ -1513,6 +1514,27 @@ class DscNeoCoordinator:
             seq = await self._refresh_status_pass(conn, seq, retry=retry)
             retry = False
 
+    def _require_partition_refresh(self) -> None:
+        """A panel-wide change can affect every partition's trouble flag."""
+        for part in self.partitions.values():
+            part.quiet_since = None
+
+    @staticmethod
+    def _defer_quiet_partition(part: PartitionState) -> bool:
+        """Skip the first two minute passes after a clean, complete report."""
+        # Halfway between passes two and three allows for pacing and jitter.
+        return (
+            part.quiet_since is not None
+            and time.monotonic() - part.quiet_since < 150
+            and part.is_ready
+            and not any((
+                part.is_armed, part.is_entry_delay, part.is_exit_delay,
+                part.is_trouble, part.is_bypassed, part.is_programming_mode,
+                part.is_in_alarm, part.is_alarm_in_memory, part.is_fire_alarm,
+                part.is_fire_pre_alert, part.is_audible_bell,
+            ))
+        )
+
     async def _refresh_status_pass(
         self, conn: ITv2Connection, seq: int, *, retry: bool,
     ) -> int:
@@ -1546,6 +1568,8 @@ class DscNeoCoordinator:
             elif not self.partition_enabled.get(number, False) and part is None:
                 # Without installer data, a notification can establish membership.
                 # Avoid polling every unused slot indefinitely.
+                continue
+            elif part is not None and self._defer_quiet_partition(part):
                 continue
             try:
                 await conn.send_message(CommandRequestMessage(
@@ -2375,6 +2399,13 @@ class DscNeoCoordinator:
                 self.hass, f"{SIGNAL_CONNECTION_UPDATE}_{self.entry_id}",
             )
             return
+        if isinstance(msg, (
+            ModuleStatusTroubleDetailNotification, ModuleStatusSystemTroubleStatusNew,
+            NotificationPartitionTroubleStatus, ProgrammingLeadInOut,
+            NotificationBufferOverload, ModuleStatusZoneAlarmStatus,
+            SingleZoneBypassStatus, ModuleStatusZoneBypassStatus,
+        )):
+            self._require_partition_refresh()
         if isinstance(msg, ModuleZoneStatus):
             self._clear_map_at = None
             self._update_zones(msg)
@@ -2476,6 +2507,7 @@ class DscNeoCoordinator:
             self._update_system_trouble(msg); return
         if isinstance(msg, NotificationPartitionBypassStatus):
             part = self._touch_partition(msg.partition)
+            part.quiet_since = None
             changed = part.is_bypassed != bool(msg.value)
             part.is_bypassed = bool(msg.value)
             if changed:
@@ -2483,6 +2515,7 @@ class DscNeoCoordinator:
             self._send_partition_signal(part.number); return
         if isinstance(msg, NotificationPartitionAlarmMemory):
             part = self._touch_partition(msg.partition)
+            part.quiet_since = None
             self._apply_alarm_memory(part, bool(msg.value))
             self._recompute_alarm(part)
             self._send_partition_signal(part.number); return
@@ -2493,6 +2526,7 @@ class DscNeoCoordinator:
         if isinstance(msg, NotificationExitDelay):
             part = self._touch_partition(msg.partition)
             self._end_provisional_exit(msg.partition)
+            part.quiet_since = None
             part.is_exit_delay = bool(msg.delay_flags & 0x80)
             part.exit_ended_at = (
                 time.monotonic()
@@ -2504,6 +2538,7 @@ class DscNeoCoordinator:
         if isinstance(msg, NotificationEntryDelay):
             part = self._touch_partition(msg.partition)
             # TL280 5.63 sends 0x01 with a positive duration on entry.
+            part.quiet_since = None
             part.is_entry_delay = bool(msg.delay_flags & 0x80) or (
                 msg.delay_flags == 0x01 and msg.duration_in_seconds > 0
             )
@@ -2733,6 +2768,7 @@ class DscNeoCoordinator:
         self, msg: NotificationArmDisarm, *, starts_exit: bool = False,
     ) -> None:
         part = self._touch_partition(msg.partition)
+        part.quiet_since = None
         part.last_user_id = msg.user_id
         ended, part.exit_ended_at = part.exit_ended_at, None
         if msg.arm_mode == int(ArmingMode.Disarm):
@@ -2833,6 +2869,8 @@ class DscNeoCoordinator:
         if self.has_panel_config and self.partition_enabled.get(partition_no) is False:
             return
         if not msg.partition_status:
+            if partition_no in self.partitions:
+                self.partitions[partition_no].quiet_since = None
             _LOGGER.warning("DSC sync empty status p=%d", partition_no)
             return
         part = self._touch_partition(partition_no)
@@ -2840,6 +2878,12 @@ class DscNeoCoordinator:
         s2 = msg.partition_status[1] if len(msg.partition_status) > 1 else 0
         s3 = msg.partition_status[2] if len(msg.partition_status) > 2 else 0
         _LOGGER.debug("DSC sync status p=%d selector=%d s1=%#04x", partition_no, selector, s1)
+        # Only ready/disarmed with optional chime, no other flags or extra bytes.
+        part.quiet_since = (
+            time.monotonic()
+            if len(msg.partition_status) == 3 and s1 == 2 and s2 in (0, 0x20) and s3 == 0
+            else None
+        )
         old_fire_pre_alert = part.is_fire_pre_alert
         old_armed = part.is_armed
         old_bypassed = part.is_bypassed
