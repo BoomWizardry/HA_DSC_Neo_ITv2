@@ -5,15 +5,17 @@ from __future__ import annotations
 from unittest.mock import MagicMock
 
 from homeassistant.core import HomeAssistant
+import pytest
 
 from custom_components.dsc_neo_itv2.coordinator import DscNeoCoordinator
+from custom_components.dsc_neo_itv2.dsc_itv2 import messages
 from custom_components.dsc_neo_itv2.dsc_itv2.enums import ArmingMode
 from custom_components.dsc_neo_itv2.dsc_itv2.messages import (
     NotificationArmDisarm,
     NotificationLabelText,
     SectionReadResponse,
 )
-from custom_components.dsc_neo_itv2.dsc_itv2.session import ConnectionSettings
+from custom_components.dsc_neo_itv2.dsc_itv2.session import ConnectionSettings, Notification
 from custom_components.dsc_neo_itv2.storage import CachedPanelConfig
 
 
@@ -187,7 +189,6 @@ def _arm(coordinator: DscNeoCoordinator) -> None:
 
 def _exit_delay(coordinator: DscNeoCoordinator, flags: int, seconds: int) -> None:
     from custom_components.dsc_neo_itv2.dsc_itv2.messages import NotificationExitDelay
-    from custom_components.dsc_neo_itv2.dsc_itv2.session import Notification
 
     msg = NotificationExitDelay(partition=1, delay_flags=flags, duration_in_seconds=seconds)
     coordinator._handle_notification(
@@ -262,11 +263,9 @@ async def test_rearming_an_armed_partition_assumes_nothing(hass: HomeAssistant):
     assert coordinator._provisional_exit == {}
 
 
-def test_every_panel_message_is_logged_at_debug_level(hass: HomeAssistant, caplog):
-    """E2: a debug capture shows each raw message and its decoding."""
+def test_ordinary_panel_message_keeps_debug_details(hass: HomeAssistant, caplog):
+    """Ordinary traffic retains the raw debug capture."""
     import logging
-
-    from custom_components.dsc_neo_itv2.dsc_itv2.session import Notification
 
     coordinator = _coordinator(hass)
     caplog.set_level(logging.DEBUG, logger="custom_components.dsc_neo_itv2.coordinator")
@@ -278,3 +277,40 @@ def test_every_panel_message_is_logged_at_debug_level(hass: HomeAssistant, caplo
     )
 
     assert "Panel message Unknown (0x0811) body=01 02 decoded=None" in caplog.text
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+def test_debug_omits_wireless_record(hass, caplog, bundled):
+    coordinator = _coordinator(hass)
+    coordinator._active_conn = MagicMock()
+    caplog.set_level("DEBUG", logger="custom_components.dsc_neo_itv2.coordinator")
+    marker = b"TEST-RADIO"
+    reply = SectionReadResponse((804, 0, 9), marker)
+    msg = messages.MultipleMessagePacket((reply,)) if bundled else reply
+    command, body = messages.encode_message(msg)
+    coordinator._section_capture = []
+    coordinator._dispatch_event(
+        coordinator._active_conn, Notification(command, type(msg).__name__, body, msg),
+    )
+
+    assert coordinator._section_capture == [(reply.section_address, marker)]
+    assert f"Panel message {type(msg).__name__} (0x{command:04x}) bytes={len(body)}" in caplog.text
+    assert marker.hex(" ") not in caplog.text
+    assert marker.hex() not in caplog.text
+    assert marker.decode() not in caplog.text
+
+
+@pytest.mark.parametrize("command", [0x0234, 0x0615])
+def test_debug_omits_undecoded_enrollment(hass, caplog, command):
+    coordinator = _coordinator(hass)
+    coordinator._active_conn = MagicMock()
+    caplog.set_level("DEBUG", logger="custom_components.dsc_neo_itv2.coordinator")
+    marker = b"TEST-RADIO"
+    fallback = messages.DefaultMessage(command, marker, "private-error")
+    coordinator._dispatch_event(
+        coordinator._active_conn, Notification(command, "Enrollment", marker, fallback),
+    )
+    assert f"Panel message Enrollment (0x{command:04x}) bytes={len(marker)}" in caplog.text
+    assert "private-error" not in caplog.text
+    assert marker.hex(" ") not in caplog.text
+    assert marker.decode() not in caplog.text

@@ -52,7 +52,7 @@ from .const import (
     SIGNAL_ZONES_CHANGED,
 )
 from .devices import partition_device, refresh_child, zone_device
-from .dsc_itv2.commands import Command
+from .dsc_itv2.commands import METADATA_ONLY_COMMANDS, Command
 from .dsc_itv2.enums import ArmingMode, ProgrammingMode, ZoneStatusFlags
 from .dsc_itv2.messages import (
     TROUBLE_GROUP_LABELS,
@@ -2369,13 +2369,12 @@ class DscNeoCoordinator:
             return
         if isinstance(event, Notification):
             if _LOGGER.isEnabledFor(logging.DEBUG):
-                # One line per panel message, for captures with HA's
-                # "Enable debug logging" (e.g. a zone change that never
-                # reached its entity). Notifications carry no access codes.
+                detail = (
+                    f"bytes={len(event.body)}" if event.command in METADATA_ONLY_COMMANDS
+                    else f"body={event.body.hex(' ')} decoded={event.decoded!r}"
+                )
                 _LOGGER.debug(
-                    "Panel message %s (0x%04x) body=%s decoded=%r",
-                    event.command_name, event.command, event.body.hex(" "),
-                    event.decoded,
+                    "Panel message %s (0x%04x) %s", event.command_name, event.command, detail,
                 )
             self._handle_notification(event)
 

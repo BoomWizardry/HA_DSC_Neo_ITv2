@@ -247,6 +247,32 @@ def test_full_handshake_reaches_ready(encryption_type):
     assert connected[0].encryption_type == encryption_type
 
 
+@pytest.mark.parametrize("encryption_type", [1, 2])
+def test_debug_omits_session_id(encryption_type, caplog):
+    caplog.set_level("DEBUG", logger=session.__name__)
+    codec, _, _ = run_handshake(encryption_type)
+    assert codec.session_id == INTEGRATION_ID
+    assert "Handshake step 1:" in caplog.text
+    assert INTEGRATION_ID not in caplog.text
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+def test_debug_omits_wireless_record(bundled, caplog):
+    codec, panel, _ = run_handshake()
+    caplog.set_level("DEBUG", logger=session.__name__)
+    marker = b"TEST-RADIO"
+    reply = messages.SectionReadResponse((804, 0, 9), marker)
+    msg = messages.MultipleMessagePacket((reply,)) if bundled else reply
+    events = codec.feed(panel.frame(msg))
+    event = next(e for e in events if isinstance(e, Notification))
+    assert event.decoded == msg
+    assert marker in event.body
+    assert f"{event.command_name} bytes={len(event.body)}" in caplog.text
+    assert marker.hex() not in caplog.text
+    assert marker.hex(" ") not in caplog.text
+    assert marker.decode() not in caplog.text
+
+
 def test_connected_reports_bcd_decoded_firmware():
     _codec, _panel, events = run_handshake()
     connected = next(e for e in events if isinstance(e, Connected))

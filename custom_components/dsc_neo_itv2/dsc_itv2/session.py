@@ -25,7 +25,7 @@ import logging
 import time
 
 from . import itv2_framing, messages, packet, tlink_framing
-from .commands import Command, name_of
+from .commands import METADATA_ONLY_COMMANDS, Command, name_of
 from .encryption import (
     EncryptionHandler,
     Type1EncryptionHandler,
@@ -194,7 +194,7 @@ class SessionCodec:
             if not self._default_header:
                 self._default_header = tlink_pkt.header
                 self._session_id = self._default_header.decode("ascii", errors="replace")
-                _LOGGER.debug("TLink default header captured: SessionId=%r", self._session_id)
+                _LOGGER.debug("TLink default header captured")
             try:
                 self._process_payload(tlink_pkt.payload, events)
             except Exception as exc:
@@ -243,11 +243,15 @@ class SessionCodec:
         self._remote_sequence = pkt.sender_sequence
 
         msg = messages.decode_message(pkt.command, pkt.body)
-        _LOGGER.debug(
-            "RX [snd=0x%02x rcv=0x%02x] %s body=%s",
-            pkt.sender_sequence, pkt.receiver_sequence,
-            pkt.command_name, pkt.body.hex(),
-        )
+        if _LOGGER.isEnabledFor(logging.DEBUG):
+            detail = (
+                f"bytes={len(pkt.body)}" if pkt.command in METADATA_ONLY_COMMANDS
+                else f"body={pkt.body.hex()}"
+            )
+            _LOGGER.debug(
+                "RX [snd=0x%02x rcv=0x%02x] %s %s",
+                pkt.sender_sequence, pkt.receiver_sequence, pkt.command_name, detail,
+            )
 
         self._dispatch(pkt, msg, events)
         # Includes swallowed SimpleAck frames, never partial TCP reads or sends.

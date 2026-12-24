@@ -238,6 +238,20 @@ ACK_COMMANDS = frozenset({
 })
 
 
+# Classify by command even when decoding fails. A wrapper can carry a
+# private reply, and installer sections include wireless enrollment records.
+METADATA_ONLY_COMMANDS = frozenset({
+    Command.Response_Installers_Section_Read,
+    Command.Notification_Enrolment_Status,
+    Command.Connection_Device_Enrolment,
+    Command.Connection_Encapsulated_Command_for_Multiple_Packets,
+    Command.ModuleStatus_Command_Request,
+    Command.Configuration_Access_Code_Wrapper,
+    Command.Response_Access_Code,
+    Command.Notification_Access_Code_Update,
+})
+
+
 def name_of(value: int) -> str:
     """Return the OEM name for a command ID, or `Unknown(<n>)` if not in enum."""
     try:
