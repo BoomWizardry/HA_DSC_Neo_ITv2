@@ -20,10 +20,12 @@ class DscBypassCard extends HTMLElement {
           font-size:22px; letter-spacing:.45em }
         footer { display:flex; justify-content:space-between }
         #cancel { color:inherit; background:transparent }
-        output { display:block; margin-top:8px; font-size:.9rem }
+        output { display:block; font-size:.9rem }
+        output:not(:empty) { margin-top:8px }
+        #dismiss { color:var(--primary-color); background:transparent; margin:0; padding:0 }
       </style>
       <ha-card><header></header><small></small><button id="open" disabled></button>
-        <output role="status"></output></ha-card>
+        <output role="status"></output><button id="dismiss" hidden>Dismiss</button></ha-card>
       <dialog aria-labelledby="title"><form>
         <header id="title"></header><small id="target"></small>
         <input type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6"
@@ -34,6 +36,7 @@ class DscBypassCard extends HTMLElement {
     this.el = selector => root.querySelector(selector);
     this.dialog = this.el("dialog");
     this.input = this.el("input");
+    this.el("#dismiss").onclick = () => this.clearNotice();
     this.el("#open").onclick = () => this.request(false);
     this.el("#cancel").onclick = () => this.clear();
     this.dialog.oncancel = () => this.clear();
@@ -46,7 +49,16 @@ class DscBypassCard extends HTMLElement {
     this.input.value = "";
     this.dialog.close();
   }
-  disconnectedCallback() { this.clear(); }
+  clearNotice() {
+    clearTimeout(this.noticeTimer);
+    this.confirmed = undefined;
+    this.el("output").textContent = "";
+    this.el("#dismiss").hidden = true;
+  }
+  disconnectedCallback() {
+    this.clear();
+    this.clearNotice();
+  }
   setConfig(config) {
     if (!config.entity?.startsWith("binary_sensor.") || !Number.isInteger(config.partition)
         || config.partition < 1 || config.partition > 8) {
@@ -54,7 +66,7 @@ class DscBypassCard extends HTMLElement {
     }
     this.clear();
     this.config = {entity_id:config.entity, partition:config.partition};
-    this.el("output").textContent = "";
+    this.clearNotice();
     this.update();
   }
   set hass(value) { this.ha = value; this.update(); }
@@ -64,6 +76,14 @@ class DscBypassCard extends HTMLElement {
     const current = zone?.attributes.is_bypassed;
     const valid = ["on","off"].includes(zone?.state) && typeof current === "boolean";
     if (this.dialog.open && (!valid || current !== this.current)) this.clear();
+    // The WebSocket result can arrive before HA publishes the new state.
+    if (this.confirmed !== undefined) {
+      if (!valid || (current !== this.current && current !== this.confirmed)) {
+        this.clearNotice();
+      } else if (current === this.confirmed) {
+        this.el("output").textContent = current ? "Bypass confirmed." : "Removal confirmed.";
+      }
+    }
     this.current = valid ? current : null;
     this.el("header").textContent = zone?.attributes.friendly_name || this.config.entity_id;
     this.el("small").textContent = "Partition " + this.config.partition + " · " +
@@ -81,14 +101,15 @@ class DscBypassCard extends HTMLElement {
       this.clear();
     }
     const output = this.el("output");
-    output.textContent = "";
+    this.clearNotice();
     this.busy = true;
     this.update();
     try {
       const result = await this.ha.callWS(payload);
       if (config !== this.config || !this.isConnected) return;
       if (submit) {
-        output.textContent = result.bypassed ? "Bypass confirmed." : "Removal confirmed.";
+        this.confirmed = result.bypassed;
+        this.noticeTimer = setTimeout(() => this.clearNotice(), 3000);
       } else if (this.current === before) {
         this.el("#title").textContent = before ? "Remove bypass?" : "Bypass zone?";
         this.el("#target").textContent = this.el("header").textContent +
@@ -97,7 +118,9 @@ class DscBypassCard extends HTMLElement {
         this.input.focus();
       }
     } catch (error) {
-      if (config === this.config) output.textContent = ({
+      if (config !== this.config || !this.isConnected) return;
+      this.el("#dismiss").hidden = false;
+      output.textContent = ({
         debug_logging:"Turn off DSC and WebSocket debug logging first.",
         invalid_zone:"Check zone type and partition assignment.",
         invalid_code:"Enter 4 to 6 digits.",
