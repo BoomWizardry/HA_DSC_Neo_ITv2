@@ -336,3 +336,17 @@ PIN to the configuration or fall back to a stored PIN. Keep debug logging
 off for the integration and WebSocket API. Use a trusted connection.
 The target partition must be disarmed. The card waits for the panel's
 bypass report. If the change is unconfirmed, check the keypad before retrying.
+
+### Optional bypass timing
+
+For one test, set only `custom_components.dsc_neo_itv2.timing` to
+`debug` with `logger.set_level`. Restore it to `warning` afterwards.
+Leave DSC session and WebSocket debug logging off. The card's PIN guard
+remains active. Timing lines show partition and zone numbers, bypass state,
+menu phase (0 entry, 1 exit), access and mode, and response codes.
+They omit credentials, user references and packet bodies.
+
+Times are relative to the start of the latest bypass attempt on that panel.
+TX marks a send attempt. RX marks decoded messages, including bundled ones.
+For up to 15 seconds, unrelated reports can appear in the same window.
+A response in that window alone does not establish command success.

@@ -114,6 +114,7 @@ from .wireless_profiles import decode_wireless_prefix
 from .zone_definitions import is_fire_zone
 
 _LOGGER = logging.getLogger(__name__)
+_TIMING = logging.getLogger(f"{__package__}.timing")
 
 # Seconds between one installer session's exit and the next one's enter,
 # and the pause before the single retry after a code-16 refusal.
@@ -355,6 +356,8 @@ class DscNeoCoordinator:
         self._coverage_ms: int | None = None
         self._tasks: set[asyncio.Task] = set()
         self._zone_refresh_task: asyncio.Task | None = None
+        self._timing_start: float | None = None
+        self._timing_attempt = 0
         self._bypass_checks: set[int] = set()
         self._disarm_checks: set[int] = set()
         self._stop_event_unsub = None
@@ -467,6 +470,37 @@ class DscNeoCoordinator:
         )
         await conn.send_message(msg)
 
+    def _timing(self, event: str, *fields: int) -> None:
+        """Only fixed event names and explicitly selected numeric fields."""
+        if self._timing_start is None or not _TIMING.isEnabledFor(logging.DEBUG):
+            return
+        elapsed = time.monotonic() - self._timing_start
+        if elapsed > 15:
+            self._timing_start = None
+            return
+        _TIMING.debug(
+            "DSC timing #%d +%.1fms %s",
+            self._timing_attempt, elapsed * 1000, event % fields,
+        )
+
+    def _timing_received(self, msg: object) -> None:
+        """Observe decoded events, including bundled ones, without serializing them."""
+        if isinstance(msg, ProgrammingLeadInOut):
+            self._timing(
+                "RX menu partition=%d phase=%d access=%d mode=%d",
+                msg.partition, msg.programming, msg.access, msg.mode,
+            )
+        elif isinstance(msg, SingleZoneBypassStatus):
+            self._timing("RX bypass zone=%d state=%d", msg.zone_number, msg.bypass_status)
+        elif isinstance(msg, ModuleStatusZoneBypassStatus):
+            self._timing("RX bypass map")
+        elif isinstance(msg, ModuleZoneStatus):
+            self._timing("RX zone snapshot")
+        elif isinstance(msg, CommandResponse):
+            self._timing("RX response sequence=%d code=%d", msg.command_sequence, msg.response_code)
+        elif isinstance(msg, CommandError):
+            self._timing("RX error code=%d", msg.nack_code)
+
     async def async_bypass_zone(
         self, partition: int, zone: int, bypass: bool, *, user_code: str | None = None,
     ) -> None:
@@ -507,6 +541,11 @@ class DscNeoCoordinator:
                 ):
                     raise RuntimeError("Zone or partition state changed")
             conn = self._require_connected()
+            self._timing_start = None
+            if _TIMING.isEnabledFor(logging.DEBUG):
+                self._timing_attempt += 1
+                self._timing_start = time.monotonic()
+                self._timing("TX enter partition=%d", partition)
             confirmed = asyncio.Event()
             try:
                 entered = False
@@ -521,6 +560,7 @@ class DscNeoCoordinator:
                     await asyncio.sleep(0.5)
                     # The panel may reply before the write returns or the menu exits.
                     self._bypass_confirmation = (zone, bypass, confirmed)
+                    self._timing("TX bypass zone=%d state=%d", zone, int(bypass))
                     await conn.send_message(SingleZoneBypassWrite(
                         command_sequence=0, partition=partition,
                         zone_number=zone, bypass_state=1 if bypass else 0,
@@ -528,10 +568,12 @@ class DscNeoCoordinator:
                     await asyncio.sleep(0.5)
                 finally:
                     if entered and conn.is_open:
+                        self._timing("TX exit partition=%d", partition)
                         await conn.send_message(ConfigurationExit(
                             command_sequence=0, partition=partition,
                         ))
                 if not confirmed.is_set():
+                    self._timing("recovery scheduled")
                     self._schedule_zone_status_refresh("bypass write")
                 try:
                     async with asyncio.timeout(BYPASS_CONFIRM_TIMEOUT):
@@ -543,13 +585,17 @@ class DscNeoCoordinator:
                     ) from None
                 if self._active_conn is not conn or not conn.is_open:
                     raise RuntimeError("Panel connection changed during bypass confirmation")
+                self._timing("confirmed")
             finally:
+                self._timing("finished")
                 self._bypass_confirmation = None
 
     @callback
     def _confirm_bypass_report(self, zone: int, bypass: bool) -> None:
         pending = self._bypass_confirmation
         if pending is not None and pending[:2] == (zone, bypass):
+            if not pending[2].is_set():
+                self._timing("matching report")
             pending[2].set()
 
     def _check_maintenance_allowed(self) -> None:
@@ -932,6 +978,7 @@ class DscNeoCoordinator:
         ):
             return
         max_zones = self.max_zones or 128
+        self._timing("TX recovery read")
         _LOGGER.debug("Re-reading zone status 1..%d (%s)", max_zones, reason)
         try:
             await conn.send_message(
@@ -2167,6 +2214,7 @@ class DscNeoCoordinator:
             # that's loaded from cache and survives reconnects.
             self.zones.clear()
             self._zone_snapshots.clear()
+            self._timing_start = None
             self._disarm_checks.clear()
             self._bypass_checks.clear()
             self.partitions.clear()
@@ -2243,6 +2291,8 @@ class DscNeoCoordinator:
                 )
                 self._handle_notification(sub_event)
             return
+        if self._timing_start is not None:
+            self._timing_received(msg)
         # Count each leaf once, including children of MultipleMessagePacket.
         command = msg.command if isinstance(msg, DefaultMessage) else event.command
         self.messages_seen += 1
