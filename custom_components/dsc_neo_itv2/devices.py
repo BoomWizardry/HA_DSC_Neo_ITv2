@@ -52,8 +52,14 @@ def refresh_child(coord: DscNeoCoordinator, info: dr.DeviceInfo) -> None:
     """Update integration metadata only. HA owns name_by_user and area_id."""
     registry = dr.async_get(coord.hass)
     data = info.as_dict() if hasattr(info, "as_dict") else info
-    device = registry.async_get_device(identifiers=data["identifiers"])
-    if device and coord.entry_id in device.config_entries and (
+    lookup = getattr(registry, "async_get_device_by_identifier", None)
+    if lookup is not None:
+        device = lookup(next(iter(data["identifiers"])), coord.entry_id)
+    else:
+        device = registry.async_get_device(identifiers=data["identifiers"])
+        if device is not None and coord.entry_id not in device.config_entries:
+            return
+    if device and (
         device.name != data["name"] or device.model != data["model"]
     ):
         registry.async_update_device(device.id, name=data["name"], model=data["model"])
