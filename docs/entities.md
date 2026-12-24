@@ -350,3 +350,10 @@ Times are relative to the start of the latest bypass attempt on that panel.
 TX marks a send attempt. RX marks decoded messages, including bundled ones.
 For up to 15 seconds, unrelated reports can appear in the same window.
 A response in that window alone does not establish command success.
+
+For bypass writes, menu entry and exit reports must match the connection,
+partition, interactive access and user bypass mode. A matching zone report
+can end the post-write wait early. Each wait is capped at 500 ms. A panel
+without menu notifications retains the original entry delay. Exit is still
+sent on cleanup. A missing exit report does not negate a confirmed zone
+state. Generic command responses alone cannot confirm a bypass.

@@ -125,6 +125,7 @@ CONFIG_RETRY_PAUSE = 2.0
 # bypass change or a bypass write, so the panel has applied the change.
 ZONE_REFRESH_DELAY = 3.0
 BYPASS_CONFIRM_TIMEOUT = 8.0
+BYPASS_PHASE_TIMEOUT = 0.5
 
 
 @dataclass
@@ -358,6 +359,7 @@ class DscNeoCoordinator:
         self._zone_refresh_task: asyncio.Task | None = None
         self._timing_start: float | None = None
         self._timing_attempt = 0
+        self._bypass_menu_wait: tuple[ITv2Connection, int, int, asyncio.Event] | None = None
         self._bypass_checks: set[int] = set()
         self._disarm_checks: set[int] = set()
         self._stop_event_unsub = None
@@ -501,6 +503,26 @@ class DscNeoCoordinator:
         elif isinstance(msg, CommandError):
             self._timing("RX error code=%d", msg.nack_code)
 
+    async def _wait_bypass_phase(self, signal: asyncio.Event) -> None:
+        """Advance on a correlated report, retaining the old delay as a ceiling."""
+        try:
+            async with asyncio.timeout(BYPASS_PHASE_TIMEOUT):
+                await signal.wait()
+        except TimeoutError:
+            self._timing("phase timeout")
+
+    def _receive_bypass_menu(self, msg: ProgrammingLeadInOut) -> None:
+        pending = self._bypass_menu_wait
+        if pending is None:
+            return
+        conn, partition, phase, signal = pending
+        if (
+            conn is self._active_conn and conn.is_open
+            and msg.partition == partition and msg.programming == phase
+            and msg.access == 0 and msg.mode == int(ProgrammingMode.UserBypassProgramming)
+        ):
+            signal.set()
+
     async def async_bypass_zone(
         self, partition: int, zone: int, bypass: bool, *, user_code: str | None = None,
     ) -> None:
@@ -547,6 +569,9 @@ class DscNeoCoordinator:
                 self._timing_start = time.monotonic()
                 self._timing("TX enter partition=%d", partition)
             confirmed = asyncio.Event()
+            lead_in = asyncio.Event()
+            lead_out = asyncio.Event()
+            self._bypass_menu_wait = (conn, partition, 0, lead_in)
             try:
                 entered = False
                 try:
@@ -557,7 +582,10 @@ class DscNeoCoordinator:
                         read_write=1,   # ReadWrite
                     ))
                     entered = True
-                    await asyncio.sleep(0.5)
+                    await self._wait_bypass_phase(lead_in)
+                    self._bypass_menu_wait = None
+                    if self._active_conn is not conn or not conn.is_open:
+                        raise ConnectionError("Panel connection changed during bypass entry")
                     # The panel may reply before the write returns or the menu exits.
                     self._bypass_confirmation = (zone, bypass, confirmed)
                     self._timing("TX bypass zone=%d state=%d", zone, int(bypass))
@@ -565,13 +593,18 @@ class DscNeoCoordinator:
                         command_sequence=0, partition=partition,
                         zone_number=zone, bypass_state=1 if bypass else 0,
                     ))
-                    await asyncio.sleep(0.5)
+                    await self._wait_bypass_phase(confirmed)
                 finally:
                     if entered and conn.is_open:
+                        self._bypass_menu_wait = (conn, partition, 1, lead_out)
                         self._timing("TX exit partition=%d", partition)
                         await conn.send_message(ConfigurationExit(
                             command_sequence=0, partition=partition,
                         ))
+                # Keep the lock for panel cleanup when menu notifications are supported.
+                if lead_in.is_set() and conn.is_open and self._active_conn is conn:
+                    await self._wait_bypass_phase(lead_out)
+                self._bypass_menu_wait = None
                 if not confirmed.is_set():
                     self._timing("recovery scheduled")
                     self._schedule_zone_status_refresh("bypass write")
@@ -587,6 +620,7 @@ class DscNeoCoordinator:
                     raise RuntimeError("Panel connection changed during bypass confirmation")
                 self._timing("confirmed")
             finally:
+                self._bypass_menu_wait = None
                 self._timing("finished")
                 self._bypass_confirmation = None
 
@@ -2457,13 +2491,15 @@ class DscNeoCoordinator:
                 if not pending.done():
                     pending.set_result(("nack", msg.nack_code))
             return
+        if isinstance(msg, ProgrammingLeadInOut):
+            self._receive_bypass_menu(msg)
+            return
         # Known-but-uninteresting noise: silently absorb so we don't
         # spam the log with "Unhandled" warnings.
         if isinstance(
             msg,
             NotificationChimeBroadcast
             | NotificationBufferOverload
-            | ProgrammingLeadInOut
             | CommandError,
         ):
             return

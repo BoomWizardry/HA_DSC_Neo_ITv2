@@ -1,5 +1,7 @@
 """Timing remains independent of transport logging and omits credentials."""
 
+import asyncio
+from dataclasses import replace
 import logging
 from unittest.mock import AsyncMock, MagicMock
 
@@ -56,3 +58,47 @@ async def test_timing_omits_pin_and_raw_data(hass, caplog):
     coord._timing_start -= 16
     coord._timing("expired")
     assert coord._timing_start is None
+
+
+async def test_menu_matches_only_current_interactive_bypass(hass):
+    coord = DscNeoCoordinator(hass, "entry", MagicMock(), "0.0.0.0", 3072)
+    conn = MagicMock(is_open=True)
+    coord._active_conn = conn
+    signal = asyncio.Event()
+    coord._bypass_menu_wait = (conn, 2, 0, signal)
+    menu = decode_programming_lead_in_out(bytes.fromhex("010200020001000361933598"))
+    for wrong in (replace(menu, partition=4), replace(menu, programming=1),
+                  replace(menu, access=2), replace(menu, mode=0)):
+        coord._receive_bypass_menu(wrong)
+        assert not signal.is_set()
+    coord._active_conn = MagicMock(is_open=True)
+    coord._receive_bypass_menu(menu)
+    assert not signal.is_set()
+    coord._active_conn = conn
+    coord._receive_bypass_menu(menu)
+    assert signal.is_set()
+
+
+async def test_lock_held_until_exit_report(hass):
+    coord = DscNeoCoordinator(hass, "entry", MagicMock(), "0.0.0.0", 3072)
+    menu = decode_programming_lead_in_out(bytes.fromhex("010200020001000361933598"))
+    exit_sent = asyncio.Event()
+
+    async def send(msg):
+        if isinstance(msg, ConfigurationEnter):
+            coord._receive_bypass_menu(menu)
+        elif isinstance(msg, SingleZoneBypassWrite):
+            coord._confirm_bypass_report(30, True)
+        elif isinstance(msg, ConfigurationExit):
+            exit_sent.set()
+
+    coord._active_conn = MagicMock(is_open=True)
+    coord._active_conn.send_message = AsyncMock(side_effect=send)
+    task = asyncio.create_task(coord.async_bypass_zone(2, 30, True))
+    async with asyncio.timeout(3):
+        await exit_sent.wait()
+        assert coord._bypass_lock.locked()
+        coord._receive_bypass_menu(replace(menu, programming=1))
+        await task
+    assert coord._bypass_menu_wait is None
+    assert not coord._bypass_lock.locked()
