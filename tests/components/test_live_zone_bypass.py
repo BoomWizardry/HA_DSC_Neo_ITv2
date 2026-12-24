@@ -131,3 +131,38 @@ async def test_clear_map_before_disarm(hass, monkeypatch, order):
     assert not coord.partitions[2].is_armed
     assert coord._clear_map_at is None
     assert conn.send_message.await_count == int(order not in ("bundled", "adjacent"))
+
+
+@pytest.mark.parametrize("split", [False, True])
+async def test_maison_arm_phases(hass, split):
+    coord, _ = _panel(hass)
+    with patch.object(coord, "_fire_event") as fire:
+        _receive(coord, decode_multiple_message_packet(
+            bytes.fromhex("09023201010102020000070230010180013c")
+        ))
+        end = bytes.fromhex("0702300101000100")
+        final = bytes.fromhex("14081301000402000000000000000000000000000009023201010402020000")
+        if split:
+            _receive(coord, decode_message(0x0230, end[3:]))
+        _receive(coord, decode_multiple_message_packet(final if split else end + final))
+    for kind in (coord_mod.EVENT_ARM, coord_mod.EVENT_USER_ACTIVITY):
+        assert [
+            (data["arm_mode"], data["arm_phase"])
+            for (event, data), _kwargs in fire.call_args_list if event == kind
+        ] == [(1, "exit_start"), (4, "exit_complete")]
+    assert coord.partitions[1].arming_mode == 4
+    assert not coord.partitions[1].is_exit_delay
+
+
+async def test_arm_phase_scope_and_expiry(hass):
+    coord, _ = _panel(hass)
+    coord._touch_partition(1).is_armed = True
+    with patch.object(coord, "_fire_event") as fire:
+        _receive(coord, decode_message(0x0230, bytes.fromhex("0101000100")))
+        _receive(coord, NotificationArmDisarm(2, 2, 2, 0))
+        coord.partitions[1].exit_ended_at -= 1
+        _receive(coord, NotificationArmDisarm(1, 4, 2, 0))
+    assert [
+        data["arm_phase"] for (event, data), _kwargs in fire.call_args_list
+        if event == coord_mod.EVENT_ARM
+    ] == ["unclassified", "unclassified"]

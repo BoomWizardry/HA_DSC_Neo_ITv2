@@ -314,13 +314,25 @@ The integration fires these on the HA event bus:
 | Event | Fired when |
 |---|---|
 | `dsc_neo_itv2_alarm` | any alarm condition |
-| `dsc_neo_itv2_arm` | a partition is armed |
+| `dsc_neo_itv2_arm` | an arm notification arrives, including at exit start and completion |
 | `dsc_neo_itv2_disarm` | a partition is disarmed |
 | `dsc_neo_itv2_zone_change` | a zone changes state |
 | `dsc_neo_itv2_trouble_change` | a trouble group toggles |
 | `dsc_neo_itv2_partition_alarm` | a partition enters/exits alarm |
 | `dsc_neo_itv2_fire_pre_alert` | fire-alarm verification window opens |
 | `dsc_neo_itv2_user_activity` | per-user keypad activity |
+
+Arm events and user activity events with `action: arm` include `arm_phase`.
+Both reports remain available because the panel can select a different final mode.
+For example, a Stay request can finish as Night. The values are:
+
+- `exit_start` when the next message in the same packet starts that partition's exit timer.
+- `exit_complete` for the first arm report within 500 ms after that partition's
+  explicit zero-duration exit end. A disarm or new timer clears this association.
+- `unclassified` for other reports, including instant arming without timer evidence.
+
+Filtering for `exit_complete` covers observed delayed cycles only. Use the
+alarm entity's armed states to include instant arming.
 
 ## Repairs issues
 

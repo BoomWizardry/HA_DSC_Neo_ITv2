@@ -126,6 +126,7 @@ CONFIG_RETRY_PAUSE = 2.0
 # bypass change or a bypass write, so the panel has applied the change.
 ZONE_REFRESH_DELAY = 3.0
 PRE_DISARM_MAP_WINDOW = 0.25
+ARM_COMPLETION_WINDOW = 0.5
 BYPASS_CONFIRM_TIMEOUT = 8.0
 BYPASS_PHASE_TIMEOUT = 0.5
 
@@ -158,6 +159,7 @@ class PartitionState:
     alarm_status_received: bool = _status_field(default=False, kw_only=True)
     pre_alert_status_received: bool = _status_field(default=False, kw_only=True)
     snapshot_received: bool = _status_field(default=False, kw_only=True)
+    exit_ended_at: float | None = _status_field(default=None, kw_only=True)
     arming_mode: int = 0
     is_ready: bool = False
     is_in_alarm: bool = False          # alarm_bit or alarm_latched
@@ -2318,13 +2320,13 @@ class DscNeoCoordinator:
             self._handle_notification(event)
 
     @callback
-    def _handle_notification(self, event: Notification) -> None:
+    def _handle_notification(self, event: Notification, *, starts_exit: bool = False) -> None:
         msg = event.decoded
         # MultipleMessagePacket: expand and dispatch each sub-message
         # recursively so they're processed exactly as if the panel had
         # sent them individually.
         if isinstance(msg, MultipleMessagePacket):
-            for sub in msg.messages:
+            for index, sub in enumerate(msg.messages):
                 sub_event = Notification(
                     command=(
                         sub.command if isinstance(sub, DefaultMessage)
@@ -2334,7 +2336,16 @@ class DscNeoCoordinator:
                     body=b"",
                     decoded=sub,
                 )
-                self._handle_notification(sub_event)
+                # The initial arm report precedes the exit timer in one packet.
+                following = msg.messages[index + 1] if index + 1 < len(msg.messages) else None
+                paired = (
+                    isinstance(sub, NotificationArmDisarm)
+                    and isinstance(following, NotificationExitDelay)
+                    and following.partition == sub.partition
+                    and bool(following.delay_flags & 0x80)
+                    and following.duration_in_seconds > 0
+                )
+                self._handle_notification(sub_event, starts_exit=paired)
             return
         if self._timing_start is not None:
             self._timing_received(msg)
@@ -2478,11 +2489,16 @@ class DscNeoCoordinator:
         if isinstance(msg, ModuleStatusZoneAlarmStatus):
             self._handle_zone_alarm_status(msg); return
         if isinstance(msg, NotificationArmDisarm):
-            self._handle_arm_disarm(msg); return
+            self._handle_arm_disarm(msg, starts_exit=starts_exit); return
         if isinstance(msg, NotificationExitDelay):
             part = self._touch_partition(msg.partition)
             self._end_provisional_exit(msg.partition)
             part.is_exit_delay = bool(msg.delay_flags & 0x80)
+            part.exit_ended_at = (
+                time.monotonic()
+                if msg.delay_flags == 0 and msg.duration_in_seconds == 0
+                else None
+            )
             part.exit_delay_seconds = msg.duration_in_seconds
             self._send_partition_signal(part.number); return
         if isinstance(msg, NotificationEntryDelay):
@@ -2713,9 +2729,12 @@ class DscNeoCoordinator:
             )
 
     @callback
-    def _handle_arm_disarm(self, msg: NotificationArmDisarm) -> None:
+    def _handle_arm_disarm(
+        self, msg: NotificationArmDisarm, *, starts_exit: bool = False,
+    ) -> None:
         part = self._touch_partition(msg.partition)
         part.last_user_id = msg.user_id
+        ended, part.exit_ended_at = part.exit_ended_at, None
         if msg.arm_mode == int(ArmingMode.Disarm):
             self._end_provisional_exit(msg.partition)
             if part.is_armed or part.is_bypassed:
@@ -2745,7 +2764,12 @@ class DscNeoCoordinator:
             })
         else:
             self._clear_map_at = None
-            if not part.is_armed and not part.is_exit_delay:
+            phase = "unclassified"
+            if starts_exit:
+                phase = "exit_start"
+            elif ended is not None and time.monotonic() - ended <= ARM_COMPLETION_WINDOW:
+                phase = "exit_complete"
+            if phase != "exit_complete" and not part.is_armed and not part.is_exit_delay:
                 self._start_provisional_exit(part)
             part.is_armed = True
             part.arm_state_received = True
@@ -2755,6 +2779,7 @@ class DscNeoCoordinator:
                 "partition": msg.partition,
                 "user_id": msg.user_id,
                 "arm_mode": msg.arm_mode,
+                "arm_phase": phase,
                 "method": msg.method,
             })
             self._fire_event(EVENT_USER_ACTIVITY, {
@@ -2762,6 +2787,7 @@ class DscNeoCoordinator:
                 "user_id": msg.user_id,
                 "action": "arm",
                 "arm_mode": msg.arm_mode,
+                "arm_phase": phase,
                 "method": msg.method,
             })
         self._send_partition_signal(part.number)
