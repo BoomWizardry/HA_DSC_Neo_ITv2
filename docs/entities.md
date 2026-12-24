@@ -355,8 +355,12 @@ changes, and all are cleared on unload.
 
 ## Optional zone bypass card
 
-With the DSC Panel feature enabled, an administrator can add the JavaScript
-module `/dsc_neo_itv2_frontend/dsc-bypass-card.js` to dashboard resources.
+The card ships with the integration. Only Home Assistant administrators
+can use it. Enable the DSC Panel feature and register the following
+dashboard resource once as a **JavaScript module**.
+
+`/dsc_neo_itv2_frontend/dsc-bypass-card.js`
+
 Add a manual card using the actual zone binary sensor ID and an assigned
 partition. The bypass switch can remain disabled.
 

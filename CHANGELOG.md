@@ -26,16 +26,28 @@ unique IDs stay the same. Newly registered entities use numbered IDs.
 - Use an installer code once by default, or opt in to keeping it. Discovery
   checks panel capacity before reading configuration. A failed installer
   read now stops onboarding instead of silently creating unused slots.
+- Zone device classes now use panel programming and recognized wireless
+  hardware. Renaming a zone no longer changes its sensor class.
+- The sidebar identifies supported wireless device families and shows
+  read-only settings for those devices, including camera PIRs.
 - Enrolled wireless zones gain separate tamper and low-battery sensors.
   New installations enable the main controls and common status sensors.
   Additional diagnostics and bypass switches are optional.
 - Select the target panel in the sidebar. Configuration snapshots are
   separated by panel. Removing an entry clears its discovery cache.
 
+### Optional dashboard card
+
+The [zone bypass card](docs/entities.md#optional-zone-bypass-card) ships
+with the integration. Enable the DSC Panel feature, register the JavaScript
+module once and add the card to your dashboard. Only Home Assistant
+administrators can use it. Each bypass or unbypass request uses a PIN
+entered for that request. The integration does not save that PIN.
+The zone's bypass switch can remain disabled.
+
 ### Live state and recovery
 
 - Process live zone bypass, tamper, battery and partition chime reports.
-  The optional dashboard bypass card accepts a PIN for one request.
   Bypass writes require fresh panel confirmation.
 - Distinguish arming start from completion, including separately delivered
   exit-delay notifications. Entry delays can now show **Pending**.
