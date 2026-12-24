@@ -46,10 +46,11 @@ def sync_trouble_issues(
     hass: HomeAssistant,
     entry_id: str,
     active_group_ids: set[int],
+    *, reported: set[int] | None = None,
 ) -> None:
     """Create / delete Repairs issues so the registry matches active troubles.
 
-    For each group in :data:`_TROUBLE_ISSUES`:
+    Skip omitted groups when coverage is supplied. For each group in :data:`_TROUBLE_ISSUES`:
       * If active and no issue exists yet, create one.
       * If not active and an issue exists, delete it.
 
@@ -57,6 +58,8 @@ def sync_trouble_issues(
     """
     for group_id, (translation_key, severity) in _TROUBLE_ISSUES.items():
         issue_id = _issue_id(entry_id, group_id)
+        if reported is not None and group_id not in reported:
+            continue
         if group_id in active_group_ids:
             ir.async_create_issue(
                 hass=hass,

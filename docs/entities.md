@@ -152,6 +152,13 @@ Attributes: `connection_state`, `session_id`, `host`, `port`.
 
 ### Trouble (aggregate)
 
+System trouble follows the system bitmap (0x0822). Any active byte sets
+it on. Off requires all 12 documented groups in the latest report with
+no active bytes. Otherwise the state is unknown. A new connection resets
+coverage. Some communicators only report partition or zone trouble, so
+the system bitmap sensors can remain unknown. Use partition Trouble and
+individual zone diagnostics for those reports. No extra reads are sent.
+
 | Property | Value |
 |---|---|
 | Unique id | `{entry_id}_trouble_any` |
@@ -162,7 +169,8 @@ Attributes: `active_groups` (list of `{group, label, bitmap}`), `raw_groups`.
 
 ### Trouble group
 
-One per trouble group reported by the panel.
+One per documented group. An omitted byte leaves that group unknown with
+null bitmap and bit list. Omission does not clear a Repairs issue.
 
 | Property | Value |
 |---|---|

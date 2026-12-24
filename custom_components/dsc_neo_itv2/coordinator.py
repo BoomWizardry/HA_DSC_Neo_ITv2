@@ -2250,6 +2250,7 @@ class DscNeoCoordinator:
             # that's loaded from cache and survives reconnects.
             self.zones.clear()
             self._zone_snapshots.clear()
+            self.trouble = TroubleState()
             self._timing_start = None
             self._disarm_checks.clear()
             self._bypass_checks.clear()
@@ -2566,14 +2567,15 @@ class DscNeoCoordinator:
         # Detect per-group transitions so automations can listen for
         # exactly the trouble that changed without diffing themselves.
         changes: list[tuple[int, int, int]] = []
-        all_ids = set(old_groups) | set(new_groups)
-        for gid in sorted(all_ids):
+        # Coverage changes must wake entities even if all reported bytes are zero.
+        # An omitted group is unknown, never a restoration.
+        if old_groups == new_groups:
+            return
+        for gid in sorted(new_groups):
             old = old_groups.get(gid, 0)
-            new = new_groups.get(gid, 0)
+            new = new_groups[gid]
             if old != new:
                 changes.append((gid, old, new))
-        if not changes:
-            return
         self.trouble = TroubleState(groups=new_groups)
         for gid, old, new in changes:
             label = TROUBLE_GROUP_LABELS.get(gid, f"Trouble {gid:02d}")
@@ -2593,7 +2595,7 @@ class DscNeoCoordinator:
         # Update HA Repairs issues so actionable troubles get a
         # user-facing prompt (cellular trouble, AC loss, battery, ...).
         active_groups = {gid for gid, val in new_groups.items() if val != 0}
-        sync_trouble_issues(self.hass, self.entry_id, active_groups)
+        sync_trouble_issues(self.hass, self.entry_id, active_groups, reported=set(new_groups))
 
     @callback
     def _handle_section_read_response(self, msg: SectionReadResponse) -> None:

@@ -376,12 +376,7 @@ class _DscNeoTroubleBase(BinarySensorEntity):
 
 
 class DscNeoTroubleAnyEntity(_DscNeoTroubleBase):
-    """Aggregate: on whenever any trouble group is active.
-
-    Mirrors the panel's keypad ``Trouble`` LED so users can write a
-    single automation that fires whenever anything goes wrong, then
-    drill into per-group entities to see what.
-    """
+    """Require full documented coverage before reporting all clear."""
 
     _attr_translation_key = "system_trouble"
 
@@ -392,8 +387,11 @@ class DscNeoTroubleAnyEntity(_DscNeoTroubleBase):
         self._attr_unique_id = f"{entry.entry_id}_trouble_any"
 
     @property
-    def is_on(self) -> bool:
-        return self._coordinator.trouble.any_active
+    def is_on(self) -> bool | None:
+        trouble = self._coordinator.trouble
+        if trouble.any_active:
+            return True
+        return False if TROUBLE_GROUP_LABELS.keys() <= trouble.groups.keys() else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -441,17 +439,18 @@ class DscNeoTroubleGroupEntity(_DscNeoTroubleBase):
         self._attr_translation_placeholders = {"group": group_label}
 
     @property
-    def is_on(self) -> bool:
-        return self._coordinator.trouble.is_group_active(self._group_id)
+    def is_on(self) -> bool | None:
+        val = self._coordinator.trouble.groups.get(self._group_id)
+        return bool(val) if val is not None else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        val = self._coordinator.trouble.groups.get(self._group_id, 0)
-        bits_set = [i for i in range(8) if val & (1 << i)]
+        val = self._coordinator.trouble.groups.get(self._group_id)
+        bits_set = [i for i in range(8) if val & (1 << i)] if val is not None else None
         return {
             "group_id": self._group_id,
             "group_label": self._group_label,
-            "bitmap": f"0x{val:02X}",
+            "bitmap": f"0x{val:02X}" if val is not None else None,
             "bits_set": bits_set,
         }
 

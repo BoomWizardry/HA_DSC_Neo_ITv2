@@ -1609,7 +1609,7 @@ class ModuleStatusSystemTroubleStatusNew:
     group_bytes : tuple[int, ...]
         Raw per-group bitmap bytes as received. Index 0 = Trouble 01,
         index 1 = Trouble 02, etc. May be shorter or longer than 12
-        depending on firmware; coordinator treats missing groups as 0
+        depending on firmware; coordinator treats missing groups as unknown
         and unknown extra bytes as opaque (kept for diagnostics).
     """
     group_bytes: tuple[int, ...] = ()
