@@ -363,10 +363,10 @@ async def test_the_panel_is_skipped_without_the_frontend(hass):
 
 
 @pytest.fixture
-def snap_dir(tmp_path, monkeypatch):
+def snap_dir(tmp_path, monkeypatch, mock_config_entry):
     folder = tmp_path / "dsc_neo_itv2" / "snapshots"
     monkeypatch.setattr(panel_mod, "_snapshot_dir", lambda _hass: folder)
-    return folder
+    return folder / mock_config_entry.entry_id
 
 
 async def test_snapshot_saves_every_area_without_codes(hass, hass_ws_client, panel, snap_dir):
@@ -437,7 +437,7 @@ async def test_snapshot_list_and_download(hass, hass_ws_client, panel, snap_dir)
     assert [f["name"] for f in listing["snapshots"]] == [
         "snapshot-20261212-160000.json", "snapshot-20261212-150000.json",
     ]
-    assert listing["folder"] == "dsc_neo_itv2/snapshots"
+    assert listing["folder"] == f"dsc_neo_itv2/snapshots/{snap_dir.name}"
     assert got["result"]["content"] == '{"a": 1}'
 
 
@@ -1324,4 +1324,92 @@ async def test_card_debug_logging_blocks_prompt(
     client = await hass_ws_client(hass)
     await client.send_json_auto_id(dict(bypass_target))
     assert (await client.receive_json())["error"]["code"] == "debug_logging"
+    panel.async_bypass_zone.assert_not_awaited()
+
+
+@pytest.fixture
+def second_panel(hass, panel, mock_config_entry):
+    """Same labels and zone numbers, independent listener and runtime."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    other = MockConfigEntry(
+        domain=mock_config_entry.domain, title=mock_config_entry.title,
+        unique_id="987654321098", data={**mock_config_entry.data, "port": 3073},
+    )
+    other.add_to_hass(hass)
+    coord = MagicMock()
+    coord.connection_state = "connected"
+    coord.partitions = {1: _Partition()}
+    coord.zone_definitions = dict(panel.zone_definitions)
+    coord.zone_labels = dict(panel.zone_labels)
+    coord.partition_enabled = dict(panel.partition_enabled)
+    coord.async_read_sections = AsyncMock(return_value=[])
+    other.runtime_data = coord
+    return other
+
+
+async def test_multiple_panels_require_explicit_selection(hass, hass_ws_client, panel, second_panel):
+    client = await hass_ws_client(hass)
+    choices = (await _call(client, "info"))["result"]
+    assert set(choices) == {"panels"}
+    assert len({p["entry_id"] for p in choices["panels"]}) == 2
+    assert {p["title"] for p in choices["panels"]} == {second_panel.title}
+    selected = await _call(client, "info", entry_id=second_panel.entry_id)
+    assert selected["result"]["entry_id"] == second_panel.entry_id
+    for target in ({}, {"entry_id": ""}, {"entry_id": "missing"}):
+        assert not (await _call(client, "start", code="4321", **target))["success"]
+        assert not (await _call(client, "status", **target))["success"]
+    panel.async_read_sections.assert_not_awaited()
+    second_panel.runtime_data.async_read_sections.assert_not_awaited()
+
+
+async def test_unloaded_session_never_falls_back(hass, hass_ws_client, panel, second_panel):
+    client = await hass_ws_client(hass)
+    coord = second_panel.runtime_data
+    result = await _call(client, "start", entry_id=second_panel.entry_id, code="4321")
+    session = result["result"]["session_id"]
+    coord.async_read_sections.assert_awaited_once_with("4321", [])
+    second_panel.runtime_data = None
+    read = await _call(client, "read", session_id=session, area="zones")
+    assert not read["success"]
+    assert not (await _call(client, "info", entry_id=second_panel.entry_id))["success"]
+    panel.async_read_sections.assert_not_awaited()
+
+
+async def test_snapshots_scoped_to_entry(
+    hass, hass_ws_client, panel, mock_config_entry, second_panel, snap_dir,
+):
+    client = await hass_ws_client(hass)
+    name = "snapshot-20261212-150000.json"
+    first = mock_config_entry.entry_id
+    second = second_panel.entry_id
+    for folder, text in ((snap_dir, "1"), (snap_dir.parent / second, "2")):
+        folder.mkdir(parents=True)
+        (folder / name).write_text(text, encoding="utf-8")
+    (snap_dir.parent / name).write_text("legacy", encoding="utf-8")
+    for entry_id, expected in ((first, "1"), (second, "2")):
+        got = await _call(client, "snapshot_get", name=name, entry_id=entry_id)
+        assert got["result"]["content"] == expected
+    assert not (await _call(client, "snapshot_delete", name=name))["success"]
+    deleted = await _call(client, "snapshot_delete", entry_id=second, name=name)
+    assert deleted["result"]["snapshots"] == []
+    assert (snap_dir / name).is_file()
+    assert (snap_dir.parent / name).is_file()
+
+
+async def test_bypass_card_resolves_own_panel_with_duplicate_zone(
+    hass, hass_ws_client, panel, second_panel, bypass_target,
+):
+    client = await hass_ws_client(hass)
+    other = second_panel.runtime_data
+    other.zone_partition_assignment = {1: [6]}
+    other.async_bypass_zone = AsyncMock()
+    entity = er.async_get(hass).async_get_or_create(
+        "binary_sensor", "dsc_neo_itv2", f"{second_panel.entry_id}_zone_6",
+        config_entry=second_panel, suggested_object_id="renamed_zone",
+    )
+    assert entity.entity_id != bypass_target["entity_id"]
+    await client.send_json_auto_id({**bypass_target, "entity_id": entity.entity_id, "code": "0123"})
+    assert (await client.receive_json())["success"]
+    other.async_bypass_zone.assert_awaited_once_with(1, 6, True, user_code="0123")
     panel.async_bypass_zone.assert_not_awaited()

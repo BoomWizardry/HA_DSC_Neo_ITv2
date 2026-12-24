@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from custom_components.dsc_neo_itv2.storage import CachedPanelConfig
+from custom_components.dsc_neo_itv2.storage import CachedPanelConfig, PanelConfigStore
 
 POPULATED = CachedPanelConfig(
     max_zones=128,
@@ -144,3 +144,14 @@ def test_wireless_prefix_cache_validation():
     prefixes = {"1": "000", "9": "320", "2": "101-1234", "3": 123, "129": "123", "x": "101"}
     cached = CachedPanelConfig.from_dict({"wireless_prefixes": prefixes})
     assert cached.to_dict()["wireless_prefixes"] == {"1": "000", "9": "320"}
+
+
+async def test_two_entries_keep_independent_zone_caches(hass):
+    first = PanelConfigStore(hass, "panel_a")
+    second = PanelConfigStore(hass, "panel_b")
+    await first.async_save(CachedPanelConfig(zone_definitions={"1": 1}))
+    await second.async_save(CachedPanelConfig(zone_definitions={"1": 4}))
+    assert (await first.async_load()).zone_definitions == {"1": 1}
+    assert (await second.async_load()).zone_definitions == {"1": 4}
+    await first.async_clear()
+    assert (await second.async_load()).zone_definitions == {"1": 4}

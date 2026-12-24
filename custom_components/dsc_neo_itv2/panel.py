@@ -26,7 +26,14 @@ from homeassistant.util import dt as dt_util
 import voluptuous as vol
 
 from .catalog_more import MODULE_SLOTS
-from .const import CONF_ENABLE_PANEL, CONF_INSTALLER_CODE, DEFAULT_ENABLE_PANEL, DOMAIN
+from .const import (
+    CONF_ENABLE_PANEL,
+    CONF_INSTALLER_CODE,
+    CONF_PORT,
+    DEFAULT_ENABLE_PANEL,
+    DEFAULT_PORT,
+    DOMAIN,
+)
 from .dsc_itv2.enums import ProgrammingMode
 from .dsc_itv2.messages import TROUBLE_GROUP_LABELS
 from .maintenance import zone_title
@@ -145,15 +152,19 @@ def _debug_logging_on() -> bool:
 # ---------------------------------------------------------------------------
 
 
-def _coordinator(hass: HomeAssistant, entry_id: str | None) -> tuple[Any, Any]:
-    entries = [
+def _panel_entries(hass: HomeAssistant) -> list[Any]:
+    return [
         e for e in hass.config_entries.async_entries(DOMAIN)
         if getattr(e, "runtime_data", None) is not None
         and e.data.get(CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL)
     ]
-    if entry_id:
+
+
+def _coordinator(hass: HomeAssistant, entry_id: str | None) -> tuple[Any, Any]:
+    entries = _panel_entries(hass)
+    if entry_id is not None:
         entries = [e for e in entries if e.entry_id == entry_id]
-    if not entries:
+    if len(entries) != 1:
         return None, None
     return entries[0], entries[0].runtime_data
 
@@ -320,12 +331,20 @@ def _runtime_code(err: RuntimeError) -> str:
 def ws_info(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
             msg: dict[str, Any]) -> None:
     """Areas, items and settings (no panel traffic) plus the live state."""
+    panels = [
+        {"entry_id": e.entry_id, "title": e.title, "port": e.data.get(CONF_PORT, DEFAULT_PORT)}
+        for e in _panel_entries(hass)
+    ]
+    if "entry_id" not in msg and len(panels) > 1:
+        connection.send_result(msg["id"], {"panels": panels})
+        return
     entry, coordinator = _coordinator(hass, msg.get("entry_id"))
     if coordinator is None:
         _error(connection, msg["id"], "not_found")
         return
     connection.send_result(msg["id"], {
         "entry_id": entry.entry_id,
+        "panels": panels,
         "title": entry.title,
         "connection_state": getattr(coordinator, "connection_state", "unknown"),
         "armed": _armed(coordinator),
@@ -574,7 +593,7 @@ async def ws_snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConne
     Every area must have been read in this session within the last
     ``SNAPSHOT_MAX_AGE``; areas not read, or read earlier, are read again
     first (the page reads all areas right before asking). The file goes to
-    ``<config>/dsc_neo_itv2/snapshots/``, so it is part of HA backups.
+    ``<config>/dsc_neo_itv2/snapshots/<entry_id>/``, so it is part of HA backups.
     """
     session = _sessions(hass).get(msg["session_id"])
     user_id = connection.user.id if connection.user else None
@@ -694,31 +713,38 @@ async def _snapshot(hass: HomeAssistant, connection: websocket_api.ActiveConnect
                             "from the installer code and the master code.")
         content["secure"] = sealed
     name = f"snapshot-{now:%Y%m%d-%H%M%S}.json"
-    folder = _snapshot_dir(hass)
+    folder = _snapshot_dir(hass) / session["entry_id"]
     await hass.async_add_executor_job(_write_snapshot, folder, name, content)
     _LOGGER.info("DSC panel snapshot saved: %s%s", name, " (secure)" if sealed else "")
     connection.send_result(msg["id"], {
-        "name": name, "folder": "/".join(SNAPSHOT_DIR),
+        "name": name, "folder": "/".join((*SNAPSHOT_DIR, session["entry_id"])),
         "snapshots": await hass.async_add_executor_job(_list_snapshots, folder),
     })
 
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/panel/snapshots",
+    vol.Optional("entry_id"): str,
 })
 @websocket_api.require_admin
 @websocket_api.async_response
 async def ws_snapshots(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
                        msg: dict[str, Any]) -> None:
     """List saved snapshots, newest first (no panel traffic)."""
+    entry, _ = _coordinator(hass, msg.get("entry_id"))
+    if entry is None:
+        _error(connection, msg["id"], "not_found")
+        return
+    folder = _snapshot_dir(hass) / entry.entry_id
     connection.send_result(msg["id"], {
-        "folder": "/".join(SNAPSHOT_DIR),
-        "snapshots": await hass.async_add_executor_job(_list_snapshots, _snapshot_dir(hass)),
+        "folder": "/".join((*SNAPSHOT_DIR, entry.entry_id)),
+        "snapshots": await hass.async_add_executor_job(_list_snapshots, folder),
     })
 
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/panel/snapshot_get",
+    vol.Optional("entry_id"): str,
     vol.Required("name"): str,
 })
 @websocket_api.require_admin
@@ -726,8 +752,13 @@ async def ws_snapshots(hass: HomeAssistant, connection: websocket_api.ActiveConn
 async def ws_snapshot_get(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
                           msg: dict[str, Any]) -> None:
     """Return one snapshot file's text (for download). Only snapshot names."""
+    entry, _ = _coordinator(hass, msg.get("entry_id"))
+    if entry is None:
+        _error(connection, msg["id"], "not_found")
+        return
+    folder = _snapshot_dir(hass) / entry.entry_id
     name = msg["name"]
-    path = _snapshot_dir(hass) / name
+    path = folder / name
     if not _SNAPSHOT_NAME.match(name) or not await hass.async_add_executor_job(path.is_file):
         _error(connection, msg["id"], "bad_name")
         return
@@ -757,7 +788,11 @@ async def ws_snapshot_unlock(hass: HomeAssistant, connection: websocket_api.Acti
         _error(connection, msg["id"], "no_session")
         return
     name = msg["name"]
-    path = _snapshot_dir(hass) / name
+    entry, _ = _coordinator(hass, session["entry_id"])
+    if entry is None:
+        _error(connection, msg["id"], "not_found")
+        return
+    path = _snapshot_dir(hass) / entry.entry_id / name
     if not _SNAPSHOT_NAME.match(name) or not await hass.async_add_executor_job(path.is_file):
         _error(connection, msg["id"], "bad_name")
         return
@@ -784,6 +819,7 @@ async def ws_snapshot_unlock(hass: HomeAssistant, connection: websocket_api.Acti
 
 @websocket_api.websocket_command({
     vol.Required("type"): f"{DOMAIN}/panel/snapshot_delete",
+    vol.Optional("entry_id"): str,
     vol.Required("name"): str,
 })
 @websocket_api.require_admin
@@ -791,8 +827,12 @@ async def ws_snapshot_unlock(hass: HomeAssistant, connection: websocket_api.Acti
 async def ws_snapshot_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
                              msg: dict[str, Any]) -> None:
     """Delete one snapshot file (only snapshot names); returns the new list."""
+    entry, _ = _coordinator(hass, msg.get("entry_id"))
+    if entry is None:
+        _error(connection, msg["id"], "not_found")
+        return
+    folder = _snapshot_dir(hass) / entry.entry_id
     name = msg["name"]
-    folder = _snapshot_dir(hass)
     path = folder / name
     if not _SNAPSHOT_NAME.match(name) or not await hass.async_add_executor_job(path.is_file):
         _error(connection, msg["id"], "bad_name")

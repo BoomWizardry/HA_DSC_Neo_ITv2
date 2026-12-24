@@ -202,6 +202,9 @@ class DscNeoPanel extends HTMLElement {
   }
 
   _ws(cmd, data = {}) {
+    if (["snapshots", "snapshot_get", "snapshot_delete"].includes(cmd)) {
+      data = {...data, entry_id:this.s.info.entry_id};
+    }
     return this._hass.callWS({ type: WS + cmd, ...data });
   }
 
@@ -218,14 +221,25 @@ class DscNeoPanel extends HTMLElement {
   async _loadInfo(poll = false) {
     if (!this._hass) return;
     try {
-      const info = await this._ws("info");
+      const target = this.target || this.s.info?.entry_id;
+      const token = this._infoToken = Symbol();
+      const info = await this._ws("info", target ? {entry_id:target} : {});
+      if (this._infoToken !== token || !this.isConnected) return;
+      this.choices = info.panels || [];
+      if (!info.entry_id) {
+        this._render();
+        return;
+      }
       const before = this.s.info;
       this.s.info = info;
       const changed = !before || before.armed !== info.armed
-        || before.connection_state !== info.connection_state;
+        || before.connection_state !== info.connection_state
+        || JSON.stringify(before.panels) !== JSON.stringify(info.panels);
       if (!poll || changed) this._render();
     } catch (err) {
-      if (!poll) { this.s.error = err.message || String(err); this._render(); }
+      if (err.code === "not_found" && this.isConnected && (this.target || this.s.info)) {
+        this.dispatchEvent(new CustomEvent("select-panel"));
+      } else if (!poll) { this.s.error = err.message || String(err); this._render(); }
     }
   }
 
@@ -233,6 +247,10 @@ class DscNeoPanel extends HTMLElement {
     this.s.busy = true; this.s.error = ""; this._render();
     try {
       const res = await this._ws("start", { entry_id: this.s.info.entry_id, code: this.s.code });
+      if (!this.isConnected) {
+        this._ws("end", { session_id: res.session_id }).catch(() => {});
+        return;
+      }
       this.s.session = res.session_id;
       this._explicit = new Set();
       this._readErrors = {};
@@ -845,6 +863,10 @@ class DscNeoPanel extends HTMLElement {
 
   _onChange(e) {
     const el = e.target;
+    if (el.id === "panelChoice" && el.value && !this.s.busy && !this.s.session) {
+      this.dispatchEvent(new CustomEvent("select-panel", {detail:el.value}));
+      return;
+    }
     if (el.id === "snapSecure") { this.s.snapSecure = el.checked; this._render(); return; }
     if (el.dataset.cmp) {
       this.s[el.dataset.cmp === "a" ? "cmpA" : "cmpB"] = el.value;
@@ -1141,7 +1163,15 @@ class DscNeoPanel extends HTMLElement {
     const s = this.s;
     const info = s.info;
     const connected = info?.connection_state === "connected";
+    const multi = this.choices?.length > 1;
+    const choice = multi && !s.session ? `<label class="field">Panel
+      <select id="panelChoice" ${s.busy ? "disabled" : ""}>
+        ${info ? "" : '<option disabled selected value="">Choose a panel</option>'}
+        ${this.choices.map((p, i) => `<option value="${esc(p.entry_id)}" ${p.entry_id === info?.entry_id ? "selected" : ""}>${i+1}. ${esc(p.title)} · TCP ${esc(p.port)}</option>`).join("")}
+      </select></label>` : "";
+    const selected = this.choices?.find(p => p.entry_id === info?.entry_id);
     const top = `<div class="top"><ha-menu-button></ha-menu-button><h1>DSC Panel</h1>
+      ${multi && selected ? `<strong>${esc(selected.title)} · TCP ${esc(selected.port)}</strong>` : ""}
       ${info ? `<span class="muted"><span class="dot" style="background:${connected ? "var(--success-color,#43a047)" : "var(--error-color,#db4437)"}"></span>Panel ${connected ? "connected" : esc(info.connection_state)}</span>
       <span class="pill" style="background:${info.armed ? "rgba(255,152,0,.18)" : "rgba(67,160,71,.16)"}">${info.armed ? "Armed" : "Disarmed"}</span>` : ""}
       ${s.session ? `<span class="muted">${s.readAt ? "Read " + s.readAt.toLocaleTimeString() : ""}</span>
@@ -1155,12 +1185,14 @@ class DscNeoPanel extends HTMLElement {
       Please be patient: this page checks every 10 seconds and the button becomes available once the panel is connected.</span></div>` : "";
     let main = "";
     if (!info) {
-      main = `<div class="start"><span class="muted">Loading…</span></div>`;
+      main = multi ? `<div class="start"><div class="card">${choice}</div></div>`
+        : `<div class="start"><span class="muted">Loading…</span></div>`;
     } else if (!s.session) {
       main = `<div class="start"><div class="card">
         <span class="ico" style="width:56px;height:56px;border-radius:28px"><ha-icon icon="mdi:shield-home"></ha-icon></span>
         <h2 style="margin:0;font-size:22px;font-weight:500">Panel maintenance</h2>
         <p style="margin:0;line-height:1.5" class="muted">Reads installer settings from the panel and shows them like the keypad's installer menu. The panel must be disarmed. Nothing is written to the panel.</p>
+        ${choice}
         <label class="field">Installer code<input id="code" type="password" autocomplete="off" placeholder="${info.has_stored_code ? "Leave empty to use the stored code" : "Type the installer code"}" value="${esc(s.code)}"></label>
         <span class="muted" style="font-size:12px">Held in memory for this visit only. Never stored, never logged.</span>
         ${waitNote}
@@ -1213,7 +1245,34 @@ class DscNeoPanel extends HTMLElement {
   }
 }
 
-if (!customElements.get("dsc-neo-panel")) customElements.define("dsc-neo-panel", DscNeoPanel);
+// Keep each panel's reads, credentials, timers and pending replies on its
+// own element. Replacing it invokes disconnectedCallback on the old view.
+class DscPanelHost extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({mode:"open"});
+    this.select();
+  }
+  select(entryId) {
+    const view = document.createElement("dsc-neo-panel-view");
+    view.target = entryId;
+    view.addEventListener("select-panel", event => {
+      if (view === this.view) this.select(event.detail);
+    });
+    this.view = view;
+    this.shadowRoot.replaceChildren(view);
+    view.narrow = this._narrow;
+    view.panel = this._panel;
+    if (this._hass) view.hass = this._hass;
+  }
+  set hass(value) { this._hass = value; this.view.hass = value; }
+  set narrow(value) { this._narrow = value; this.view.narrow = value; }
+  set panel(value) { this._panel = value; this.view.panel = value; }
+}
+if (!customElements.get("dsc-neo-panel")) {
+  customElements.define("dsc-neo-panel-view", DscNeoPanel);
+  customElements.define("dsc-neo-panel", DscPanelHost);
+}
 else {
   // A newer copy of this script was loaded while the page was open (HA
   // restarted after an update): the browser keeps the old element until the

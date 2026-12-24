@@ -556,3 +556,17 @@ Now:
   future, without a time zone, or older than 30 minutes falls back to the
   5-minute window. A second snapshot request while one runs in the same
   session is refused (`snapshot_busy`).
+
+## Multiple panel entries
+
+When more than one sidebar-enabled panel is loaded, choose the panel by
+name and TCP port before entering an installer code. End the session to
+change panels. A single panel opens directly. A request specifying a missing
+entry fails even if another panel is available.
+
+New snapshots live under `dsc_neo_itv2/snapshots/<entry_id>/` in the HA
+configuration directory. Earlier files directly under `snapshots/` contain
+no reliable panel identifier. They remain on disk outside the new lists.
+To restore a verified older snapshot to the sidebar, copy it into the
+correct panel's folder shown in Snapshots. Preserve its filename and check
+for an existing file with the same name first.

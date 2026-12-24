@@ -169,8 +169,13 @@ read); the keypad stays silent. On the reference system a full read takes about 
 wireless 9 s, the rest 6 s); a progress strip shows the steps. Fresh zone types also refresh
 HA's cached zone details (no stored installer code needed).
 
+With multiple panels, select the panel by name and TCP port before starting a session.
+End that session to switch panels. Each panel has its own snapshot folder. Older files
+in the shared folder remain on disk. To make one visible, verify its origin and copy
+it into that panel's folder without overwriting an existing file.
+
 **Snapshots** tab: *Save snapshot* first reads every area fresh from the panel (about 20 s, with
-the progress strip, whatever tabs were opened), then writes them to `/config/dsc_neo_itv2/snapshots/snapshot-YYYYMMDD-HHMMSS.json`
+the progress strip, whatever tabs were opened), then writes them to `/config/dsc_neo_itv2/snapshots/<entry_id>/snapshot-YYYYMMDD-HHMMSS.json`
 (format `dsc_neo_itv2.snapshot/1`: per area the read time, per item the title, per setting the
 value, text, raw bytes, source and `verified`). The folder is in HA's config, so snapshots are
 part of HA backups. No access codes are read, so none are in a snapshot. The tab lists the saved
