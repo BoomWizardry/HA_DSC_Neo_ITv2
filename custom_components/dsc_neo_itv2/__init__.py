@@ -32,6 +32,7 @@ from .dsc_itv2.enums import ArmingMode
 from .dsc_itv2.messages import ModuleControlActivateFAP
 from .dsc_itv2.session import ConnectionSettings
 from .panel import async_register_panel, async_register_websocket, async_remove_panel
+from .storage import PanelConfigStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -178,6 +179,11 @@ def _panel_wanted(hass: HomeAssistant, except_entry: str) -> bool:
 async def _async_update_listener(hass: HomeAssistant, entry: DscNeoConfigEntry) -> None:
     """Reload the entry when its data changes (e.g. via the options flow)."""
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> None:
+    """Remove only this entry's discovery cache. Keep user-created snapshots."""
+    await PanelConfigStore(hass, entry.entry_id).async_clear()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> bool:

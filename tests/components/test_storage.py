@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from custom_components.dsc_neo_itv2 import async_remove_entry
 from custom_components.dsc_neo_itv2.storage import CachedPanelConfig, PanelConfigStore
 
 POPULATED = CachedPanelConfig(
@@ -155,3 +156,19 @@ async def test_two_entries_keep_independent_zone_caches(hass):
     assert (await second.async_load()).zone_definitions == {"1": 4}
     await first.async_clear()
     assert (await second.async_load()).zone_definitions == {"1": 4}
+
+
+async def test_remove_entry_clears_only_its_cache(hass, mock_config_entry):
+    first = PanelConfigStore(hass, mock_config_entry.entry_id)
+    other = PanelConfigStore(hass, "another_panel")
+    await first.async_save(POPULATED)
+    await other.async_save(POPULATED)
+    await async_remove_entry(hass, mock_config_entry)
+    assert (await first.async_load()).is_empty
+    assert (await other.async_load()).zone_definitions == POPULATED.zone_definitions
+
+
+async def test_remove_entry_without_cache(hass, mock_config_entry):
+    await async_remove_entry(hass, mock_config_entry)
+    await async_remove_entry(hass, mock_config_entry)
+    assert (await PanelConfigStore(hass, mock_config_entry.entry_id).async_load()).is_empty
