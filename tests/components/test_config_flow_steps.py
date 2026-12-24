@@ -89,6 +89,10 @@ async def advance_to_confirm(hass: HomeAssistant, flow_id: str, **listener):
     result = await hass.config_entries.flow.async_configure(
         flow_id, {**LISTENER, **listener}
     )
+    return await finish_probe(hass, flow_id, result)
+
+
+async def finish_probe(hass, flow_id, result):
     if result["type"] is FlowResultType.SHOW_PROGRESS:
         await hass.async_block_till_done()
         result = await hass.config_entries.flow.async_configure(flow_id)
@@ -128,10 +132,25 @@ async def test_a_full_install_creates_an_entry(
         CONF_INTEGRATION_ID: INTEGRATION_ID,
         CONF_ENCRYPTION_TYPE: 2,
         **GOOD_SECRETS,
+        CONF_INSTALLER_CODE: "",
         CONF_TYPE1_KEY: "",
         CONF_ENABLE_PANEL: True,
     }
     assert len(mock_setup_entry.mock_calls) == 1
+
+
+async def test_installer_retention_requires_opt_in(
+    hass: HomeAssistant, mock_setup_entry, mock_preflight, mock_probe
+):
+    result = await start_flow(hass)
+    result = await advance_to_confirm(hass, result["flow_id"])
+    assert not _suggested(result, CONF_INSTALLER_CODE)
+    assert "remember_installer" in _schema_keys(result)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**GOOD_SECRETS, "remember_installer": True}
+    )
+    assert result["data"][CONF_INSTALLER_CODE] == GOOD_SECRETS[CONF_INSTALLER_CODE]
+    assert "remember_installer" not in result["data"]
 
 
 async def test_the_dsc_panel_page_can_be_left_off_at_setup(
@@ -275,10 +294,40 @@ async def test_a_recoverable_bind_error_lets_the_user_retry(
 # --------------------------------------------------------------------------
 
 
+async def test_keypad_preparation_precedes_listener(hass, mock_preflight, mock_probe):
+    result = await start_flow(hass)
+    flow_id = result["flow_id"]
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {**LISTENER, CONF_PORT: 4000, "show_instructions": True}
+    )
+    assert result["step_id"] == "prepare"
+    assert result["description_placeholders"] == {"port": "4000", "hex_port": "0FA0"}
+    mock_probe.assert_not_called()
+    result = await hass.config_entries.flow.async_configure(flow_id, {})
+    result = await finish_probe(hass, flow_id, result)
+    assert result["step_id"] == "confirm"
+    mock_probe.assert_awaited_once_with("0.0.0.0", 4000)
+
+
+async def test_timeout_keeps_listener_settings_for_retry(hass, mock_preflight, mock_probe):
+    mock_probe.side_effect = [
+        TimeoutError(), {"integration_id": INTEGRATION_ID, "encryption_type": 2},
+    ]
+    result = await start_flow(hass)
+    flow_id = result["flow_id"]
+    result = await advance_to_confirm(hass, flow_id, **{CONF_PORT: 4000})
+    assert result["step_id"] == "retry"
+    assert mock_probe.await_count == 1
+    result = await hass.config_entries.flow.async_configure(flow_id, {})
+    result = await finish_probe(hass, flow_id, result)
+    assert result["step_id"] == "confirm"
+    assert mock_probe.await_count == 2
+    mock_probe.assert_awaited_with("0.0.0.0", 4000)
+
+
 @pytest.mark.parametrize(
     ("exception", "reason"),
     [
-        (TimeoutError(), "timeout_no_panel"),
         (OSError("address already in use"), "bind_failed"),
         (RuntimeError("boom"), "probe_failed"),
     ],
@@ -723,6 +772,23 @@ async def test_discovery_result(hass, error):
     flow.async_remove()
     await hass.async_block_till_done()
     panel.async_stop.assert_awaited_once()
+
+
+@pytest.mark.parametrize("zones", [0, 64])
+async def test_incomplete_installer_read_stops_setup(hass, zones):
+    panel = discovery_panel()
+    panel.installer_code = "1234"
+    panel.has_panel_config = False
+    panel.max_zones = zones
+    panel.max_partitions = 8
+    panel.discovery_ready.set()
+    flow = config_flow.DscNeoItV2ConfigFlow()
+    flow.hass = hass
+    flow.flow_id = "test-incomplete"
+    with patch.object(config_flow, "make_coordinator", return_value=panel):
+        assert await flow._discover() == ("discovery_config" if zones else "discovery_dimensions")
+    panel.async_stop.assert_awaited_once()
+    assert not hass.data.get(PENDING_DISCOVERY)
 
 
 async def test_setup_adopts_live_session_without_binding_again(hass, mock_config_entry):

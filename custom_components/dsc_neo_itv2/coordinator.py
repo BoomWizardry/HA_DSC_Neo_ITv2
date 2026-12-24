@@ -1150,12 +1150,16 @@ class DscNeoCoordinator:
     async def _reload_pull(self, conn: ITv2Connection) -> None:
         """One-shot installer-mode re-read triggered by the reload button."""
         try:
+            if not (self.max_zones and self.max_partitions):
+                _LOGGER.warning("Manual reload needs panel capabilities, requesting them first")
+                await self._initial_state_pull(conn)
+                return
             _LOGGER.info("Manual reload: reading panel configuration")
             self._force_reload_config = False
             await self._read_panel_config(
                 conn,
-                self.max_zones or 128,
-                self.max_partitions or 8,
+                self.max_zones,
+                self.max_partitions,
                 read_wireless=True,
             )
         except asyncio.CancelledError:
@@ -1635,19 +1639,31 @@ class DscNeoCoordinator:
             if not conn.is_open:
                 return
 
-            _LOGGER.debug("Requesting panel capabilities...")
-            await _send(
-                CommandRequestMessage(
-                    command_sequence=0, request=ConnectionSystemCapabilities(),
-                ),
-                "capabilities",
+            # Installer reads need both dimensions. Never use a guessed
+            # 128-zone range to build a new configuration snapshot.
+            needs_config = bool(
+                self.installer_code and (not self.has_panel_config or self._force_reload_config)
             )
-
-            # Wait briefly for the response.
-            for _ in range(20):
-                await asyncio.sleep(0.1)
-                if self.max_zones or self.max_partitions:
+            for _attempt in range(2 if needs_config else 1):
+                if not await _send(
+                    CommandRequestMessage(
+                        command_sequence=0, request=ConnectionSystemCapabilities(),
+                    ),
+                    "capabilities",
+                ):
+                    return
+                for _ in range(50 if needs_config else 20):
+                    if self._active_conn is not conn or not conn.is_open:
+                        return
+                    if self.max_zones and self.max_partitions:
+                        break
+                    await asyncio.sleep(0.1)
+                if self.max_zones and self.max_partitions:
                     break
+            if needs_config and not (self.max_zones and self.max_partitions):
+                _LOGGER.warning("Missing panel capabilities, skipping installer configuration")
+                if self.discovering:
+                    return
             max_zones = self.max_zones or 128
             max_partitions = self.max_partitions or 8
 
@@ -1659,7 +1675,7 @@ class DscNeoCoordinator:
                 and conn.is_open
                 and (not self.has_panel_config or self._force_reload_config)
             )
-            if should_read_config:
+            if should_read_config and self.max_zones and self.max_partitions:
                 self._force_reload_config = False
                 try:
                     await self._read_panel_config(
@@ -1672,6 +1688,9 @@ class DscNeoCoordinator:
                     "Using cached panel config (fetched %s); skipping installer-mode read",
                     self.panel_config_fetched_at,
                 )
+
+            if self.discovering and needs_config and not self.has_panel_config:
+                return
 
             # Zone status: covers all physically-defined zones.
             _LOGGER.debug("Requesting zone status for zones 1..%d", max_zones)

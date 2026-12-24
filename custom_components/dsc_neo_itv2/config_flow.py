@@ -47,7 +47,6 @@ from .const import (
     CONF_USER_PIN,
     DEFAULT_ENABLE_PANEL,
     DEFAULT_HOST,
-    DEFAULT_INSTALLER_CODE,
     DEFAULT_PORT,
     DEFAULT_TYPE2_KEY,
     DOMAIN,
@@ -292,6 +291,7 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._integration_id: str | None = None
         self._encryption_type: int = 2
         self._discovery_task: asyncio.Task | None = None
+        self._remember_installer = False
         self._pending_data: dict[str, Any] = {}
         self._candidate = None
         self._expiry: asyncio.TimerHandle | None = None
@@ -389,14 +389,41 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 elif bind_err == "bind_failed":
                     errors["base"] = "bind_failed"
             if not errors:
+                if user_input.get("show_instructions"):
+                    return await self.async_step_prepare()
                 return await self.async_step_wait()
 
         schema = vol.Schema({
             vol.Required(CONF_HOST, default=self._host): _HOST_SELECTOR,
             vol.Required(CONF_PORT, default=self._port): _PORT_SELECTOR,
+            vol.Optional(
+                "show_instructions", default=bool((user_input or {}).get("show_instructions"))
+            ): bool,
         })
         return self.async_show_form(
             step_id="user", data_schema=schema, errors=errors,
+        )
+
+    async def async_step_prepare(self, user_input: dict | None = None) -> FlowResult:
+        """Allow keypad programming before opening the timed listener."""
+        if user_input is not None:
+            return await self.async_step_wait()
+        return self.async_show_form(
+            step_id="prepare",
+            data_schema=vol.Schema({}),
+            description_placeholders={"port": str(self._port), "hex_port": f"{self._port:04X}"},
+        )
+
+    async def async_step_retry(self, user_input: dict | None = None) -> FlowResult:
+        """Keep the original address and port until the user chooses to retry."""
+        if user_input is not None:
+            if user_input.get("show_instructions"):
+                return await self.async_step_prepare()
+            return await self.async_step_wait()
+        return self.async_show_form(
+            step_id="retry",
+            data_schema=vol.Schema({vol.Optional("show_instructions", default=False): bool}),
+            description_placeholders={"host": self._host, "port": str(self._port)},
         )
 
     # ---- step 2: wait for panel connection ----
@@ -435,6 +462,8 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Consume the probe result once, after progress has ended."""
         info = self._probe_task.result()
         self._probe_task = None
+        if info.get("error") == "timeout_no_panel":
+            return await self.async_step_retry()
         if "error" in info:
             return self.async_abort(reason=info["error"])
 
@@ -486,23 +515,23 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         data=data,
                         reason="reconfigure_successful",
                     )
+                self._remember_installer = bool(user_input.get("remember_installer", False))
                 self._pending_data = data
                 return await self.async_step_discover()
 
-        # Pre-fill from existing entry data on reconfigure so the user
-        # only re-types what they want to change; a new install suggests
-        # the factory installer code.
-        prefill: Mapping[str, Any] = user_input or current or {
-            CONF_INSTALLER_CODE: DEFAULT_INSTALLER_CODE,
-        }
+        # Never suggest an installer credential on a new installation.
+        prefill = user_input if user_input is not None else current
+        extra: dict[Any, Any] = {}
+        if self._reconfigure_entry is None:
+            remember = bool(prefill.get("remember_installer", False))
+            extra[vol.Optional("remember_installer", default=remember)] = bool
         panel_now = prefill.get(CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL)
+        extra[vol.Required(CONF_ENABLE_PANEL, default=bool(panel_now))] = bool
         return self.async_show_form(
             step_id="confirm",
             data_schema=_secrets_schema(
                 prefill, self._encryption_type, setup=self._reconfigure_entry is None,
-            ).extend({
-                vol.Required(CONF_ENABLE_PANEL, default=bool(panel_now)): bool,
-            }),
+            ).extend(extra),
             errors=errors,
             description_placeholders={
                 "integration_id": self._integration_id,
@@ -526,6 +555,7 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if task is not None and not task.done():
                 task.cancel()
         self._discard_candidate()
+        self._pending_data = {}
 
     async def _discover(self) -> str | None:
         panel = make_coordinator(self.hass, self.flow_id, self._pending_data)
@@ -537,6 +567,12 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 await panel.discovery_ready.wait()
                 if panel.discovery_auth_failed:
                     return "discovery_auth"
+                if panel.synchronization_summary()["status"] == "offline":
+                    return "discovery_lost"
+                if panel.installer_code and not panel.has_panel_config:
+                    if not (panel.max_zones and panel.max_partitions):
+                        return "discovery_dimensions"
+                    return "discovery_config"
                 # The last label request can still be in flight. Optional
                 # labels and missing installer access must not block setup.
                 for attempt in range(40):
@@ -592,6 +628,9 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if error or panel is None or panel.synchronization_summary()["status"] == "offline":
             self._discard_candidate()
             return self.async_abort(reason=error or "discovery_lost")
+        if not self._remember_installer:
+            self._pending_data[CONF_INSTALLER_CODE] = ""
+            panel.installer_code = None
         self._abort_if_unique_id_configured()
         pending = self.hass.data.setdefault(PENDING_DISCOVERY, {})
         key = self._integration_id

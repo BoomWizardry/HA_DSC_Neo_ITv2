@@ -48,6 +48,32 @@ async def test_initial_wireless_discovery(panel, cached, forced, expected):
     assert not panel._force_reload_config
 
 
+@pytest.mark.parametrize("late", [True, False])
+async def test_installer_discovery_requires_both_dimensions(panel, late):
+    """Retry a partial capability response without probing guessed slots."""
+    panel.installer_code = "1234"
+    panel.discovering = True
+    panel.max_zones = 0
+    panel.max_partitions = 8
+
+    async def send(message):
+        if late and conn.send_message.await_count == 2:
+            panel.max_zones = 64
+
+    conn = SimpleNamespace(is_open=True, send_message=AsyncMock(side_effect=send))
+    panel._active_conn = conn
+    with (
+        patch.object(dsc.asyncio, "sleep", new_callable=AsyncMock),
+        patch.object(panel, "_read_panel_config", new_callable=AsyncMock) as read,
+    ):
+        await panel._initial_state_pull(conn)
+    assert conn.send_message.await_count == 2
+    if late:
+        read.assert_awaited_once_with(conn, 64, 8, read_wireless=True)
+    else:
+        read.assert_not_awaited()
+
+
 def status(panel, selector, data):
     panel._update_partition_status(
         dsc.ModulePartitionStatus(partition=selector, partition_status=bytes.fromhex(data))

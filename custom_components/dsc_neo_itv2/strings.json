@@ -6,17 +6,36 @@
         "description": "Choose where Home Assistant should listen for connections from the TL280 communicator. The default port (3072) matches DSC's factory default. Use 0.0.0.0 to listen on all interfaces.",
         "data": {
           "host": "Bind address",
-          "port": "Port"
+          "port": "Port",
+          "show_instructions": "Show keypad instructions before listening"
+        }
+      },
+      "prepare": {
+        "title": "Configure your communicator",
+        "description": "Set up the TL280 on the keypad. The four-minute timer starts only after you press **Submit** on this page.\n\nEnter installer mode with `* 8 [installer code]`. Use the column for your chosen integration group. If group 1 is in use by a cloud app, leave it unchanged and use group 2. Enter the destination address reachable from the communicator. The bind address `0.0.0.0` is never a destination.\n\n| | Group 1 | Group 2 |\n|---|---|---|\n| Options: switch on 3 (Integration over Ethernet) and 5 (Integration Protocol) | `[851][425]` | `[851][452]` |\n| Real-time notification: switch on 3 | `[851][426]` | `[851][453]` |\n| Destination IP reachable from the communicator | `[851][428]` | `[851][455]` |\n| Port in hex (`{hex_port}` = {port}) | `[851][429]` | `[851][456]` |\n| Type 1 access code (8 digits) | `[851][423]` | `[851][450]` |\n\nOption 4 (Type 2 encryption) and the Type 2 key sections `[851][700]`/`[701]` exist only on communicator firmware 5.5 and later. On 5.0x leave option 4 off and use Type 1.\n\n**Stay in installer mode.** Press **Submit** here first. Once Home Assistant is listening, exit installer mode with `#` until the normal display returns."
+      },
+      "retry": {
+        "title": "No connection received",
+        "description": "No panel connected to **{host}:{port}** within four minutes. The listener has stopped. Check the communicator destination and port, then press **Submit** to listen again with the same settings.",
+        "data": {
+          "show_instructions": "Show keypad instructions before listening"
         }
       },
       "confirm": {
         "title": "Confirm panel connection",
-        "description": "Detected panel **{integration_id}** (encryption type {encryption_type}).\n\n**Encryption type 1:** enter the 8-digit Type 1 access code from `[851][423]` (group 1) or `[851][450]` (group 2).\n\n**Encryption type 2:** enter the 32-character Type 2 access code from `[851][700]` (group 1) or `[851][701]` (group 2). Leave the default if you haven't changed it.\n\nOptionally provide a stored user PIN that the integration will use automatically for arm/disarm actions, and the installer code so we can read which zones/partitions are enabled. If the PIN is left empty, Home Assistant will prompt for one whenever an action requires it. Without the installer code, all 32+ zone slots will appear in HA; with it, only enabled zones do. The installer code is only needed for that read and can be removed afterwards under **Configure**.\n\nFor a new installation, keep this window open while the communicator reconnects. Discovery can take several minutes.",
+        "description": "Detected panel **{integration_id}** (encryption type {encryption_type}).\n\nThe optional installer code lets Home Assistant read enabled zones, partitions, zone assignments, wireless device types and programmed outputs. Without a cached configuration or installer code, unused zone slots may appear.\n\nDuring first setup, keep this window open while the communicator reconnects. Discovery can take several minutes.",
+        "data_description": {
+          "type2_key": "Use the 32 hexadecimal characters from [851][700] for group 1 or [851][701] for group 2.",
+          "type1_key": "Use the eight digits from [851][423] for group 1 or [851][450] for group 2.",
+          "user_pin": "Leave blank to enter your PIN when arming or disarming.",
+          "remember_installer": "Leave unchecked to use the code once. Home Assistant keeps the discovered configuration. To refresh it later, enter the installer code under Configure."
+        },
         "data": {
-          "type2_key": "Type 2 access code (32 hex chars)",
-          "type1_key": "Type 1 access code (optional, 8 digits)",
+          "type2_key": "Type 2 access code",
+          "type1_key": "Type 1 access code",
           "user_pin": "Stored user PIN (optional)",
-          "installer_code": "Installer code (default 5555, optional but recommended)",
+          "installer_code": "Installer code (optional)",
+          "remember_installer": "Remember installer code for future configuration reads",
           "enable_panel": "Show the DSC Panel page in the sidebar (installer settings, users, snapshots; read-only)"
         }
       },
@@ -43,10 +62,12 @@
       "bind_failed": "Could not bind to the chosen address/port. Check the Home Assistant logs for details."
     },
     "progress": {
-      "listen": "Listening on **{host}:{port}** for up to four minutes. This page advances automatically when the communicator connects. If already configured, leave the panel settings unchanged and wait.\n\n**For a new communicator, configure the TL280 communicator on the panel keypad.** Use the column for the integration notification group you picked (group 1 is also used by DSC's cloud apps on some installs; group 2 leaves it alone):\n\n| | Group 1 | Group 2 |\n|---|---|---|\n| Options: switch on 3 (Integration over Ethernet) and 5 (Integration Protocol) | `[851][425]` | `[851][452]` |\n| Real-time notification: switch on 3 | `[851][426]` | `[851][453]` |\n| Destination IP reachable from the communicator | `[851][428]` | `[851][455]` |\n| Port in hex (`0C00` = 3072) | `[851][429]` | `[851][456]` |\n| Type 1 access code (8 digits) | `[851][423]` | `[851][450]` |\n\nOption 4 (Type 2 encryption) and the Type 2 key sections `[851][700]`/`[701]` exist only on communicator firmware 5.5 and later. On 5.0x leave option 4 off and use Type 1.\n\n1. Enter installer mode: ` * 8 [installer code] `, program the sections above.\n2. **Leave installer mode** (`#` until the normal display). The communicator dials in when installer mode is left, so do this while this page is open.",
+      "listen": "Listening on **{host}:{port}** for up to four minutes. If you are in installer mode, exit now. This page advances automatically when the communicator connects.",
       "discover": "Waiting for the communicator to reconnect and authenticate, then reading zones, partitions and labels. Keep this window open. This can take up to six minutes."
     },
     "abort": {
+      "discovery_dimensions": "The communicator connected, but the panel did not report its zone and partition limits. Retry setup.",
+      "discovery_config": "The communicator connected, but Home Assistant could not read the complete panel configuration. Check installer access and retry setup. Leave the installer code empty only if you want all zone slots.",
       "discovery_auth": "Panel authentication failed. Verify the communicator access code for this integration group and retry.",
       "discovery_timeout": "Discovery timed out. Check that the communicator can reconnect and retry setup.",
       "discovery_lost": "The connection was lost during setup. Retry when the panel is available.",
