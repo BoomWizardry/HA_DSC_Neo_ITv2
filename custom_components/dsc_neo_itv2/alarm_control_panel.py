@@ -202,7 +202,9 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
             "is_alarm_in_memory": flag(part.is_alarm_in_memory, part.memory_known),
             "is_trouble": flag(part.is_trouble, part.alarm_status_received),
             "is_programming_mode": flag(part.is_programming_mode, part.alarm_status_received),
-            "is_door_chime_enabled": flag(part.is_door_chime_enabled, part.alarm_status_received),
+            "is_door_chime_enabled": flag(
+                part.is_door_chime_enabled, part.alarm_status_received or part.chime_reported,
+            ),
             "open_zone_count": None if members is None else sum(zones[z].is_open for z in members),
             "bypassed_zone_count": (
                 None if members is None else sum(zones[z].is_bypassed for z in members)

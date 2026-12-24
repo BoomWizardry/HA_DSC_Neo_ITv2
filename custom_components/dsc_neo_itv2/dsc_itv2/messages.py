@@ -1695,8 +1695,12 @@ class ModuleStatusDiagnosticStatus(_OpaqueBody):
 
 @dataclass(frozen=True)
 class ModuleStatusDoorChimeStatus(_OpaqueBody):
-    """STUB: door-chime status; opaque until verified."""
+    """One byte with partition 1 in bit 0. Preserve unknown layouts."""
     COMMAND = Command.ModuleStatus_Door_Chime_Status
+
+    def chime_mask(self) -> int | None:
+        """An empty request or an unsupported layout cannot clear chimes."""
+        return self.raw_body[0] if len(self.raw_body) == 1 else None
 
 
 # --- Partition-scoped notifications (typed: [CompactInt:Partition][byte: flags/status]) ---

@@ -666,9 +666,12 @@ class DscNeoPartitionChimeEnabled(_DscNeoPartitionSubstateBase):
     _attr_translation_key = "partition_chime"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def _state_value(self) -> bool:
+    @property
+    def is_on(self) -> bool | None:
         part = self._coordinator.partitions.get(self.partition_number)
-        return bool(part and part.is_door_chime_enabled)
+        if part is None or not (part.alarm_status_received or part.chime_reported):
+            return None
+        return part.is_door_chime_enabled
 
 
 class DscNeoPartitionProgrammingMode(_DscNeoPartitionSubstateBase):

@@ -67,6 +67,7 @@ from .dsc_itv2.messages import (
     DefaultMessage,
     ModuleControlCommandOutput,
     ModulePartitionStatus,
+    ModuleStatusDoorChimeStatus,
     ModuleStatusSystemTroubleStatusNew,
     ModuleStatusTroubleDetailNotification,
     ModuleStatusZoneAlarmStatus,
@@ -172,6 +173,7 @@ class PartitionState:
     is_walk_test: bool = False
     is_programming_mode: bool = False
     is_door_chime_enabled: bool = False
+    chime_reported: bool = False
     is_audible_bell: bool = False
     is_trouble: bool = False
     is_bypassed: bool = False
@@ -2394,6 +2396,21 @@ class DscNeoCoordinator:
                     self._apply_bypass_delta(number, active)
                 else:
                     self._confirm_bypass_report(number, active)
+            return
+        if isinstance(msg, ModuleStatusDoorChimeStatus):
+            mask = msg.chime_mask()
+            if mask is None:
+                return
+            # A chime report covers all partitions but carries no alarm flags.
+            for number, part in list(self.partitions.items()):
+                if not 1 <= number <= 8 or not self.is_partition_enabled(number):
+                    continue
+                enabled = bool(mask & (1 << (number - 1)))
+                known = part.chime_reported or part.alarm_status_received
+                if not known or part.is_door_chime_enabled != enabled:
+                    part.is_door_chime_enabled = enabled
+                    part.chime_reported = True
+                    self._send_partition_signal(number)
             return
         if isinstance(msg, ModulePartitionStatus):
             self._update_partition_status(msg)

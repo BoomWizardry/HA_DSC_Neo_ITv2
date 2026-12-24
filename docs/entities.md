@@ -77,6 +77,11 @@ The partition exposes `partition_number`, `label`, `is_ready`, `is_entry_delay`,
 `is_exit_delay`, `is_in_alarm`, `is_burglary_alarm`, `is_fire_alarm`,
 `is_fire_pre_alert`, `is_alarm_in_memory`, `is_trouble`, `is_programming_mode`
 and `is_door_chime_enabled`. Missing status bytes can leave flags unknown.
+The partition attribute `is_door_chime_enabled` and optional Door chime
+enabled sensor follow live one-byte chime maps (0x0819) and partition
+snapshots. They remain unknown until either reports the state. Chime
+updates require no additional reads and do not establish alarm status.
+
 Use `open_zone_count` and `bypassed_zone_count` for totals. They remain
 unknown until all assigned active zones report. Lists can be partial.
 
