@@ -27,6 +27,7 @@ from collections.abc import AsyncIterator, Callable
 import contextlib
 import inspect
 import logging
+import time
 from typing import Any
 
 from .session import (
@@ -49,6 +50,8 @@ return a single fixed :class:`ConnectionSettings`.
 """
 
 _READ_CHUNK = 4096
+# Two 60-second heartbeat opportunities plus scheduling margin.
+RECEIVE_TIMEOUT = 130.0
 _SENTINEL_END: object = object()
 
 
@@ -91,6 +94,10 @@ class ITv2Connection:
     def is_open(self) -> bool:
         return not self._closed.is_set()
 
+    def _silent(self) -> bool:
+        last = self._codec.last_received_at
+        return last is not None and time.monotonic() - last >= RECEIVE_TIMEOUT
+
     async def events(self) -> AsyncIterator[Any]:
         """Yield events from the codec until the connection closes.
 
@@ -109,10 +116,10 @@ class ITv2Connection:
 
         Caller must wait for :class:`Connected` before sending.
         """
-        if not self.is_open:
-            raise ConnectionError("connection is closed")
-        wire = self._codec.send_message(msg)
         async with self._write_lock:
+            if not self.is_open or self._silent():
+                raise ConnectionError("connection is closed or unresponsive")
+            wire = self._codec.send_message(msg)
             self._writer.write(wire)
             await self._writer.drain()
 
@@ -138,41 +145,60 @@ class ITv2Connection:
     async def _run_pump(self) -> None:
         """Background task: read socket -> feed codec -> flush
         BytesToSend -> enqueue other events until the connection ends."""
+        deadline = asyncio.timeout(None)
         try:
-            while True:
-                try:
-                    data = await self._reader.read(_READ_CHUNK)
-                except (ConnectionError, OSError) as exc:
-                    _LOGGER.debug("read error from %s: %s", self._peer, exc)
-                    break
-                if not data:
-                    _LOGGER.debug("EOF from %s", self._peer)
-                    break
-
-                events = self._codec.feed(data)
-                outbound = b"".join(
-                    ev.data for ev in events if isinstance(ev, BytesToSend)
-                )
-                if outbound:
-                    async with self._write_lock:
-                        try:
-                            self._writer.write(outbound)
-                            await self._writer.drain()
-                        except (ConnectionError, OSError) as exc:
-                            _LOGGER.debug("write error to %s: %s", self._peer, exc)
-                            break
-
-                terminal = False
-                for ev in events:
-                    if isinstance(ev, BytesToSend):
-                        continue
-                    await self._events.put(ev)
-                    if isinstance(ev, Closed | Failed):
-                        terminal = True
-                if terminal:
-                    break
+            async with deadline:
+                await self._pump_until_closed(deadline)
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            _LOGGER.warning("ITv2 session silent for %.0f seconds, disconnecting", RECEIVE_TIMEOUT)
+            # Do not drain queued writes or send EndSession over a stale link.
+            self._writer.transport.abort()
         finally:
             await self._teardown()
+
+    def _set_receive_deadline(self, deadline: asyncio.Timeout) -> None:
+        last = self._codec.last_received_at
+        if last is not None:
+            remaining = RECEIVE_TIMEOUT - (time.monotonic() - last)
+            deadline.reschedule(asyncio.get_running_loop().time() + remaining)
+
+    async def _pump_until_closed(self, deadline: asyncio.Timeout) -> None:
+        self._set_receive_deadline(deadline)
+        while True:
+            try:
+                data = await self._reader.read(_READ_CHUNK)
+            except (ConnectionError, OSError) as exc:
+                _LOGGER.debug("read error from %s: %s", self._peer, exc)
+                break
+            if not data:
+                _LOGGER.debug("EOF from %s", self._peer)
+                break
+
+            events = self._codec.feed(data)
+            self._set_receive_deadline(deadline)
+            outbound = b"".join(
+                ev.data for ev in events if isinstance(ev, BytesToSend)
+            )
+            if outbound:
+                async with self._write_lock:
+                    try:
+                        self._writer.write(outbound)
+                        await self._writer.drain()
+                    except (ConnectionError, OSError) as exc:
+                        _LOGGER.debug("write error to %s: %s", self._peer, exc)
+                        break
+
+            terminal = False
+            for ev in events:
+                if isinstance(ev, BytesToSend):
+                    continue
+                await self._events.put(ev)
+                if isinstance(ev, Closed | Failed):
+                    terminal = True
+            if terminal:
+                break
 
     async def _teardown(self) -> None:
         if self._closed.is_set():

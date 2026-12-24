@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
+from unittest.mock import AsyncMock, Mock, patch
 
-from dsc_itv2 import itv2_framing, messages, packet, tlink_framing
+from dsc_itv2 import itv2_framing, messages, packet, server, session, tlink_framing
 from dsc_itv2.commands import Command
 from dsc_itv2.encryption import Type1EncryptionHandler, Type2EncryptionHandler
 from dsc_itv2.session import (
@@ -376,3 +378,70 @@ def test_close_is_a_no_op_after_a_failure():
     codec.feed(FakePanel().frame(messages.ConnectionPoll()))
     assert codec.state is State.FAILED
     assert codec.close() == b""
+
+
+def test_watchdog_counts_complete_ack_only():
+    with patch.object(session, "time") as clock:
+        clock.monotonic.return_value = 10
+        codec, panel, _ = run_handshake()
+        assert codec.last_received_at == 10
+        clock.monotonic.return_value = 70
+        frame = panel.frame(messages.SimpleAck())
+        assert codec.feed(frame[:-1]) == []
+        codec.send_message(messages.ConnectionPoll())
+        assert codec.last_received_at == 10
+        assert codec.feed(frame[-1:]) == []
+        assert codec.last_received_at == 70
+
+
+def _watchdog_link(codec):
+    writer = Mock(drain=AsyncMock(), wait_closed=AsyncMock())
+    conn = server.ITv2Connection(codec, asyncio.StreamReader(), writer, ("127.0.0.1", 3072))
+    return conn, writer
+
+
+async def test_watchdog_silent_session():
+    codec, _, _ = run_handshake()
+    conn, writer = _watchdog_link(codec)
+    codec.last_received_at -= server.RECEIVE_TIMEOUT + 1
+    with pytest.raises(ConnectionError):
+        await conn.send_message(messages.ConnectionPoll())
+    writer.write.assert_not_called()
+    await asyncio.wait_for(conn._run_pump(), timeout=1)
+    writer.transport.abort.assert_called_once()
+    assert not conn.is_open
+    assert [event async for event in conn.events()] == []
+
+
+async def test_watchdog_ack_extends_deadline():
+    codec, panel, _ = run_handshake()
+    conn, writer = _watchdog_link(codec)
+    codec.last_received_at -= server.RECEIVE_TIMEOUT - 5
+    async with asyncio.timeout(None) as timer:
+        conn._set_receive_deadline(timer)
+        previous = timer.when()
+        codec.feed(panel.frame(messages.SimpleAck()))
+        conn._set_receive_deadline(timer)
+        assert timer.when() > previous + 100
+    conn._reader.feed_eof()
+    await conn._run_pump()
+    writer.transport.abort.assert_not_called()
+
+
+async def test_watchdog_pre_handshake_has_no_session_deadline():
+    conn, _ = _watchdog_link(SessionCodec(TYPE2_SETTINGS))
+    async with asyncio.timeout(None) as timer:
+        conn._set_receive_deadline(timer)
+        assert timer.when() is None
+
+
+async def test_watchdog_interrupts_blocked_ack_write():
+    codec, panel, _ = run_handshake()
+    conn, writer = _watchdog_link(codec)
+    writer.drain.side_effect = asyncio.Event().wait
+    conn._reader.feed_data(panel.frame(messages.NotificationText(message="test")))
+    with patch.object(server, "RECEIVE_TIMEOUT", 0.05):
+        await asyncio.wait_for(conn._run_pump(), timeout=2)
+    writer.drain.assert_awaited_once()
+    writer.transport.abort.assert_called_once()
+    assert not conn.is_open

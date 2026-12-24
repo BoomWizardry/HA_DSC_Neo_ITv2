@@ -409,3 +409,14 @@ Armed, incomplete and troubled partitions keep their usual cadence. Trouble,
 programming and bypass notifications invalidate quiet periods across the
 panel. Live events are processed immediately. The heartbeat, initial sync,
 reconnect and missing-data retry are unchanged.
+
+
+## Silent connection recovery
+
+After authentication, 130 seconds without a complete incoming protocol
+frame closes that session. Heartbeat acknowledgements count even though
+they generate no Home Assistant events. Partial reads and outgoing commands
+do not extend this deadline. The listener remains available while the
+communicator retries. The reconnect delay depends on the communicator.
+The next handshake starts normal state synchronization. No additional
+polls are sent. Commands already transmitted cannot be recalled.

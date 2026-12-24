@@ -22,6 +22,7 @@ import dataclasses
 from dataclasses import dataclass
 from enum import Enum, auto
 import logging
+import time
 
 from . import itv2_framing, messages, packet, tlink_framing
 from .commands import Command, name_of
@@ -142,6 +143,7 @@ class SessionCodec:
 
     def __init__(self, settings: ConnectionSettings) -> None:
         self._settings = settings
+        self.last_received_at: float | None = None
 
         # TLink layer
         self._buffer: bytes = b""
@@ -248,6 +250,9 @@ class SessionCodec:
         )
 
         self._dispatch(pkt, msg, events)
+        # Includes swallowed SimpleAck frames, never partial TCP reads or sends.
+        if self.is_ready:
+            self.last_received_at = time.monotonic()
 
     def _dispatch(self, pkt: packet.Packet, msg, events: list[Event]) -> None:
         # Step 1: panel sends OpenSession

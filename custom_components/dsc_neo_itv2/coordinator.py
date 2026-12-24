@@ -391,10 +391,8 @@ class DscNeoCoordinator:
         self.FAILURE_WINDOW: float = 60.0
         self.FAILURE_WARN_EVERY: int = 5
 
-        # Heartbeat interval: NeoHub uses 100s; the panel typically
-        # tolerates up to ~150s of silence before tearing down. We pick
-        # 60s so the worst-case detection latency for a dead link is
-        # bounded by 60s + TCP keepalive.
+        # Allow two heartbeat opportunities before the transport's
+        # independent 130-second receive deadline.
         self.HEARTBEAT_INTERVAL: float = 60.0
 
     # ---- lifecycle ----
@@ -1432,9 +1430,9 @@ class DscNeoCoordinator:
         timer. Loop exits when the connection closes or we're cancelled.
         """
         try:
-            while conn.is_open:
+            while conn.is_open and self._active_conn is conn:
                 await asyncio.sleep(self.HEARTBEAT_INTERVAL)
-                if not conn.is_open:
+                if not conn.is_open or self._active_conn is not conn:
                     return
                 try:
                     await conn.send_message(ConnectionPoll())
