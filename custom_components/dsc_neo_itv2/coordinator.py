@@ -9,7 +9,7 @@ One instance per HA config entry (one panel).
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 import contextlib
 from dataclasses import dataclass
 import datetime as _dt
@@ -657,6 +657,39 @@ class DscNeoCoordinator:
         if any(p.is_armed or p.is_exit_delay for p in self.partitions.values()):
             raise RuntimeError("armed")
 
+    @contextlib.asynccontextmanager
+    async def _read_only_session(
+        self, access_code: str, mode: ProgrammingMode,
+    ) -> AsyncIterator[tuple[ITv2Connection, list[tuple[tuple[int, ...], bytes]], list[int]]]:
+        """Keep the lock and reply captures active through programming exit."""
+        async with self._bypass_lock:
+            self._section_capture = []
+            self._response_capture = []
+            try:
+                conn = self._require_connected()
+                pause = CONFIG_SESSION_GAP - (time.monotonic() - self._last_config_exit)
+                if pause > 0:
+                    await asyncio.sleep(pause)
+                await conn.send_message(ConfigurationEnter(
+                    command_sequence=0, partition=1,
+                    programming_mode=int(mode),
+                    access_code=access_code,
+                    read_write=0,   # ReadOnlyMode: never writes
+                ))
+                try:
+                    await asyncio.sleep(0.5)
+                    yield conn, self._section_capture, self._response_capture
+                finally:
+                    if conn.is_open:
+                        await conn.send_message(ConfigurationExit(
+                            command_sequence=0, partition=1,
+                        ))
+                    self._last_config_exit = time.monotonic()
+            finally:
+                self._last_session_codes = list(self._response_capture or [])
+                self._section_capture = None
+                self._response_capture = None
+
     async def _read_sections_session(
         self,
         installer_code: str,
@@ -674,64 +707,41 @@ class DscNeoCoordinator:
         Never writes (ConfigurationEnter with read_write=0).
         """
         results: list[bytes | None] = []
-        async with self._bypass_lock:
-            self._section_capture = []
-            self._response_capture = []
-            try:
-                conn = self._require_connected()
-                loop = asyncio.get_running_loop()
-                pause = CONFIG_SESSION_GAP - (time.monotonic() - self._last_config_exit)
-                if pause > 0:
-                    await asyncio.sleep(pause)
-                await conn.send_message(ConfigurationEnter(
-                    command_sequence=0, partition=1,
-                    programming_mode=int(ProgrammingMode.InstallersProgramming),
-                    access_code=installer_code,
-                    read_write=0,   # ReadOnlyMode: never writes
-                ))
+        async with self._read_only_session(
+            installer_code, ProgrammingMode.InstallersProgramming,
+        ) as (conn, sections, codes):
+            loop = asyncio.get_running_loop()
+            for n, (address, count) in enumerate(reads):
+                if not conn.is_open:
+                    break
+                future: asyncio.Future[SectionReadResponse] = loop.create_future()
+                self._section_waiters[address] = future
                 try:
-                    await asyncio.sleep(0.5)
-                    for n, (address, count) in enumerate(reads):
-                        if not conn.is_open:
-                            break
-                        future: asyncio.Future[SectionReadResponse] = loop.create_future()
-                        self._section_waiters[address] = future
-                        try:
-                            await conn.send_message(SectionRead(
-                                command_sequence=0, section_address=address, count=count,
-                            ))
-                            try:
-                                reply = await asyncio.wait_for(future, timeout)
-                            except TimeoutError:
-                                reply = None
-                        finally:
-                            self._section_waiters.pop(address, None)
-                        data = None if reply is None else bytes(reply.section_data or b"")
-                        if (
-                            wireless_meta is not None and len(address) == 3
-                            and address[0] == 804 and 1 <= address[1] <= 128
-                            and address[2] in (1, 2, 3, 16)
-                        ):
-                            wireless_meta[address] = {
-                                "module": reply.module if reply else None,
-                                "index": reply.index if reply else None,
-                                "count": reply.count if reply else None,
-                                "length": len(data) if data is not None else None,
-                            }
-                        if data is None and n == 0:
-                            raise RuntimeError("no_answer")
-                        results.append(data or None)
+                    await conn.send_message(SectionRead(
+                        command_sequence=0, section_address=address, count=count,
+                    ))
+                    try:
+                        reply = await asyncio.wait_for(future, timeout)
+                    except TimeoutError:
+                        reply = None
                 finally:
-                    if conn.is_open:
-                        await conn.send_message(ConfigurationExit(
-                            command_sequence=0, partition=1,
-                        ))
-                    self._last_config_exit = time.monotonic()
-                return results, list(self._section_capture), list(self._response_capture)
-            finally:
-                self._last_session_codes = list(self._response_capture or [])
-                self._section_capture = None
-                self._response_capture = None
+                    self._section_waiters.pop(address, None)
+                data = None if reply is None else bytes(reply.section_data or b"")
+                if (
+                    wireless_meta is not None and len(address) == 3
+                    and address[0] == 804 and 1 <= address[1] <= 128
+                    and address[2] in (1, 2, 3, 16)
+                ):
+                    wireless_meta[address] = {
+                        "module": reply.module if reply else None,
+                        "index": reply.index if reply else None,
+                        "count": reply.count if reply else None,
+                        "length": len(data) if data is not None else None,
+                    }
+                if data is None and n == 0:
+                    raise RuntimeError("no_answer")
+                results.append(data or None)
+        return results, list(sections), list(codes)
 
     async def _config_requests_session(
         self,
@@ -757,50 +767,24 @@ class DscNeoCoordinator:
         ``RuntimeError("no_answer")`` (wrong installer code). Never writes.
         """
         results: list[Any] = []
-        async with self._bypass_lock:
-            self._section_capture = []
-            self._response_capture = []
-            try:
-                conn = self._require_connected()
-                loop = asyncio.get_running_loop()
-                pause = CONFIG_SESSION_GAP - (time.monotonic() - self._last_config_exit)
-                if pause > 0:
-                    await asyncio.sleep(pause)
-                await conn.send_message(ConfigurationEnter(
-                    command_sequence=0, partition=1,
-                    programming_mode=int(mode),
-                    access_code=installer_code,
-                    read_write=0,   # ReadOnlyMode: never writes
-                ))
-                try:
-                    await asyncio.sleep(0.5)
-                    if mode == ProgrammingMode.InstallersProgramming:
-                        await self._control_read(conn, loop.create_future(), timeout)
-                    planned = list(requests) if not callable(requests) else None
-                    while conn.is_open:
-                        if planned is not None:
-                            if len(results) >= len(planned):
-                                break
-                            request, reply_type = planned[len(results)]
-                        else:
-                            step = requests(results)
-                            if step is None:
-                                break
-                            request, reply_type = step
-                        results.append(await self._request_reply(conn, request, reply_type, timeout))
-                finally:
-                    if conn.is_open:
-                        await conn.send_message(ConfigurationExit(
-                            command_sequence=0, partition=1,
-                        ))
-                    self._last_config_exit = time.monotonic()
-                if callable(requests):
-                    return results
-                return results + [None] * (len(requests) - len(results))
-            finally:
-                self._last_session_codes = list(self._response_capture or [])
-                self._section_capture = None
-                self._response_capture = None
+        async with self._read_only_session(installer_code, mode) as (conn, _, _):
+            if mode == ProgrammingMode.InstallersProgramming:
+                await self._control_read(conn, asyncio.get_running_loop().create_future(), timeout)
+            planned = list(requests) if not callable(requests) else None
+            while conn.is_open:
+                if planned is not None:
+                    if len(results) >= len(planned):
+                        break
+                    request, reply_type = planned[len(results)]
+                else:
+                    step = requests(results)
+                    if step is None:
+                        break
+                    request, reply_type = step
+                results.append(await self._request_reply(conn, request, reply_type, timeout))
+        if callable(requests):
+            return results
+        return results + [None] * (len(requests) - len(results))
 
     async def _request_reply(
         self, conn: ITv2Connection, request: Any, reply_type: type, timeout: float,

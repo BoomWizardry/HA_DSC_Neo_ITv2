@@ -262,6 +262,48 @@ async def test_read_sections_puts_a_control_read_first(coordinator):
     assert data == [None, bytes([30, 45, 120, 10])]
 
 
+@pytest.mark.parametrize("kind", ["sections", "config"])
+@pytest.mark.parametrize("failure", ["enter", "exit", "cancel", "disconnect"])
+async def test_read_session_cleanup(coordinator, kind, failure):
+    coord, connection = coordinator
+    send = connection.send_message.side_effect
+
+    async def interrupt(message):
+        assert coord._bypass_lock.locked()
+        if failure == "enter" and isinstance(message, ConfigurationEnter):
+            raise ConnectionError("enter")
+        if failure == "exit" and isinstance(message, ConfigurationExit):
+            raise ConnectionError("exit")
+        if isinstance(message, SectionRead):
+            if failure == "cancel":
+                raise asyncio.CancelledError
+            if failure == "disconnect":
+                connection.is_open = False
+        await send(message)
+
+    connection.send_message.side_effect = interrupt
+    if kind == "sections":
+        read = coord.async_read_sections("5555", [((1, 6), 1)], timeout=0.2)
+    else:
+        read = coord.async_read_config("5555", [], timeout=0.2)
+
+    if failure == "disconnect":
+        assert await read == ([None] if kind == "sections" else [])
+    elif failure == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            await read
+    else:
+        with pytest.raises(ConnectionError, match=failure):
+            await read
+
+    exits = [m for m in _sent(connection) if isinstance(m, ConfigurationExit)]
+    assert len(exits) == (1 if failure in ("cancel", "exit") else 0)
+    assert coord._section_capture is None
+    assert coord._response_capture is None
+    assert not coord._section_waiters
+    assert not coord._bypass_lock.locked()
+
+
 # --- Configuration requests (users, schedules): read-only session -------------
 
 
