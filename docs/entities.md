@@ -228,6 +228,16 @@ The integration uses the stored user PIN if available. The switch reflects
 the bypass flag reported by the panel. Sending a request alone does not
 confirm a change.
 
+The integration listens for bypass reports before sending a write. It
+uses individual reports and recognized 128-zone bypass maps. A disarm
+without a map, an unresolved partition mismatch, or an unconfirmed
+write can trigger a delayed zone read. Startup sync and periodic
+partition checks remain enabled.
+
+Recognized zone trouble notifications update tamper and low battery
+independently. They do not establish the system trouble bitmap or
+replace a complete zone record. Other trouble layouts remain unmapped.
+
 ## `button`
 
 ### Command outputs

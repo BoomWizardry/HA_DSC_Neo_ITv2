@@ -68,7 +68,9 @@ from .dsc_itv2.messages import (
     ModuleControlCommandOutput,
     ModulePartitionStatus,
     ModuleStatusSystemTroubleStatusNew,
+    ModuleStatusTroubleDetailNotification,
     ModuleStatusZoneAlarmStatus,
+    ModuleStatusZoneBypassStatus,
     ModuleZoneStatus,
     MultipleMessagePacket,
     NotificationArmDisarm,
@@ -351,6 +353,8 @@ class DscNeoCoordinator:
         self._coverage_ms: int | None = None
         self._tasks: set[asyncio.Task] = set()
         self._zone_refresh_task: asyncio.Task | None = None
+        self._bypass_checks: set[int] = set()
+        self._disarm_checks: set[int] = set()
         self._stop_event_unsub = None
         # Persistent storage for installer-mode-derived data.
         self._store: PanelConfigStore = PanelConfigStore(hass, entry_id)
@@ -501,32 +505,32 @@ class DscNeoCoordinator:
                 ):
                     raise RuntimeError("Zone or partition state changed")
             conn = self._require_connected()
-            entered = False
-            try:
-                await conn.send_message(ConfigurationEnter(
-                    command_sequence=0, partition=partition,
-                    programming_mode=int(ProgrammingMode.UserBypassProgramming),
-                    access_code=pin,
-                    read_write=1,   # ReadWrite
-                ))
-                entered = True
-                await asyncio.sleep(0.5)
-                await conn.send_message(SingleZoneBypassWrite(
-                    command_sequence=0, partition=partition,
-                    zone_number=zone, bypass_state=1 if bypass else 0,
-                ))
-                await asyncio.sleep(0.5)
-            finally:
-                if entered and conn.is_open:
-                    await conn.send_message(ConfigurationExit(
-                        command_sequence=0, partition=partition,
-                    ))
-            # Keep the menu lock through confirmation. A prior cached value
-            # or an ordinary open/close update cannot confirm a bypass.
             confirmed = asyncio.Event()
-            self._bypass_confirmation = (zone, bypass, confirmed)
             try:
-                self._schedule_zone_status_refresh("bypass write")
+                entered = False
+                try:
+                    await conn.send_message(ConfigurationEnter(
+                        command_sequence=0, partition=partition,
+                        programming_mode=int(ProgrammingMode.UserBypassProgramming),
+                        access_code=pin,
+                        read_write=1,   # ReadWrite
+                    ))
+                    entered = True
+                    await asyncio.sleep(0.5)
+                    # The panel may reply before the write returns or the menu exits.
+                    self._bypass_confirmation = (zone, bypass, confirmed)
+                    await conn.send_message(SingleZoneBypassWrite(
+                        command_sequence=0, partition=partition,
+                        zone_number=zone, bypass_state=1 if bypass else 0,
+                    ))
+                    await asyncio.sleep(0.5)
+                finally:
+                    if entered and conn.is_open:
+                        await conn.send_message(ConfigurationExit(
+                            command_sequence=0, partition=partition,
+                        ))
+                if not confirmed.is_set():
+                    self._schedule_zone_status_refresh("bypass write")
                 try:
                     async with asyncio.timeout(BYPASS_CONFIRM_TIMEOUT):
                         await confirmed.wait()
@@ -878,16 +882,33 @@ class DscNeoCoordinator:
         results = results[1:]
         return results + [None] * (len(reads) - len(results))
 
+    def _bypass_mismatch(self, number: int) -> bool:
+        members = self.zone_count_members(number)
+        part = self.partitions.get(number)
+        return members is None or part is None or (
+            any(self.zones[z].is_bypassed for z in members) != part.is_bypassed
+        )
+
+    def _check_partition_bypass(self, number: int, *, disarmed: bool = False) -> None:
+        if disarmed:
+            self._disarm_checks.add(number)
+        elif self._bypass_mismatch(number):
+            self._bypass_checks.add(number)
+        else:
+            return
+        self._schedule_zone_status_refresh("disarmed" if disarmed else "partition bypass changed")
+
+    def _apply_bypass_delta(self, number: int, active: bool) -> None:
+        zone = self._touch_zone(number)
+        zone.is_bypassed = active
+        mask = int(ZoneStatusFlags.Bypass)
+        zone.raw_status = (zone.raw_status & ~mask) | (mask if active else 0)
+        self._confirm_bypass_report(number, active)
+        self._send_zone_signal(number)
+
     @callback
     def _schedule_zone_status_refresh(self, reason: str) -> None:
-        """Re-read zone status from the panel shortly (debounced).
-
-        The panel clears zone bypasses itself when the partition disarms
-        but sends no per-zone update, so a zone stayed "bypassed" in HA
-        until the next reconnect. The partition's own bypass flag and the
-        disarm are pushed, so they trigger a fresh ModuleZoneStatus read,
-        the same request the initial-state pull makes.
-        """
+        """Coalesce recovery reads and allow a late push to satisfy them."""
         if self._zone_refresh_task is not None and not self._zone_refresh_task.done():
             return
         self._zone_refresh_task = self._spawn(
@@ -896,9 +917,17 @@ class DscNeoCoordinator:
         )
 
     async def _async_refresh_zone_status(self, reason: str) -> None:
-        await asyncio.sleep(ZONE_REFRESH_DELAY)
         conn = self._active_conn
-        if conn is None or not conn.is_open:
+        await asyncio.sleep(ZONE_REFRESH_DELAY)
+        checks, self._bypass_checks = self._bypass_checks, set()
+        disarms, self._disarm_checks = self._disarm_checks, set()
+        self._zone_refresh_task = None
+        if conn is None or conn is not self._active_conn or not conn.is_open:
+            return
+        pending = self._bypass_confirmation
+        if not (pending and not pending[2].is_set()) and not disarms and not any(
+            self._bypass_mismatch(number) for number in checks
+        ):
             return
         max_zones = self.max_zones or 128
         _LOGGER.debug("Re-reading zone status 1..%d (%s)", max_zones, reason)
@@ -2136,6 +2165,8 @@ class DscNeoCoordinator:
             # that's loaded from cache and survives reconnects.
             self.zones.clear()
             self._zone_snapshots.clear()
+            self._disarm_checks.clear()
+            self._bypass_checks.clear()
             self.partitions.clear()
             self.max_zones = 0
             self.max_partitions = 0
@@ -2259,11 +2290,24 @@ class DscNeoCoordinator:
                 })
             return
         if isinstance(msg, SingleZoneBypassStatus):
-            zone = self._touch_zone(msg.zone_number)
-            zone.is_bypassed = bool(msg.bypass_status)
-            if msg.bypass_status in (0, 1):
-                self._confirm_bypass_report(zone.number, zone.is_bypassed)
-            self._send_zone_signal(zone.number)
+            if msg.bypass_status in (0, 1) and 1 <= msg.zone_number <= (self.max_zones or 128):
+                self._apply_bypass_delta(msg.zone_number, bool(msg.bypass_status))
+            return
+        if isinstance(msg, ModuleStatusZoneBypassStatus):
+            mask = msg.bypass_mask()
+            if mask is None:
+                _LOGGER.debug("Unmapped bypass bitmap (%d bytes)", len(msg.raw_body))
+                return
+            self._disarm_checks.clear()
+            # Do not create phantom zones or mark partial data as a full snapshot.
+            for number, zone in list(self.zones.items()):
+                if not 1 <= number <= min(self.max_zones or 128, 128):
+                    continue
+                active = bool(mask & (1 << (number - 1)))
+                if zone.is_bypassed != active or bool(zone.raw_status & ZoneStatusFlags.Bypass) != active:
+                    self._apply_bypass_delta(number, active)
+                else:
+                    self._confirm_bypass_report(number, active)
             return
         if isinstance(msg, ModulePartitionStatus):
             self._update_partition_status(msg)
@@ -2279,13 +2323,35 @@ class DscNeoCoordinator:
             part = self._touch_partition(msg.partition)
             part.is_trouble = bool(msg.value)
             self._send_partition_signal(part.number); return
+        if isinstance(msg, ModuleStatusTroubleDetailNotification):
+            detail = msg.zone_detail()
+            if detail is None:
+                _LOGGER.debug("Unmapped trouble detail (%d bytes)", len(msg.raw_body))
+                return
+            number, kind, active = detail
+            zone = self.zones.get(number)
+            if zone is None or not self.is_zone_enabled(number):
+                return
+            # A delta is neither a complete snapshot nor a system trouble bitmap.
+            if kind == 1:
+                zone.is_tamper = active
+                mask = int(ZoneStatusFlags.Tamper)
+            elif kind == 3:
+                zone.is_low_battery = active
+                mask = int(ZoneStatusFlags.LowBattery)
+            else:
+                return
+            zone.raw_status = (zone.raw_status & ~mask) | (mask if active else 0)
+            self._send_zone_signal(number)
+            return
         if isinstance(msg, ModuleStatusSystemTroubleStatusNew):
             self._update_system_trouble(msg); return
         if isinstance(msg, NotificationPartitionBypassStatus):
             part = self._touch_partition(msg.partition)
-            if part.is_bypassed != bool(msg.value):
-                self._schedule_zone_status_refresh("partition bypass changed")
+            changed = part.is_bypassed != bool(msg.value)
             part.is_bypassed = bool(msg.value)
+            if changed:
+                self._check_partition_bypass(part.number)
             self._send_partition_signal(part.number); return
         if isinstance(msg, NotificationPartitionAlarmMemory):
             part = self._touch_partition(msg.partition)
@@ -2529,6 +2595,8 @@ class DscNeoCoordinator:
         part.last_user_id = msg.user_id
         if msg.arm_mode == int(ArmingMode.Disarm):
             self._end_provisional_exit(msg.partition)
+            if part.is_armed or part.is_bypassed:
+                self._check_partition_bypass(part.number, disarmed=True)
             part.is_armed = False
             part.arm_state_received = True
             _LOGGER.debug("DSC sync disarm event p=%d", msg.partition)
@@ -2680,11 +2748,9 @@ class DscNeoCoordinator:
             part.raw_status3 = s3
             part.is_fire_pre_alert = bool(s3 & 0x01)
 
-        # Disarming clears zone bypasses on the panel without a per-zone push.
         if (old_armed and not part.is_armed) or part.is_bypassed != old_bypassed:
-            self._schedule_zone_status_refresh(
-                "disarmed" if old_armed and not part.is_armed
-                else "partition bypass changed"
+            self._check_partition_bypass(
+                part.number, disarmed=old_armed and not part.is_armed,
             )
 
         self._recompute_alarm(part)

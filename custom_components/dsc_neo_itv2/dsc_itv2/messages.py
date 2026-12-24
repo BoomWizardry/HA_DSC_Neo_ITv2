@@ -1648,14 +1648,31 @@ def decode_module_status_system_trouble_status_new(
 
 @dataclass(frozen=True)
 class ModuleStatusTroubleDetailNotification(_OpaqueBody):
-    """STUB: body shape needs real-panel verification."""
+    """Preserve the original body, including unsupported detail layouts."""
     COMMAND = Command.ModuleStatus_Trouble_Detail_Notification
+
+    def zone_detail(self) -> tuple[int, int, bool] | None:
+        """Return zone, detail kind and active flag for observed HS2064 layouts."""
+        body = self.raw_body
+        if len(body) != 7 or body[:3] != b"\x01\x01\x01" or body[4] != 1:
+            return None
+        kind, number, state = body[3], body[5], body[6]
+        if kind not in (1, 3) or not 1 <= number <= 128 or state not in (0, 1):
+            return None
+        return number, kind, bool(state)
+
 
 
 @dataclass(frozen=True)
 class ModuleStatusZoneBypassStatus(_OpaqueBody):
-    """STUB: multi-zone bypass status; differs from SingleZoneBypassStatus."""
+    """Panel-wide bypass map observed alongside disarm on TL280 5.63."""
     COMMAND = Command.ModuleStatus_Zone_Bypass_Status
+
+    def bypass_mask(self) -> int | None:
+        """Accept only the captured header and complete 128-bit map."""
+        if len(self.raw_body) != 18 or self.raw_body[:2] != b"\x01\x00":
+            return None
+        return int.from_bytes(self.raw_body[2:], "little")
 
 
 @dataclass(frozen=True)
