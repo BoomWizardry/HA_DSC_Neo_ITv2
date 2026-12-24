@@ -125,6 +125,7 @@ CONFIG_RETRY_PAUSE = 2.0
 # Seconds to wait before re-reading zone status after a disarm, a partition
 # bypass change or a bypass write, so the panel has applied the change.
 ZONE_REFRESH_DELAY = 3.0
+PRE_DISARM_MAP_WINDOW = 0.25
 BYPASS_CONFIRM_TIMEOUT = 8.0
 BYPASS_PHASE_TIMEOUT = 0.5
 
@@ -363,6 +364,7 @@ class DscNeoCoordinator:
         self._timing_attempt = 0
         self._bypass_menu_wait: tuple[ITv2Connection, int, int, asyncio.Event] | None = None
         self._bypass_checks: set[int] = set()
+        self._clear_map_at: float | None = None
         self._disarm_checks: set[int] = set()
         self._stop_event_unsub = None
         # Persistent storage for installer-mode-derived data.
@@ -975,6 +977,11 @@ class DscNeoCoordinator:
 
     def _check_partition_bypass(self, number: int, *, disarmed: bool = False) -> None:
         if disarmed:
+            # A full all-clear can precede disarm in the same or adjacent frame.
+            # Consume it once. Outstanding writes and mismatches have their own checks.
+            cleared, self._clear_map_at = self._clear_map_at, None
+            if cleared is not None and time.monotonic() - cleared <= PRE_DISARM_MAP_WINDOW:
+                return
             self._disarm_checks.add(number)
         elif self._bypass_mismatch(number):
             self._bypass_checks.add(number)
@@ -2252,6 +2259,7 @@ class DscNeoCoordinator:
             self._zone_snapshots.clear()
             self.trouble = TroubleState()
             self._timing_start = None
+            self._clear_map_at = None
             self._disarm_checks.clear()
             self._bypass_checks.clear()
             self.partitions.clear()
@@ -2357,6 +2365,7 @@ class DscNeoCoordinator:
             )
             return
         if isinstance(msg, ModuleZoneStatus):
+            self._clear_map_at = None
             self._update_zones(msg)
             self._record_coverage()
             return
@@ -2379,11 +2388,13 @@ class DscNeoCoordinator:
                 })
             return
         if isinstance(msg, SingleZoneBypassStatus):
+            self._clear_map_at = None
             if msg.bypass_status in (0, 1) and 1 <= msg.zone_number <= (self.max_zones or 128):
                 self._apply_bypass_delta(msg.zone_number, bool(msg.bypass_status))
             return
         if isinstance(msg, ModuleStatusZoneBypassStatus):
             mask = msg.bypass_mask()
+            self._clear_map_at = time.monotonic() if mask == 0 else None
             if mask is None:
                 _LOGGER.debug("Unmapped bypass bitmap (%d bytes)", len(msg.raw_body))
                 return
@@ -2476,7 +2487,10 @@ class DscNeoCoordinator:
             self._send_partition_signal(part.number); return
         if isinstance(msg, NotificationEntryDelay):
             part = self._touch_partition(msg.partition)
-            part.is_entry_delay = bool(msg.delay_flags & 0x80)
+            # TL280 5.63 sends 0x01 with a positive duration on entry.
+            part.is_entry_delay = bool(msg.delay_flags & 0x80) or (
+                msg.delay_flags == 0x01 and msg.duration_in_seconds > 0
+            )
             part.entry_delay_seconds = msg.duration_in_seconds
             self._send_partition_signal(part.number); return
         if isinstance(msg, NotificationLabelText):
@@ -2730,6 +2744,7 @@ class DscNeoCoordinator:
                 "method": msg.method,
             })
         else:
+            self._clear_map_at = None
             if not part.is_armed and not part.is_exit_delay:
                 self._start_provisional_exit(part)
             part.is_armed = True

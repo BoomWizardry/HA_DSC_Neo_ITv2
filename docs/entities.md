@@ -252,7 +252,12 @@ The integration listens for bypass reports before sending a write. It
 uses individual reports and recognized 128-zone bypass maps. A disarm
 without a map, an unresolved partition mismatch, or an unconfirmed
 write can trigger a delayed zone read. Startup sync and periodic
-partition checks remain enabled.
+partition checks remain enabled. A complete all-clear bypass map can
+also satisfy the next disarm within 250 ms when it arrives first.
+An intervening zone snapshot, bypass update or arming invalidates it.
+
+On TL280 5.63, an entry delay with flags `0x01` and a positive duration
+sets the partition to pending. Disarming clears the delay.
 
 Recognized zone trouble notifications update tamper and low battery
 independently. They do not establish the system trouble bitmap or

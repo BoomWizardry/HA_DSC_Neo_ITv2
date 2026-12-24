@@ -13,6 +13,7 @@ from custom_components.dsc_neo_itv2.dsc_itv2.messages import (
     NotificationArmDisarm,
     SingleZoneBypassWrite,
     decode_message,
+    decode_multiple_message_packet,
 )
 from custom_components.dsc_neo_itv2.dsc_itv2.session import Notification
 
@@ -89,3 +90,44 @@ async def test_late_zone_report_resolves_mismatch(hass, monkeypatch):
     _receive(coord, decode_message(0x0820, bytes.fromhex("011e00")))
     await hass.async_block_till_done(wait_background_tasks=True)
     conn.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+async def test_entry_delay_from_lounge(hass, bundled):
+    coord, _ = _panel(hass)
+    msg = (
+        decode_multiple_message_packet(bytes.fromhex("0702310102010114050210011e01"))
+        if bundled else decode_message(0x0231, bytes.fromhex("0102010114"))
+    )
+    _receive(coord, msg)
+    part = coord.partitions[2]
+    assert part.is_entry_delay and part.entry_delay_seconds == 20
+    with patch.object(coord, "_schedule_zone_status_refresh"):
+        _receive(coord, NotificationArmDisarm(2, 0, 2, 1))
+    assert not part.is_entry_delay and part.entry_delay_seconds == 0
+    _receive(coord, decode_message(0x0231, bytes.fromhex("0102010100")))
+    assert not part.is_entry_delay
+
+
+@pytest.mark.parametrize("order", ["bundled", "adjacent", "expired", "delta", "incomplete"])
+async def test_clear_map_before_disarm(hass, monkeypatch, order):
+    monkeypatch.setattr(coord_mod, "ZONE_REFRESH_DELAY", 0)
+    coord, conn = _panel(hass)
+    body = b"\x01" + bytes(17)
+    if order == "bundled":
+        _receive(coord, decode_multiple_message_packet(
+            b"\x14\x08\x13" + body + bytes.fromhex("05023901020109023201020002020001")
+        ))
+    else:
+        _receive(coord, decode_message(0x0813, body))
+        if order == "expired":
+            coord._clear_map_at -= 1
+        elif order == "delta":
+            _receive(coord, decode_message(0x0820, bytes.fromhex("011e01")))
+        elif order == "incomplete":
+            _receive(coord, decode_message(0x0813, body[:-1]))
+        _receive(coord, NotificationArmDisarm(2, 0, 2, 1))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not coord.partitions[2].is_armed
+    assert coord._clear_map_at is None
+    assert conn.send_message.await_count == int(order not in ("bundled", "adjacent"))
