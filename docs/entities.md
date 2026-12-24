@@ -1,8 +1,29 @@
 # Entity reference
 
-All entities attach to a single device: **DSC Neo `<integration-id>`**
-(identifiers `{(dsc_neo_itv2, <entry_id>)}`, manufacturer `DSC`, model `Neo`,
-`sw_version` = communicator firmware).
+One DSC Neo device represents each panel. Its global entities include
+connectivity, system trouble, firmware and configuration reload.
+
+Each exposed zone and enabled partition has a separate device linked to
+its panel. A shared zone appears once. Assign the zone to its physical
+room in Home Assistant. Its optional bypass switch follows that device.
+The zone model shows the wireless family when recognized, otherwise
+`Alarm zone`. A slot is identified by its number within the panel, so
+replacing the detector in that slot retains its device identity.
+
+Partition devices use the panel label, for example `DSC Neo · Maison`.
+They group the alarm control, counts, status sensors and command outputs.
+The primary entity inherits the device name. A Home Assistant device name
+override takes precedence over the panel label.
+
+### Upgrade checks
+
+Existing entity unique IDs remain unchanged. Review device-based
+automations and area assignments because entities now belong to child
+devices. The panel's area is not automatically copied to every sensor.
+Existing enabled and disabled preferences should remain intact. Newly
+registered controls use numbered IDs such as
+`alarm_control_panel.dsc_neo_partition_01`. Home Assistant resolves naming
+collisions. Use the actual registered entity ID for dashboards.
 
 Every entity sets `_attr_has_entity_name = True` and `should_poll = False`;
 state arrives via dispatcher signals from the coordinator, never by polling.
@@ -142,8 +163,8 @@ Attributes: `group_id`, `group_label`, `bitmap`, `bits_set`.
 
 ### Partition sub-states
 
-Eleven per partition. Unique id `{entry_id}_partition_{n}_{kind}`; name is the
-label alone for partition 1 and `<label> (partition n)` otherwise.
+Eleven per partition. Unique ID `{entry_id}_partition_{n}_{kind}`. The device
+name supplies the partition label.
 
 | Kind | Device class | Category |
 |---|---|---|
@@ -193,7 +214,7 @@ One per enabled zone that is neither a keyswitch nor a 24-hour zone
 | Unique id | `{entry_id}_zone_{n}_bypass` |
 | Translation key | `zone_bypass` |
 | Category | config |
-| Name | `<zone label> bypass`, or `Zone <n> bypass` |
+| Name | Bypass (on the zone device) |
 | `is_on` | zone is currently bypassed |
 
 Attributes: `zone_number`, `label`.

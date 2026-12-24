@@ -39,6 +39,7 @@ from .const import (
     SIGNAL_ZONES_CHANGED,
 )
 from .coordinator import DscNeoCoordinator
+from .devices import partition_device
 from .entity import DscNeoEntity
 from .zone_definitions import is_fire_zone
 
@@ -190,15 +191,9 @@ class _PartitionSensorBase(DscNeoEntity, SensorEntity):
         self._attr_unique_id = (
             f"{entry.entry_id}_partition_{partition_number}_{self._kind}"
         )
-        # Named here rather than through ``strings.json`` because the
-        # partition suffix is only wanted on multi-partition systems,
-        # which a static translation cannot express. ``_attr_name``
-        # takes precedence over the translation key, which stays set so
-        # ``icons.json`` still applies.
-        self._attr_name = (
-            self._label if partition_number == 1
-            else f"{self._label} (partition {partition_number})"
-        )
+        self._attr_device_info = partition_device(coordinator, entry.entry_id, partition_number)
+        self._attr_name = self._label
+        self.entity_id = f"sensor.dsc_neo_partition_{partition_number:02d}_{self._kind}"
 
     def _signals(self):
         return (

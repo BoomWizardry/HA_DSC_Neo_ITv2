@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -50,6 +51,7 @@ from .const import (
     SIGNAL_ZONE_UPDATE,
     SIGNAL_ZONES_CHANGED,
 )
+from .devices import partition_device, refresh_child, zone_device
 from .dsc_itv2.commands import Command
 from .dsc_itv2.enums import ArmingMode, ProgrammingMode, ZoneStatusFlags
 from .dsc_itv2.messages import (
@@ -1136,14 +1138,16 @@ class DscNeoCoordinator:
             return True
         return self.zone_definitions.get(zone_no, 0) != 0
 
+    @callback
+    def async_register_parent(self) -> None:
+        """Make via_device resolvable even if a child platform loads first."""
+        dr.async_get(self.hass).async_get_or_create(
+            config_entry_id=self.entry_id, **self.panel_device_info,
+        )
+
     @property
     def panel_device_info(self) -> DeviceInfo:
-        """Single source of truth for the HA device-registry entry.
-
-        Every entity in this integration must use this so they all
-        cluster under one device card in the UI rather than appearing
-        as N separate devices.
-        """
+        """Parent for global entities and the zone and partition devices."""
         # A fixed name: entity ids are derived from the device name, so a
         # name that gained the Integration ID once the panel connected put
         # the ID into every entity id (B8). The ID stays visible as the
@@ -1879,6 +1883,9 @@ class DscNeoCoordinator:
             # Drop entities for any zone/partition that was previously enabled
             # but is now disabled in the freshly-read panel config.
             self.async_prune_stale_entities()
+            for zone_no, definition in self.zone_definitions.items():
+                if definition:
+                    refresh_child(self, zone_device(self, self.entry_id, zone_no))
             # Wake any already-existing entities so their `available`
             # property re-evaluates against the freshly-loaded enable
             # bitmap. Without this, entities for newly-disabled zones
@@ -2779,17 +2786,23 @@ class DscNeoCoordinator:
                 break
             label_str = clean_label(label)
             if msg.collection == 0xD1:    # Zone
-                changed |= self.zone_labels.get(number) != label_str
+                renamed = self.zone_labels.get(number) != label_str
+                changed |= renamed
                 self.zone_labels[number] = label_str
                 if number in self.zones:
                     self.zones[number].label = label_str
                     self._send_zone_signal(number)
+                if renamed:
+                    refresh_child(self, zone_device(self, self.entry_id, number))
             elif msg.collection == 0xD3:  # Partition
-                changed |= self.partition_labels.get(number) != label_str
+                renamed = self.partition_labels.get(number) != label_str
+                changed |= renamed
                 self.partition_labels[number] = label_str
                 if number in self.partitions:
                     self.partitions[number].label = label_str
                     self._send_partition_signal(number)
+                if renamed:
+                    refresh_child(self, partition_device(self, self.entry_id, number))
             elif msg.collection == 0xD9:  # User (DSC Panel page, Users tab)
                 self.user_labels[number] = label_str
         if changed and self.has_panel_config:

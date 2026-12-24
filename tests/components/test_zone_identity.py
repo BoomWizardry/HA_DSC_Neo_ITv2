@@ -7,6 +7,7 @@ import pytest
 
 from custom_components.dsc_neo_itv2.binary_sensor import DscNeoZoneEntity, _resolve_device_class
 from custom_components.dsc_neo_itv2.coordinator import ZoneState
+from custom_components.dsc_neo_itv2.devices import zone_device
 from custom_components.dsc_neo_itv2.zone_definitions import ZoneDefinition
 
 
@@ -27,7 +28,7 @@ def zone_entity():
     coordinator = SimpleNamespace(
         has_zone_snapshot=lambda number: False,
         zones={12: ZoneState(number=12, label="Front door")},
-        zone_definitions={12: 1}, wireless_prefixes={}, panel_device_info={},
+        zone_definitions={12: 1}, zone_labels={}, wireless_prefixes={}, panel_device_info={},
     )
     entity = DscNeoZoneEntity(coordinator, SimpleNamespace(entry_id="panel"), 12)
     return entity, coordinator
@@ -36,9 +37,10 @@ def zone_entity():
 @pytest.mark.parametrize("label", ["Smoke", "Garage door", "Motion", "Détecteur", None])
 def test_rename_only_changes_display_name(zone_entity, label):
     entity, coordinator = zone_entity
-    assert entity.name == "Front door"
+    assert entity.device_info["name"] == "Front door"
+    assert entity.name is None
     coordinator.zones[12].label = label
-    assert entity.name == (label or "Zone 12")
+    assert zone_device(coordinator, "panel", 12)["name"] == (label or "Zone 12")
     assert entity.extra_state_attributes["label"] == label
     assert entity.unique_id == "panel_zone_12"
     assert entity.entity_id == "binary_sensor.dsc_neo_zone_012"

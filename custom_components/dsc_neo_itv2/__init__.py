@@ -139,6 +139,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> bo
         _LOGGER.error("Failed to bind ITv2 listener: %s", exc)
         return False
 
+    # Register the parent before HA starts the child platforms concurrently.
+    coordinator.async_register_parent()
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
 

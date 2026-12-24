@@ -2,8 +2,7 @@
 
 Every entity in this integration follows a small set of patterns:
 
-  * Use ``coordinator.panel_device_info`` so they cluster under one
-    HA device card.
+  * Use the panel device by default. Partition sensors override it.
   * Subscribe to one or more dispatcher signals to re-render on state
     change without polling.
   * Become unavailable when the panel is disconnected (except for

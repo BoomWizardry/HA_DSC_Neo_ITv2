@@ -30,6 +30,7 @@ from .const import (
     STAY_ARMING_NO_ENTRY_DELAY,
 )
 from .coordinator import DscNeoCoordinator
+from .devices import partition_device
 from .dsc_itv2.enums import ArmingMode
 
 _LOGGER = logging.getLogger(__name__)
@@ -107,7 +108,8 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
         self._entry = entry
         self.partition_number = partition_number
         self._attr_unique_id = f"{entry.entry_id}_partition_{partition_number}"
-        self._attr_device_info = coordinator.panel_device_info
+        self._attr_device_info = partition_device(coordinator, entry.entry_id, partition_number)
+        self.entity_id = f"alarm_control_panel.dsc_neo_partition_{partition_number:02d}"
         # Stored PIN: pin_use says which actions it does without a code
         # ("both" = arm and disarm, the default; "disarm_only"; "arm_only";
         # "none"). An action it doesn't cover needs a code typed in HA.
@@ -127,10 +129,7 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
             else ArmingMode.StayArm
         )
 
-    @property
-    def name(self) -> str:
-        part = self._coordinator.partitions.get(self.partition_number)
-        return (part.label if part and part.label else f"Partition {self.partition_number}")
+    _attr_name = None
 
     @property
     def alarm_state(self) -> AlarmControlPanelState | None:

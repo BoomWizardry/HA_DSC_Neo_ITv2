@@ -12,7 +12,7 @@ from custom_components.dsc_neo_itv2.switch import DscNeoZoneBypassSwitch
 @pytest.fixture
 def coordinator():
     return SimpleNamespace(
-        panel_device_info={},
+        zones={}, zone_labels={}, wireless_prefixes={},
         zone_partition_assignment={1: [12], 2: [30], 3: [20, 21], 4: [40]},
         is_partition_enabled=lambda number: number != 5,
         async_bypass_zone=AsyncMock(),

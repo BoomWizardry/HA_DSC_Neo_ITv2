@@ -23,6 +23,7 @@ from .const import (
     SIGNAL_ZONE_UPDATE,
 )
 from .coordinator import DscNeoCoordinator
+from .devices import partition_device, zone_device
 from .dsc_itv2.enums import ZoneStatusFlags
 from .dsc_itv2.messages import TROUBLE_GROUP_LABELS
 from .wireless_profiles import profile_from_dls_prefix
@@ -147,14 +148,10 @@ class DscNeoZoneEntity(BinarySensorEntity):
         self._attr_unique_id = f"{entry.entry_id}_zone_{zone_number}"
         # First-registration suggestion. HA keeps the registered ID for this unique ID.
         self.entity_id = f"binary_sensor.dsc_neo_zone_{zone_number:03d}"
-        self._attr_device_info = coordinator.panel_device_info
+        self._attr_device_info = zone_device(coordinator, entry.entry_id, zone_number)
 
-    @property
-    def name(self) -> str:
-        zone = self._coordinator.zones.get(self.zone_number)
-        if zone and zone.label:
-            return zone.label
-        return f"Zone {self.zone_number}"
+    # The primary entity inherits the device name, including any HA override.
+    _attr_name = None
 
     @property
     def device_class(self) -> BinarySensorDeviceClass | None:
@@ -411,16 +408,9 @@ class _DscNeoPartitionSubstateBase(BinarySensorEntity):
         self._attr_unique_id = (
             f"{entry.entry_id}_partition_{partition_number}_{self._kind}"
         )
-        self._attr_device_info = coordinator.panel_device_info
-        # Named here rather than through ``strings.json`` because the
-        # partition suffix is only wanted on multi-partition systems,
-        # which a static translation cannot express. ``_attr_name``
-        # takes precedence over the translation key, which stays set so
-        # ``icons.json`` still applies.
-        self._attr_name = (
-            self._label if partition_number == 1
-            else f"{self._label} (partition {partition_number})"
-        )
+        self._attr_device_info = partition_device(coordinator, entry.entry_id, partition_number)
+        self._attr_name = self._label
+        self.entity_id = f"binary_sensor.dsc_neo_partition_{partition_number:02d}_{self._kind}"
 
     @property
     def available(self) -> bool:

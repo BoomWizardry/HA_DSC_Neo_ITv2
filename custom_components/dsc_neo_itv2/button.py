@@ -34,6 +34,7 @@ from .const import (
     SIGNAL_CONNECTION_UPDATE,
 )
 from .coordinator import DscNeoCoordinator
+from .devices import partition_device
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -161,7 +162,8 @@ class _PartitionedCommandOutputButton(ButtonEntity):
         self._entry = entry
         self._partition_number = partition_number
         self._output_number = output_number
-        self._attr_device_info = coordinator.panel_device_info
+        self._attr_device_info = partition_device(coordinator, entry.entry_id, partition_number)
+        self.entity_id = f"button.dsc_neo_partition_{partition_number:02d}_command_output_{output_number}"
 
     @property
     def available(self) -> bool:
@@ -246,10 +248,7 @@ class DscNeoCommandOutputButton(_PartitionedCommandOutputButton):
             self._attr_translation_key = "command_output"
             self._matches = []
 
-        self._attr_name = (
-            base if partition_number == 1
-            else f"{base} (partition {partition_number})"
-        )
+        self._attr_name = base
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

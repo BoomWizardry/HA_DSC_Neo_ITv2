@@ -34,6 +34,7 @@ from .const import (
     SIGNAL_ZONE_UPDATE,
 )
 from .coordinator import DscNeoCoordinator
+from .devices import zone_device
 from .zone_definitions import is_24_hour_zone, is_keyswitch
 
 _LOGGER = logging.getLogger(__name__)
@@ -104,13 +105,8 @@ class DscNeoZoneBypassSwitch(SwitchEntity):
         self._entry = entry
         self.zone_number = zone_number
         self._attr_unique_id = f"{entry.entry_id}_zone_{zone_number}_bypass"
-        self._attr_device_info = coordinator.panel_device_info
-
-    @property
-    def name(self) -> str:
-        zone = self._coordinator.zones.get(self.zone_number)
-        base = zone.label if zone and zone.label else f"Zone {self.zone_number}"
-        return f"{base} bypass"
+        self._attr_device_info = zone_device(coordinator, entry.entry_id, zone_number)
+        self.entity_id = f"switch.dsc_neo_zone_{zone_number:03d}_bypass"
 
     @property
     def is_on(self) -> bool:
