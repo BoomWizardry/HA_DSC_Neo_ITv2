@@ -9,10 +9,6 @@
           "port": "Port"
         }
       },
-      "wait": {
-        "title": "Waiting for your panel to connect",
-        "description": "Home Assistant is listening on {host}:{port}.\n\n**Now configure the TL280 communicator on the panel keypad.** Use the column for the integration notification group you picked (group 1 is also used by DSC's cloud apps on some installs; group 2 leaves it alone):\n\n| | Group 1 | Group 2 |\n|---|---|---|\n| Options: switch on 3 (Integration over Ethernet) and 5 (Integration Protocol) | `[851][425]` | `[851][452]` |\n| Real-time notification: switch on 3 | `[851][426]` | `[851][453]` |\n| IP address of this Home Assistant server | `[851][428]` | `[851][455]` |\n| Port in hex (`0C00` = 3072) | `[851][429]` | `[851][456]` |\n| Type 1 access code (8 digits) | `[851][423]` | `[851][450]` |\n\nOption 4 (Type 2 encryption) and the Type 2 key sections `[851][700]`/`[701]` exist only on communicator firmware 5.5 and later. On 5.0x leave option 4 off and use Type 1.\n\n1. Enter installer mode: ` * 8 [installer code] `, program the sections above.\n2. **Leave installer mode** (`#` until the normal display). The communicator dials in when installer mode is left, so do this while this page is open. If it was already programmed, just enter and leave installer mode once.\n\nClick **Submit** to check progress."
-      },
       "confirm": {
         "title": "Confirm panel connection",
         "description": "Detected panel **{integration_id}** (encryption type {encryption_type}).\n\n**Encryption type 1:** enter the 8-digit Type 1 access code from `[851][423]` (group 1) or `[851][450]` (group 2).\n\n**Encryption type 2:** enter the 32-character Type 2 access code from `[851][700]` (group 1) or `[851][701]` (group 2). Leave the default if you haven't changed it.\n\nOptionally provide a stored user PIN that the integration will use automatically for arm/disarm actions, and the installer code so we can read which zones/partitions are enabled. If the PIN is left empty, Home Assistant will prompt for one whenever an action requires it. Without the installer code, all 32+ zone slots will appear in HA; with it, only enabled zones do. The installer code is only needed for that read and can be removed afterwards under **Configure**.\n\nFor a new installation, keep this window open while the communicator reconnects. Discovery can take several minutes.",
@@ -47,6 +43,7 @@
       "bind_failed": "Could not bind to the chosen address/port. Check the Home Assistant logs for details."
     },
     "progress": {
+      "listen": "Listening on **{host}:{port}** for up to four minutes. This page advances automatically when the communicator connects. If already configured, leave the panel settings unchanged and wait.\n\n**For a new communicator, configure the TL280 communicator on the panel keypad.** Use the column for the integration notification group you picked (group 1 is also used by DSC's cloud apps on some installs; group 2 leaves it alone):\n\n| | Group 1 | Group 2 |\n|---|---|---|\n| Options: switch on 3 (Integration over Ethernet) and 5 (Integration Protocol) | `[851][425]` | `[851][452]` |\n| Real-time notification: switch on 3 | `[851][426]` | `[851][453]` |\n| Destination IP reachable from the communicator | `[851][428]` | `[851][455]` |\n| Port in hex (`0C00` = 3072) | `[851][429]` | `[851][456]` |\n| Type 1 access code (8 digits) | `[851][423]` | `[851][450]` |\n\nOption 4 (Type 2 encryption) and the Type 2 key sections `[851][700]`/`[701]` exist only on communicator firmware 5.5 and later. On 5.0x leave option 4 off and use Type 1.\n\n1. Enter installer mode: ` * 8 [installer code] `, program the sections above.\n2. **Leave installer mode** (`#` until the normal display). The communicator dials in when installer mode is left, so do this while this page is open.",
       "discover": "Waiting for the communicator to reconnect and authenticate, then reading zones, partitions and labels. Keep this window open. This can take up to six minutes."
     },
     "abort": {
@@ -54,7 +51,7 @@
       "discovery_timeout": "Discovery timed out. Check that the communicator can reconnect and retry setup.",
       "discovery_lost": "The connection was lost during setup. Retry when the panel is available.",
       "already_configured": "This panel (Integration ID) is already configured in Home Assistant.",
-      "timeout_no_panel": "Timed out waiting for the panel to connect. Verify the TL280 programming and try again.",
+      "timeout_no_panel": "No panel connected within four minutes. Check the destination address and port on the communicator, then retry setup.",
       "bind_failed": "Could not bind to the chosen port. It may already be in use by another service.",
       "unknown_encryption_type": "Could not identify a supported encryption type from the communicator. Check its integration settings and retry setup.",
       "probe_failed": "An unexpected error occurred while waiting for the panel. Check the Home Assistant logs.",

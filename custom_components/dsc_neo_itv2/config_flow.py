@@ -161,7 +161,7 @@ def _validate_secrets(
 
 
 def _secrets_schema(
-    values: Mapping[str, Any], encryption_type: int | None = None,
+    values: Mapping[str, Any], encryption_type: int | None = None, *, setup: bool = False,
 ) -> vol.Schema:
     """Form schema for the access codes, pre-filled from ``values``.
 
@@ -185,9 +185,10 @@ def _secrets_schema(
         fields[vol.Required(
             CONF_TYPE2_KEY, default=values.get(CONF_TYPE2_KEY) or DEFAULT_TYPE2_KEY,
         )] = _TYPE2_SELECTOR
-        fields[vol.Optional(CONF_TYPE1_KEY, description=suggested(CONF_TYPE1_KEY))] = (
-            _TYPE1_SELECTOR
-        )
+        if not setup or encryption_type != 2:
+            fields[vol.Optional(CONF_TYPE1_KEY, description=suggested(CONF_TYPE1_KEY))] = (
+                _TYPE1_SELECTOR
+            )
     fields[vol.Optional(CONF_USER_PIN, description=suggested(CONF_USER_PIN))] = _PIN_SELECTOR
     fields[vol.Optional(CONF_INSTALLER_CODE, description=suggested(CONF_INSTALLER_CODE))] = (
         _PIN_SELECTOR
@@ -401,50 +402,47 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     # ---- step 2: wait for panel connection ----
 
     async def async_step_wait(self, user_input: dict | None = None) -> FlowResult:
-        """Bind the listener and wait until a panel connects.
-
-        HA's flow engine is request/response, so we kick off the probe
-        in a background task and show a progress form. When the probe
-        completes the user submits the form to advance.
-        """
+        """Advance automatically when the communicator announces itself."""
         if self._probe_task is None:
             self._probe_task = self.hass.async_create_task(
-                _probe_first_panel(self._host, self._port),
-                name="dsc-config-probe",
+                self._run_probe(), name="dsc-config-probe",
             )
+            if self._probe_task.done():
+                return await self.async_step_detected()
+        if self._probe_task.done():
+            return self.async_show_progress_done(next_step_id="detected")
+        return self.async_show_progress(
+            step_id="wait",
+            progress_action="listen",
+            progress_task=self._probe_task,
+            description_placeholders={"host": self._host, "port": str(self._port)},
+        )
 
-        if not self._probe_task.done():
-            # Show a holding form. User clicks "Submit" to re-enter this step.
-            return self.async_show_form(
-                step_id="wait",
-                data_schema=vol.Schema({}),
-                description_placeholders={
-                    "host": str(self._host),
-                    "port": str(self._port),
-                },
-            )
-
-        # Probe finished: collect result or error
+    async def _run_probe(self) -> dict[str, Any]:
+        """Keep expected errors out of HA's progress task callback."""
         try:
-            info = self._probe_task.result()
+            return await _probe_first_panel(self._host, self._port)
         except TimeoutError:
-            self._probe_task = None
-            return self.async_abort(reason="timeout_no_panel")
+            return {"error": "timeout_no_panel"}
         except OSError as exc:
             _LOGGER.error("DSC config probe failed to bind: %s", exc)
-            self._probe_task = None
-            return self.async_abort(reason="bind_failed")
-        except Exception:  # pragma: no cover (defensive)
+            return {"error": "bind_failed"}
+        except Exception:
             _LOGGER.exception("DSC config probe crashed")
-            self._probe_task = None
-            return self.async_abort(reason="probe_failed")
+            return {"error": "probe_failed"}
+
+    async def async_step_detected(self, user_input: dict | None = None) -> FlowResult:
+        """Consume the probe result once, after progress has ended."""
+        info = self._probe_task.result()
+        self._probe_task = None
+        if "error" in info:
+            return self.async_abort(reason=info["error"])
 
         encryption_type = info.get("encryption_type")
         if encryption_type not in (1, 2):
             return self.async_abort(reason="unknown_encryption_type")
         self._integration_id = info["integration_id"]
         self._encryption_type = encryption_type
-        self._probe_task = None
         return await self.async_step_confirm()
 
     # ---- step 3: confirm + capture access codes ----
@@ -500,7 +498,9 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         panel_now = prefill.get(CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL)
         return self.async_show_form(
             step_id="confirm",
-            data_schema=_secrets_schema(prefill, self._encryption_type).extend({
+            data_schema=_secrets_schema(
+                prefill, self._encryption_type, setup=self._reconfigure_entry is None,
+            ).extend({
                 vol.Required(CONF_ENABLE_PANEL, default=bool(panel_now)): bool,
             }),
             errors=errors,

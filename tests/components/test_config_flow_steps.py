@@ -27,7 +27,6 @@ from custom_components.dsc_neo_itv2.const import (
 INTEGRATION_ID = "123456789012"
 GOOD_SECRETS = {
     CONF_TYPE2_KEY: "00112233445566778899aabbccddeeff",
-    CONF_TYPE1_KEY: "",
     CONF_USER_PIN: "1234",
     CONF_INSTALLER_CODE: "5555",
 }
@@ -90,9 +89,11 @@ async def advance_to_confirm(hass: HomeAssistant, flow_id: str, **listener):
     result = await hass.config_entries.flow.async_configure(
         flow_id, {**LISTENER, **listener}
     )
-    if result.get("step_id") == "wait":
+    if result["type"] is FlowResultType.SHOW_PROGRESS:
         await hass.async_block_till_done()
-        result = await hass.config_entries.flow.async_configure(flow_id, {})
+        result = await hass.config_entries.flow.async_configure(flow_id)
+        if result["type"] is FlowResultType.SHOW_PROGRESS_DONE:
+            result = await hass.config_entries.flow.async_configure(flow_id)
     return result
 
 
@@ -127,6 +128,7 @@ async def test_a_full_install_creates_an_entry(
         CONF_INTEGRATION_ID: INTEGRATION_ID,
         CONF_ENCRYPTION_TYPE: 2,
         **GOOD_SECRETS,
+        CONF_TYPE1_KEY: "",
         CONF_ENABLE_PANEL: True,
     }
     assert len(mock_setup_entry.mock_calls) == 1
@@ -178,6 +180,8 @@ async def test_the_confirm_step_reports_what_the_panel_announced(
 ):
     result = await start_flow(hass)
     result = await advance_to_confirm(hass, result["flow_id"])
+    assert CONF_TYPE1_KEY not in _schema_keys(result)
+    assert CONF_TYPE2_KEY in _schema_keys(result)
     assert result["description_placeholders"] == {
         "integration_id": INTEGRATION_ID,
         "encryption_type": "2",
@@ -304,6 +308,18 @@ async def test_probe_does_not_guess_type_two(
     assert result["reason"] == "unknown_encryption_type"
 
 
+async def test_delayed_probe_advances_after_one_connection(hass, mock_preflight, mock_probe):
+    async def delayed(host, port):
+        await asyncio.sleep(0)
+        return {"integration_id": INTEGRATION_ID, "encryption_type": 2}
+
+    mock_probe.side_effect = delayed
+    result = await start_flow(hass)
+    result = await advance_to_confirm(hass, result["flow_id"])
+    assert result["step_id"] == "confirm"
+    mock_probe.assert_awaited_once()
+
+
 async def test_the_wait_step_holds_while_the_probe_is_still_running(
     hass: HomeAssistant, mock_preflight
 ):
@@ -317,11 +333,13 @@ async def test_the_wait_step_holds_while_the_probe_is_still_running(
         result = await hass.config_entries.flow.async_configure(
             result["flow_id"], dict(LISTENER)
         )
-        assert result["step_id"] == "wait"
+        assert result["type"] is FlowResultType.SHOW_PROGRESS
+        assert result["progress_action"] == "listen"
         assert result["description_placeholders"] == {"host": "0.0.0.0", "port": "3072"}
 
-        result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
-        assert result["step_id"] == "wait"
+        result = await hass.config_entries.flow.async_configure(result["flow_id"])
+        assert result["type"] is FlowResultType.SHOW_PROGRESS
+        assert result["progress_action"] == "listen"
 
         hass.config_entries.flow.async_abort(result["flow_id"])
 
@@ -335,7 +353,6 @@ async def test_the_wait_step_holds_while_the_probe_is_still_running(
     ("field", "value", "error"),
     [
         (CONF_TYPE2_KEY, "nope", "invalid_type2_key"),
-        (CONF_TYPE1_KEY, "abc", "invalid_type1_key"),
         (CONF_USER_PIN, "12", "invalid_user_pin"),
         (CONF_INSTALLER_CODE, "12", "invalid_installer_code"),
     ],
@@ -602,13 +619,14 @@ async def test_a_type1_panel_is_asked_for_the_type1_code_only(
     assert CONF_TYPE1_KEY in _schema_keys(result)
 
 
+@pytest.mark.parametrize("code", ["", "abc"])
 async def test_a_type1_panel_needs_a_type1_code(
-    hass: HomeAssistant, mock_setup_entry, mock_preflight, mock_probe_type1
+    hass: HomeAssistant, mock_setup_entry, mock_preflight, mock_probe_type1, code
 ):
     result = await start_flow(hass)
     result = await advance_to_confirm(hass, result["flow_id"])
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {CONF_TYPE1_KEY: "", CONF_INSTALLER_CODE: "5555"}
+        result["flow_id"], {CONF_TYPE1_KEY: code, CONF_INSTALLER_CODE: "5555"}
     )
 
     assert result["type"] is FlowResultType.FORM
