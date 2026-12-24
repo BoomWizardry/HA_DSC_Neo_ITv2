@@ -265,6 +265,56 @@ async def test_read_sections_puts_a_control_read_first(coordinator):
 # --- Configuration requests (users, schedules): read-only session -------------
 
 
+@pytest.mark.parametrize("phase", ["status", "control", "config"])
+@pytest.mark.parametrize("error", [ConnectionError, TimeoutError, asyncio.CancelledError])
+async def test_interrupted_send_releases_waiter(coordinator, phase, error):
+    from custom_components.dsc_neo_itv2.probe import status_detail_requests
+
+    coord, connection = coordinator
+    requests = status_detail_requests([])
+    request, reply_type = requests[0]
+    send = connection.send_message.side_effect
+
+    async def interrupt(message):
+        if phase == "control" and isinstance(message, SectionRead):
+            assert message.section_address in coord._section_waiters
+            raise error("send interrupted")
+        if message is request:
+            assert reply_type in coord._msg_waiters
+            raise error("send interrupted")
+        await send(message)
+
+    connection.send_message.side_effect = interrupt
+    with pytest.raises(error, match="send interrupted"):
+        if phase == "status":
+            await coord.async_status_requests(requests)
+        else:
+            await coord.async_read_config("5555", requests)
+
+    assert not coord._section_waiters
+    assert not coord._msg_waiters
+    assert not coord._bypass_lock.locked()
+    if phase != "status":
+        assert isinstance(_sent(connection)[-1], ConfigurationExit)
+
+
+async def test_status_timeout_preserves_replacement_waiter(coordinator):
+    from custom_components.dsc_neo_itv2.probe import status_detail_requests
+
+    coord, connection = coordinator
+    requests = status_detail_requests([])
+    _, reply_type = requests[0]
+    replacement = asyncio.get_running_loop().create_future()
+
+    async def replace_waiter(message):
+        coord._msg_waiters[reply_type] = replacement
+
+    connection.send_message.side_effect = replace_waiter
+    assert await coord.async_status_requests(requests, timeout=0) == [None]
+    assert coord._msg_waiters.get(reply_type) is replacement
+    assert not replacement.done()
+
+
 async def test_config_requests_match_replies_by_type(coordinator):
     from custom_components.dsc_neo_itv2.dsc_itv2 import messages as m
     from custom_components.dsc_neo_itv2.dsc_itv2.session import Notification

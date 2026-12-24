@@ -787,16 +787,7 @@ class DscNeoCoordinator:
                             if step is None:
                                 break
                             request, reply_type = step
-                        future: asyncio.Future[Any] = loop.create_future()
-                        self._msg_waiters[reply_type] = future
-                        await conn.send_message(request)
-                        try:
-                            reply = await asyncio.wait_for(future, timeout)
-                        except TimeoutError:
-                            reply = None
-                        finally:
-                            self._msg_waiters.pop(reply_type, None)
-                        results.append(reply)
+                        results.append(await self._request_reply(conn, request, reply_type, timeout))
                 finally:
                     if conn.is_open:
                         await conn.send_message(ConfigurationExit(
@@ -811,19 +802,38 @@ class DscNeoCoordinator:
                 self._section_capture = None
                 self._response_capture = None
 
+    async def _request_reply(
+        self, conn: ITv2Connection, request: Any, reply_type: type, timeout: float,
+    ) -> Any:
+        """Register before sending. Only a missing reply should return None."""
+        future = asyncio.get_running_loop().create_future()
+        self._msg_waiters[reply_type] = future
+        try:
+            await conn.send_message(request)
+            try:
+                return await asyncio.wait_for(future, timeout)
+            except TimeoutError:
+                return None
+        finally:
+            if self._msg_waiters.get(reply_type) is future:
+                del self._msg_waiters[reply_type]
+
     async def _control_read(self, conn: Any, control: asyncio.Future[SectionReadResponse],
                             timeout: float) -> None:
-        """[001][001] must answer, else the installer code was wrong."""
-        self._section_waiters[(1, 1)] = control
-        await conn.send_message(SectionRead(
-            command_sequence=0, section_address=(1, 1), count=1,
-        ))
+        """Require a reply to the installer session's control read."""
+        address = (1, 1)
+        self._section_waiters[address] = control
         try:
-            await asyncio.wait_for(control, timeout)
-        except TimeoutError as err:
-            raise RuntimeError("no_answer") from err
+            await conn.send_message(SectionRead(
+                command_sequence=0, section_address=address, count=1,
+            ))
+            try:
+                await asyncio.wait_for(control, timeout)
+            except TimeoutError as err:
+                raise RuntimeError("no_answer") from err
         finally:
-            self._section_waiters.pop((1, 1), None)
+            if self._section_waiters.get(address) is control:
+                del self._section_waiters[address]
 
     async def async_read_config(
         self,
@@ -919,17 +929,8 @@ class DscNeoCoordinator:
         results: list[Any] = []
         async with self._bypass_lock:
             conn = self._require_connected()
-            loop = asyncio.get_running_loop()
             for request, reply_type in requests:
-                future: asyncio.Future[Any] = loop.create_future()
-                self._msg_waiters[reply_type] = future
-                await conn.send_message(request)
-                try:
-                    results.append(await asyncio.wait_for(future, timeout))
-                except TimeoutError:
-                    results.append(None)
-                finally:
-                    self._msg_waiters.pop(reply_type, None)
+                results.append(await self._request_reply(conn, request, reply_type, timeout))
         return results
 
     async def async_read_sections(
