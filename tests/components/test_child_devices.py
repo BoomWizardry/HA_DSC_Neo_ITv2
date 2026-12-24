@@ -4,10 +4,15 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.dsc_neo_itv2.const import DOMAIN
+from custom_components.dsc_neo_itv2.const import CONN_STATE_CONNECTED, DOMAIN
 from custom_components.dsc_neo_itv2.coordinator import DscNeoCoordinator
 from custom_components.dsc_neo_itv2.devices import partition_device, zone_device
-from custom_components.dsc_neo_itv2.dsc_itv2.messages import NotificationLabelText
+from custom_components.dsc_neo_itv2.dsc_itv2.messages import (
+    ModuleZoneStatus,
+    NotificationLabelText,
+    decode_message,
+)
+from custom_components.dsc_neo_itv2.dsc_itv2.session import Notification
 
 
 async def _start(coord):
@@ -94,3 +99,42 @@ async def test_duplicate_slots_on_two_panels(hass, mock_config_entry, monkeypatc
         assert len(dr.async_entries_for_config_entry(devices, entry.entry_id)) == 4
         ids.add(key)
     assert len(ids) == 2
+
+
+async def test_zone_diagnostics_follow_reports(hass, mock_config_entry, monkeypatch):
+    monkeypatch.setattr(DscNeoCoordinator, "async_start", _start)
+    entry = mock_config_entry
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    coord = entry.runtime_data
+    registry = er.async_get(hass)
+
+    def lookup(suffix):
+        return registry.async_get_entity_id("binary_sensor", DOMAIN, f"{entry.entry_id}_zone_12{suffix}")
+
+    primary = lookup("")
+    tamper = lookup("_tamper")
+    battery = lookup("_low_battery")
+    for key in (tamper, battery):
+        assert registry.async_get(key).device_id == registry.async_get(primary).device_id
+        assert hass.states.get(key).state == "unavailable"
+    coord._update_connection_state(CONN_STATE_CONNECTED)
+    await hass.async_block_till_done()
+    assert hass.states.get(tamper).state == hass.states.get(battery).state == "unknown"
+    body = bytes.fromhex("01010103010c01")
+    coord._handle_notification(Notification(
+        command=0x0823, command_name="detail", body=body, decoded=decode_message(0x0823, body),
+    ))
+    await hass.async_block_till_done()
+    assert hass.states.get(battery).state == "on"
+    assert hass.states.get(tamper).state == "unknown"
+    assert hass.states.get(primary).attributes["is_tamper"] is None
+    coord._update_zones(ModuleZoneStatus(12, 1, 1, b"\x02"))
+    await hass.async_block_till_done()
+    assert hass.states.get(battery).state == "off"
+    assert hass.states.get(tamper).state == "on"
+    coord.wireless_prefixes[12] = "000"
+    coord._send_zone_signal(12)
+    await hass.async_block_till_done()
+    assert hass.states.get(tamper).state == hass.states.get(battery).state == "unavailable"

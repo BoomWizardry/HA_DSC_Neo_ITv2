@@ -276,6 +276,12 @@
       }
     },
     "binary_sensor": {
+      "zone_tamper": {
+        "name": "Tamper"
+      },
+      "zone_low_battery": {
+        "name": "Low battery"
+      },
       "panel_connection": {
         "name": "Panel connection"
       },

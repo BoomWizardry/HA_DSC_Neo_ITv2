@@ -137,6 +137,8 @@ class ZoneState:
     is_alarm: bool = False
     is_bypassed: bool = False
     raw_status: int = 0
+    tamper_reported: bool = False
+    battery_reported: bool = False
 
 
 @dataclass
@@ -2334,9 +2336,11 @@ class DscNeoCoordinator:
                 return
             # A delta is neither a complete snapshot nor a system trouble bitmap.
             if kind == 1:
+                zone.tamper_reported = True
                 zone.is_tamper = active
                 mask = int(ZoneStatusFlags.Tamper)
             elif kind == 3:
+                zone.battery_reported = True
                 zone.is_low_battery = active
                 mask = int(ZoneStatusFlags.LowBattery)
             else:

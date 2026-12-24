@@ -46,6 +46,20 @@ async def async_setup_entry(
 ) -> None:
     coordinator: DscNeoCoordinator = entry.runtime_data
     seen_zones: set[int] = set()
+    seen_diagnostics: set[int] = set()
+
+    def _diagnostics(number: int) -> list[BinarySensorEntity]:
+        if number in seen_diagnostics or not coordinator.is_zone_enabled(number):
+            return []
+        if is_keyswitch(coordinator.zone_definitions.get(number, 0)):
+            return []
+        if not _enrolled(coordinator, number):
+            return []
+        seen_diagnostics.add(number)
+        return [
+            DscNeoZoneDiagnostic(coordinator, entry, number, battery=battery)
+            for battery in (False, True)
+        ]
 
     @callback
     def _on_new_zone(zone_no: int) -> None:
@@ -56,7 +70,7 @@ async def async_setup_entry(
         if is_keyswitch(coordinator.zone_definitions.get(zone_no, 0)):
             return
         seen_zones.add(zone_no)
-        async_add_entities([DscNeoZoneEntity(coordinator, entry, zone_no)])
+        async_add_entities([DscNeoZoneEntity(coordinator, entry, zone_no), *_diagnostics(zone_no)])
 
     initial: list[BinarySensorEntity] = []
     for zone_no in sorted(coordinator.zones):
@@ -67,6 +81,7 @@ async def async_setup_entry(
             continue
         seen_zones.add(zone_no)
         initial.append(DscNeoZoneEntity(coordinator, entry, zone_no))
+        initial.extend(_diagnostics(zone_no))
     initial.append(DscNeoConnectionSensor(coordinator, entry))
     # Diagnostic trouble bitmap: one entity per documented group
     # (matches the panel's [*][2] trouble menu) plus an aggregate.
@@ -96,10 +111,13 @@ async def async_setup_entry(
     async_add_entities(initial)
 
     @callback
-    def _check_new_partitions() -> None:
+    def _check_new_entities() -> None:
         new: list[BinarySensorEntity] = []
         for partition_no in sorted(coordinator.partitions):
             new.extend(_build_partition_entities(partition_no))
+        # A manual config read can discover enrollment after entity setup.
+        for number in sorted(seen_zones - seen_diagnostics):
+            new.extend(_diagnostics(number))
         if new:
             async_add_entities(new)
 
@@ -111,7 +129,7 @@ async def async_setup_entry(
     entry.async_on_unload(
         async_dispatcher_connect(
             hass, f"{SIGNAL_CONNECTION_UPDATE}_{entry.entry_id}",
-            _check_new_partitions,
+            _check_new_entities,
         )
     )
 
@@ -131,7 +149,82 @@ def _resolve_device_class(
     return BinarySensorDeviceClass.OPENING
 
 
-class DscNeoZoneEntity(BinarySensorEntity):
+def _enrolled(coord: DscNeoCoordinator, number: int) -> bool:
+    profile = profile_from_dls_prefix(coord.wireless_prefixes.get(number))
+    return profile.enrollment == "enrolled"
+
+
+class _ZoneSensor(BinarySensorEntity):
+    """Subscribe only to this zone and connection changes."""
+
+    _attr_has_entity_name = True
+    _entry: ConfigEntry
+    zone_number: int
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                f"{SIGNAL_ZONE_UPDATE}_{self._entry.entry_id}_{self.zone_number}",
+                self.async_write_ha_state,
+            )
+        )
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                f"{SIGNAL_CONNECTION_UPDATE}_{self._entry.entry_id}",
+                self.async_write_ha_state,
+            )
+        )
+
+
+class DscNeoZoneDiagnostic(_ZoneSensor):
+    """Independent trouble flag on an enrolled wireless zone."""
+
+    _attr_should_poll = False
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self, coordinator: DscNeoCoordinator, entry: ConfigEntry, number: int, *, battery: bool,
+    ) -> None:
+        self._coordinator = coordinator
+        self._entry = entry
+        self.zone_number = number
+        self._battery = battery
+        key = "low_battery" if battery else "tamper"
+        if battery:
+            self._attr_translation_key = "zone_low_battery"
+        else:
+            self._attr_translation_key = "zone_tamper"
+        self._attr_unique_id = f"{entry.entry_id}_zone_{number}_{key}"
+        self.entity_id = f"binary_sensor.dsc_neo_zone_{number:03d}_{key}"
+        self._attr_device_info = zone_device(coordinator, entry.entry_id, number)
+        self._attr_device_class = (
+            BinarySensorDeviceClass.BATTERY if battery else BinarySensorDeviceClass.TAMPER
+        )
+
+    @property
+    def available(self) -> bool:
+        coord = self._coordinator
+        return (
+            coord.connection_state == CONN_STATE_CONNECTED
+            and coord.is_zone_enabled(self.zone_number)
+            and not is_keyswitch(coord.zone_definitions.get(self.zone_number, 0))
+            and _enrolled(coord, self.zone_number)
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        zone = self._coordinator.zones.get(self.zone_number)
+        if zone is None:
+            return None
+        complete = self._coordinator.has_zone_snapshot(self.zone_number)
+        if self._battery:
+            return zone.is_low_battery if complete or zone.battery_reported else None
+        return zone.is_tamper if complete or zone.tamper_reported else None
+
+
+class DscNeoZoneEntity(_ZoneSensor):
     """One HA binary_sensor per panel zone."""
 
     _attr_has_entity_name = True
@@ -195,31 +288,15 @@ class DscNeoZoneEntity(BinarySensorEntity):
             "zone_type": definition_name(definition) if definition else None,
             "is_fire_zone": is_fire_zone(definition),
             "is_24_hour_zone": is_24_hour_zone(definition),
-            "is_tamper": zone.is_tamper,
+            "is_tamper": zone.is_tamper if reported or zone.tamper_reported else None,
             "is_trouble": zone.is_trouble,
-            "is_low_battery": zone.is_low_battery,
+            "is_low_battery": zone.is_low_battery if reported or zone.battery_reported else None,
             "is_alarm": zone.is_alarm,
             "is_bypassed": zone.is_bypassed,
             "is_delinquent": bool(zone.raw_status & ZoneStatusFlags.Delinquency) if reported else None,
             "is_alarm_in_memory": bool(zone.raw_status & ZoneStatusFlags.AlarmMemory) if reported else None,
             "raw_status": f"0x{zone.raw_status:02X}",
         }
-
-    async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_ZONE_UPDATE}_{self._entry.entry_id}_{self.zone_number}",
-                self.async_write_ha_state,
-            )
-        )
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_CONNECTION_UPDATE}_{self._entry.entry_id}",
-                self.async_write_ha_state,
-            )
-        )
 
 
 class DscNeoConnectionSensor(BinarySensorEntity):

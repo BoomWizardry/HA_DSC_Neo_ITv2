@@ -90,7 +90,14 @@ Other attributes include
 
 ### Zone
 
-One per enabled zone.
+One primary sensor per enabled sensor zone. Enrolled wireless zones also
+have two diagnostic binary sensors, Tamper and Low battery, enabled by
+default. Each flag stays unknown until its own notification or a complete
+zone record arrives in this connection. The same applies to the primary
+sensor attributes for those flags. The battery flag indicates a warning,
+not a percentage. Both diagnostics use existing coordinator updates.
+A manual panel configuration read can discover wireless enrollment.
+If enrollment is removed, existing diagnostics become unavailable.
 
 | Property | Value |
 |---|---|
