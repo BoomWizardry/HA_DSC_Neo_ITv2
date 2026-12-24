@@ -166,3 +166,49 @@ async def test_arm_phase_scope_and_expiry(hass):
         data["arm_phase"] for (event, data), _kwargs in fire.call_args_list
         if event == coord_mod.EVENT_ARM
     ] == ["unclassified", "unclassified"]
+
+
+async def test_lounge_separate_start_frames(hass):
+    coord, _ = _panel(hass)
+    part = coord.partitions[2]
+    part.is_armed = False
+    with patch.object(coord, "_fire_event") as fire:
+        _receive(coord, decode_message(0x0232, bytes.fromhex("01020202020000")))
+        assert part.is_exit_delay and part.is_armed
+        _receive(coord, decode_message(0x0230, bytes.fromhex("010181011e")))
+        fire.assert_not_called()
+        _receive(coord, decode_message(0x0230, bytes.fromhex("010281011e")))
+        _receive(coord, decode_message(0x0230, bytes.fromhex("010285010a")))
+        _receive(coord, decode_multiple_message_packet(
+            bytes.fromhex("070230010200010009023201020202020000")
+        ))
+    assert [c.args[1]["arm_phase"] for c in fire.call_args_list] == [
+        "exit_start", "exit_start", "exit_complete", "exit_complete",
+    ]
+    assert not coord._pending_arm_events
+
+
+@pytest.mark.parametrize("finish", ["timeout", "stop", "disarm"])
+async def test_unpaired_start(hass, finish):
+    coord, _ = _panel(hass)
+    coord.partitions[2].is_armed = False
+    with (
+        patch.object(coord_mod, "async_call_later") as later,
+        patch.object(coord, "_fire_event") as fire,
+        patch.object(coord, "_schedule_zone_status_refresh"),
+    ):
+        _receive(coord, NotificationArmDisarm(2, 2, 2, 0))
+        fire.assert_not_called()
+        if finish == "timeout":
+            later.call_args.args[2](None)
+        elif finish == "stop":
+            coord._clear_arm_timers()
+        else:
+            _receive(coord, NotificationArmDisarm(2, 0, 2, 1))
+        assert not coord._pending_arm_events
+        if finish == "stop":
+            fire.assert_not_called()
+        else:
+            assert fire.call_args_list[0].args[1]["arm_phase"] == "unclassified"
+            if finish == "disarm":
+                assert fire.call_args_list[2].args[0] == coord_mod.EVENT_DISARM

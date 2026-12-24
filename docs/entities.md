@@ -326,7 +326,11 @@ Arm events and user activity events with `action: arm` include `arm_phase`.
 Both reports remain available because the panel can select a different final mode.
 For example, a Stay request can finish as Night. The values are:
 
-- `exit_start` when the next message in the same packet starts that partition's exit timer.
+- `exit_start` when the next bundled message starts that partition's exit timer,
+  or a separate active timer follows an initial arm within 250 ms. Only
+  the two bus events for an ambiguous initial arm wait for this timer.
+  The partition state updates immediately. A subsequent arm or disarm
+  flushes the earlier report first. Disconnect or unload cancels pending events.
 - `exit_complete` for the first arm report within 500 ms after that partition's
   explicit zero-duration exit end. A disarm or new timer clears this association.
 - `unclassified` for other reports, including instant arming without timer evidence.

@@ -127,6 +127,7 @@ CONFIG_RETRY_PAUSE = 2.0
 ZONE_REFRESH_DELAY = 3.0
 PRE_DISARM_MAP_WINDOW = 0.25
 ARM_COMPLETION_WINDOW = 0.5
+ARM_START_WINDOW = 0.25
 BYPASS_CONFIRM_TIMEOUT = 8.0
 BYPASS_PHASE_TIMEOUT = 0.5
 
@@ -308,6 +309,7 @@ class DscNeoCoordinator:
         # Partitions showing an assumed exit delay right after arming, until
         # the panel's exit-delay notification confirms it (or the timer
         # runs out). Value: the timer's cancel callback.
+        self._pending_arm_events: dict[int, tuple[NotificationArmDisarm, Any]] = {}
         self._provisional_exit: dict[int, Any] = {}
         # Populated by ConnectionSystemCapabilities response on connect.
         self.max_zones: int = 0
@@ -440,9 +442,7 @@ class DscNeoCoordinator:
         await self.async_stop()
 
     async def async_stop(self) -> None:
-        for cancel in self._provisional_exit.values():
-            cancel()
-        self._provisional_exit.clear()
+        self._clear_arm_timers()
         if self._stop_event_unsub is not None:
             self._stop_event_unsub()
             self._stop_event_unsub = None
@@ -2259,6 +2259,7 @@ class DscNeoCoordinator:
             _LOGGER.exception("DSC connection handler crashed")
         finally:
             if self._active_conn is conn:
+                self._clear_arm_timers()
                 self._active_conn = None
                 self._update_connection_state(CONN_STATE_DISCONNECTED)
 
@@ -2267,6 +2268,7 @@ class DscNeoCoordinator:
         self, conn: ITv2Connection, event: Any, *, incoming: float | None = None,
     ) -> None:
         if isinstance(event, Connected):
+            self._clear_arm_timers()
             self._active_conn = conn
             self._session_started = incoming
             self._session_ready = time.monotonic()
@@ -2534,6 +2536,10 @@ class DscNeoCoordinator:
                 else None
             )
             part.exit_delay_seconds = msg.duration_in_seconds
+            self._flush_arm_event(
+                part.number,
+                "exit_start" if part.is_exit_delay and part.exit_delay_seconds > 0 else "unclassified",
+            )
             self._send_partition_signal(part.number); return
         if isinstance(msg, NotificationEntryDelay):
             part = self._touch_partition(msg.partition)
@@ -2764,12 +2770,42 @@ class DscNeoCoordinator:
             )
 
     @callback
+    def _clear_arm_timers(self) -> None:
+        for _, cancel in self._pending_arm_events.values():
+            cancel()
+        self._pending_arm_events.clear()
+        for cancel in self._provisional_exit.values():
+            cancel()
+        self._provisional_exit.clear()
+
+    @callback
+    def _emit_arm_events(self, msg: NotificationArmDisarm, phase: str) -> None:
+        data = {
+            "partition": msg.partition,
+            "user_id": msg.user_id,
+            "arm_mode": msg.arm_mode,
+            "arm_phase": phase,
+            "method": msg.method,
+        }
+        self._fire_event(EVENT_ARM, data)
+        self._fire_event(EVENT_USER_ACTIVITY, {**data, "action": "arm"})
+
+    @callback
+    def _flush_arm_event(self, number: int, phase: str = "unclassified") -> None:
+        pending = self._pending_arm_events.pop(number, None)
+        if pending is not None:
+            msg, cancel = pending
+            cancel()
+            self._emit_arm_events(msg, phase)
+
+    @callback
     def _handle_arm_disarm(
         self, msg: NotificationArmDisarm, *, starts_exit: bool = False,
     ) -> None:
         part = self._touch_partition(msg.partition)
         part.quiet_since = None
         part.last_user_id = msg.user_id
+        self._flush_arm_event(part.number)
         ended, part.exit_ended_at = part.exit_ended_at, None
         if msg.arm_mode == int(ArmingMode.Disarm):
             self._end_provisional_exit(msg.partition)
@@ -2805,27 +2841,23 @@ class DscNeoCoordinator:
                 phase = "exit_start"
             elif ended is not None and time.monotonic() - ended <= ARM_COMPLETION_WINDOW:
                 phase = "exit_complete"
-            if phase != "exit_complete" and not part.is_armed and not part.is_exit_delay:
+            initial = not part.is_armed and not part.is_exit_delay
+            if phase != "exit_complete" and initial:
                 self._start_provisional_exit(part)
             part.is_armed = True
             part.arm_state_received = True
             _LOGGER.debug("DSC sync arm event p=%d mode=%d", msg.partition, msg.arm_mode)
             part.arming_mode = msg.arm_mode
-            self._fire_event(EVENT_ARM, {
-                "partition": msg.partition,
-                "user_id": msg.user_id,
-                "arm_mode": msg.arm_mode,
-                "arm_phase": phase,
-                "method": msg.method,
-            })
-            self._fire_event(EVENT_USER_ACTIVITY, {
-                "partition": msg.partition,
-                "user_id": msg.user_id,
-                "action": "arm",
-                "arm_mode": msg.arm_mode,
-                "arm_phase": phase,
-                "method": msg.method,
-            })
+            if initial and phase == "unclassified":
+                # Separate frames can arrive ~107 ms apart. Only hold bus events.
+                @callback
+                def expire(_now: Any) -> None:
+                    self._flush_arm_event(msg.partition)
+
+                cancel = async_call_later(self.hass, ARM_START_WINDOW, expire)
+                self._pending_arm_events[msg.partition] = (msg, cancel)
+            else:
+                self._emit_arm_events(msg, phase)
         self._send_partition_signal(part.number)
 
     @callback
