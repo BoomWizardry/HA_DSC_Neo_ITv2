@@ -2307,6 +2307,10 @@ class DscNeoCoordinator:
     ) -> None:
         if isinstance(event, Connected):
             self._clear_arm_timers()
+            # A sleeping refresh must not consume the next session's checks.
+            if self._zone_refresh_task is not None:
+                self._zone_refresh_task.cancel()
+                self._zone_refresh_task = None
             self.discovery_ready.clear()
             self._active_conn = conn
             self._session_started = incoming
@@ -2347,10 +2351,12 @@ class DscNeoCoordinator:
                 name=f"dsc-pull-{conn.peer_addr[0]}",
             )
             return
-        # A previous socket can drain its final events after a new handshake.
-        # Only Connected above may take ownership from a live session.
-        if self._active_conn is not None and conn is not self._active_conn:
-            if self._active_conn.is_open or isinstance(event, Notification):
+        # A previous socket can drain even after its replacement disconnects.
+        # Handshake failures may arrive without an owner, notifications may not.
+        if conn is not self._active_conn:
+            if isinstance(event, Notification) or (
+                self._active_conn is not None and self._active_conn.is_open
+            ):
                 return
         if isinstance(event, Closed):
             self._update_connection_state(CONN_STATE_DISCONNECTED)

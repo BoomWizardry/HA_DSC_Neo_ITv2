@@ -271,8 +271,9 @@ def test_every_panel_message_is_logged_at_debug_level(hass: HomeAssistant, caplo
     coordinator = _coordinator(hass)
     caplog.set_level(logging.DEBUG, logger="custom_components.dsc_neo_itv2.coordinator")
 
+    coordinator._active_conn = MagicMock()
     coordinator._dispatch_event(
-        MagicMock(),
+        coordinator._active_conn,
         Notification(command=0x0811, command_name="Unknown", body=b"\x01\x02", decoded=None),
     )
 
