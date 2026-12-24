@@ -6,7 +6,7 @@
 - A TL280-family communicator (TL280, TL280R, TL280RE, TL2803G, 3G2080, LE2080)
   wired to the panel's Corbus and connected to your LAN.
 - Home Assistant 2024.11+ reachable from the communicator on the same network.
-- Your **installer code** (factory default `5555`).
+- Installer access for keypad programming and optional full discovery.
 - A **static IP address or DHCP reservation** for the Home Assistant host. The
   panel dials out to a fixed IP; if HA's address changes, the panel can no
   longer connect.
@@ -41,8 +41,8 @@ Restart Home Assistant.
 
 Everything below happens at a keypad in **installer programming**: press
 `[*][8]` then enter the installer code. Navigate to a section by typing its
-number. Press `[#]` to back out one level. When you are finished, press
-`[*][9][9]` to leave installer mode.
+number. Start the Home Assistant listener before leaving installer mode.
+Press `#` until the keypad returns to its normal display.
 
 > Write down the values you enter: you need the Integration ID and access key
 > in step 4.
@@ -123,43 +123,40 @@ The flow performs a pre-flight `bind()` and reports `port_in_use`,
 `host_unavailable`, `bind_denied` or `bind_failed` immediately rather than
 failing silently later.
 
-### Step 2: Wait for panel
+### Step 2 — Prepare the keypad and start listening
 
-The flow now binds the listener and waits (up to 120 s) for the panel to dial
-in. It reads the **Integration ID** and **encryption type** out of the handshake;
-you do not type them.
+If the communicator is already configured, submit the listener settings
+and wait for automatic detection. Otherwise, select **Show keypad instructions
+before listening**. The preparation page shows the chosen port in hexadecimal.
+Program a destination reachable from the communicator. A bind address of
+`0.0.0.0` means all local interfaces and cannot serve as the destination.
 
-**The communicator dials in when installer mode is left.** Start this step
-first, then enter and leave installer mode (` * 8 [installer code] `, then `#`
-back to the normal display). If you programmed the sections before starting the
-flow, the panel has already tried and given up: enter and leave installer mode
-once more while this step is waiting.
+Press **Submit** on the preparation page before leaving installer mode.
+The listener waits up to four minutes. If it times out, check the destination
+and port, then retry with the same settings or reopen the instructions.
 
-If nothing happens, check `[851][428]` really holds the Home Assistant IP and
-that `[851][425]` reads `--345---` (firmware 5.5+) or `--3-5---` (5.0x), then
-force the panel to connect:
+### Step 3 — Confirm credentials
 
-- Exit and re-enter installer programming, or
-- Power-cycle the communicator.
+The first connection identifies the panel and encryption type. The wizard
+closes this temporary connection and asks for the matching access credential.
 
-Errors: `timeout_no_panel` (nothing connected in 120 s), `bind_failed`,
-`probe_failed`.
+| Field | When to enter it |
+|---|---|
+| Type 1 access code | Type 1 only, eight digits |
+| Type 2 access key | Type 2 only, 32 hexadecimal characters |
+| Stored user PIN | Optional. Leave blank for manual arm and disarm prompts. |
+| Installer code | Optional. Enables configuration and wireless discovery. |
+| Remember installer code | Select only to retain the code for future configuration reads. |
 
-### Step 3: Codes
+### Step 4 — Wait for discovery
 
-| Field | Required | Notes |
-|---|---|---|
-| Type 2 access key | Type 2 panels | 32 hex characters from `[851][700]`. Not shown when the panel announced Type 1 |
-| Type 1 access code | Type 1 panels | 8 digits from `[851][423]`. Required when the panel announced Type 1 |
-| User PIN | No | 4-6 digits. If set, HA will not prompt for a code when arming/disarming |
-| Installer code | No | 4-6 digits. Enables reading zone definitions, partition assignments and PGM types from the panel. The result is cached; you can remove the code afterwards under **Configure** (empty the field) |
+Allow up to six minutes for the communicator to reconnect, authenticate
+and report its configuration. The integration reuses this live connection.
+If you provided an installer code and the configuration read fails, check
+the [diagnostic guidance](troubleshooting.md) before retrying.
 
-Submitting creates the config entry, titled `DSC Neo <integration-id>`. It
-shows **disconnected** at first: the wait step closed the panel's first
-connection, and the communicator redials on its own, usually within about two
-minutes. Enter and leave installer mode once to connect right away. The
-Integration ID is used as the entry's unique id, so the same panel cannot be
-added twice.
+At **Name and assign**, choose areas or select **Skip and finish** to assign
+them later. A shared zone has one device even if it belongs to several partitions.
 
 ## 5. Verify
 
@@ -178,6 +175,14 @@ restart.
 
 Config entries survive updates. If a release changes the config-entry schema, a
 migration runs automatically on startup.
+
+### Upgrading to 1.2.0
+
+Keep the existing entry. Check areas and device-based automations after the
+device split. Existing registry preferences and cached settings are reused.
+To populate missing wireless profiles, supply an installer code under
+**Configure** and press **Reload panel config** once. After a successful
+read, clear the stored code under **Configure** if desired.
 
 ### Checking zone assignments after an upgrade
 

@@ -16,7 +16,7 @@ integration is config-entry only.
 | `user_pin` | `CONF_USER_PIN` | str | *(empty)* | Stored arm/disarm code |
 | `pin_use` | `CONF_PIN_USE` | str | `both` | Which actions the stored PIN does without a code: `both` (arm and disarm), `disarm_only`, `arm_only`, `none`. An action it doesn't cover needs a typed code; the alarm entity keeps its keypad whenever one does, and an action the PIN covers works with an empty code. Bypass, command outputs and the `*_with_stored_pin` services always use the stored PIN. Set under Configure (1.0.7+) |
 | `stay_arming` | `CONF_STAY_ARMING` | str | `normal` | How "arm home" arms: `normal` = Stay with the entry delay; `no_entry_delay` = Stay arm with no entry delay (panel mode 7: delay zones alarm at once). Also used by `arm_with_stored_pin` mode `stay`. Set under Configure (1.0.7+) |
-| `installer_code` | `CONF_INSTALLER_CODE` | str | *(empty; `5555` suggested at setup)* | Enables installer-mode panel-config reads. Can be removed after the first read (the result is cached) |
+| `installer_code` | `CONF_INSTALLER_CODE` | str | Empty | Used once at setup unless **Remember installer code** is selected. Codes entered under **Configure** are saved. |
 
 Optional codes are pre-filled as *suggested values*: emptying a field in
 **Configure** removes the stored code.
@@ -35,14 +35,19 @@ codes (initial confirm, options, reauth):
 | PIN use | anything but `both` needs a stored user PIN (options form only) | `pin_use_needs_pin` |
 
 Bind errors from step 1 use `port_in_use`, `host_unavailable`, `bind_denied`,
-`bind_failed`. Probe errors from step 2 use `timeout_no_panel`, `bind_failed`,
-`probe_failed`.
+`bind_failed`. A listener timeout opens a retry screen.
 
 ## Flows
 
-### Initial setup: `user` -> `wait` -> `confirm`
+### Initial setup
 
-Described in [installation.md](installation.md#4-add-the-integration-in-home-assistant).
+The optional keypad preparation page precedes the four-minute listener.
+Detection advances automatically to confirmation with the matching access
+code field. Allow up to six minutes for authentication and discovery.
+If you supply an installer code, setup requires panel capabilities and a
+successful configuration read before creating the entry.
+
+See [installation.md](installation.md) for the full walkthrough.
 
 ### Options: `init`
 
@@ -89,12 +94,13 @@ programming mode and reads:
 | `[002][N]` | `zone_attributes_functional` / `zone_attributes_physical` | Bypassable / chime / EOL attributes |
 | `[007][N]` | `pgm_partition_assignment` | Which partition a PGM belongs to |
 | `[009][N]` | `pgm_types` | Discovering and naming command-output buttons |
+| `[200][1]` | `partition_enabled` | Enabled partitions |
 | `[201]`-`[208]` | `zone_partition_assignment` | Grouping zones under partitions |
 | `[307][N]` | `zone_event_reporting` | Diagnostic attributes |
 
-The result is persisted to `.storage/dsc_neo_itv2.<entry_id>.json` (store
-version 1) by `PanelConfigStore`, so entities come back correctly after a
-restart without re-entering programming mode.
+The cache includes wireless device information when available.
+Home Assistant saves the configuration in `.storage/dsc_neo_itv2.<entry_id>`.
+Removing the integration entry deletes its cache.
 
 Refresh it on demand with the **Reload panel config** button or the
 `dsc_neo_itv2.reload_panel_config` service after changing panel programming.
@@ -105,14 +111,13 @@ Refresh it on demand with the **Reload panel config** button or the
 
 ## Without an installer code
 
-Everything still works, with reduced fidelity:
+After a successful read, the cached configuration survives restarts even
+if you clear the installer code. To refresh it, enter the code under
+**Configure**, reload the panel configuration and clear the code again.
 
-- Without cached panel settings, zones use `opening`. Labels supply display names only.
-- Every zone number up to the panel's reported capability is treated as
-  potentially enabled, so unused zones may appear as entities.
-- All four command-output buttons remain available with generic labels because
-  the integration cannot inspect which PGMs are programmed.
-- The **Reload panel config** button is unavailable.
+With an empty cache and no code, unused zone slots may appear. Zones use
+the generic `opening` class. Partition membership and wireless tamper and
+battery sensors may be missing. Command outputs use generic labels.
 
 ## Debug logging
 

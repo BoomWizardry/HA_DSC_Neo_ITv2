@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.2.0 — Unreleased
+
+### Upgrading from 1.1.3
+
+Update in place and restart Home Assistant. Keep the existing integration
+entry to preserve its identity, cached configuration and entity preferences.
+Review device triggers, areas and dashboards after the upgrade. Each zone
+and partition now has its own device linked to the panel. Existing entity
+unique IDs stay the same. Newly registered entities use numbered IDs.
+
+- Existing installer codes remain stored. Clear the code under **Configure**
+  after a successful configuration read if you no longer want it retained.
+- If an older cache lacks wireless information, use **Reload panel config**
+  once with an installer code configured. Cached reconnects skip this read.
+- Check automations that assume a clear system trouble state. An unreported
+  group can leave the aggregate **Unknown** until the panel reports enough data.
+
+### Setup and devices
+
+- Prepare the keypad before the four-minute listener timer starts. Retry
+  detection with the same address and port if the communicator takes longer.
+- Setup detects the encryption type, authenticates the communicator and
+  transfers the active connection to the integration after discovery.
+- Use an installer code once by default, or opt in to keeping it. Discovery
+  checks panel capacity before reading configuration. A failed installer
+  read now stops onboarding instead of silently creating unused slots.
+- Enrolled wireless zones gain separate tamper and low-battery sensors.
+  New installations enable the main controls and common status sensors.
+  Additional diagnostics and bypass switches are optional.
+- Select the target panel in the sidebar. Configuration snapshots are
+  separated by panel. Removing an entry clears its discovery cache.
+
+### Live state and recovery
+
+- Process live zone bypass, tamper, battery and partition chime reports.
+  The optional dashboard bypass card accepts a PIN for one request.
+  Bypass writes require fresh panel confirmation.
+- Distinguish arming start from completion, including separately delivered
+  exit-delay notifications. Entry delays can now show **Pending**.
+- Reduce periodic checks for quiet partitions and retain recovery reads
+  when reports are missing. Close a silent session after 130 seconds so
+  stale states become unavailable while the communicator reconnects.
+- Use entry-specific device lookups where supported.
+
 ## 1.1.3 — 2026-12-23
 
 Version 1.1.3 makes it easier to tell when the panel has reported enough

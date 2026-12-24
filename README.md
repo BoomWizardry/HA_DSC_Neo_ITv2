@@ -8,31 +8,28 @@
 Monitor DSC PowerSeries Neo zones and partitions locally in Home Assistant
 through a TL280-family communicator. The panel connects directly to Home Assistant.
 
-**1.1.3 · [Changelog](CHANGELOG.md) · [Installation](docs/installation.md) · [Report an issue](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)**
+**1.2.0 · [Changelog](CHANGELOG.md) · [Installation](docs/installation.md) · [Report an issue](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)**
 
-## Changes in the BoomWizardry fork
+## What's new in 1.2.0
 
-- Wait for complete zone reports before showing open and bypassed counts.
-- Show connection timings and limit the data included in diagnostics.
-- Show raw wireless replies in the sidebar without guessing device types.
-- Retry missing startup reports and list missing zones and partitions in
-  [diagnostics](docs/troubleshooting.md).
-- Preserve zone assignments if a configuration read is interrupted.
-- Avoid false alarm clears while reconnecting.
-- Restore local connectivity on the tested TL280 running firmware 5.63 with Type 2.
-- Correct zone assignments within each group of eight zones.
-- Request each partition's status separately and refresh it after reconnecting.
-- Discover partition sensors as soon as the first valid status arrives.
-- Keep concurrent installer reads separate, prioritize the selected sidebar tab
-  and display errors for individual sections.
+- Assign each zone to its room and manage each partition as a separate device.
+- Discover the installation with a one-time installer code. Home Assistant
+  keeps the configuration across restarts.
+- Track wireless tamper and low battery separately. Follow live chime,
+  bypass, arming and entry-delay changes.
+- Use the [optional bypass card](docs/entities.md#optional-zone-bypass-card)
+  to enter a user PIN for one change.
+
+**Upgrading from 1.1.3?** Update in place and restart. Keep your existing
+entry. Check device triggers and areas after entities move to child devices.
+See the [upgrade notes](CHANGELOG.md) for wireless discovery and trouble states.
 
 ## Hardware testing and limitations
 
-On one HS2064 with a TL280 running firmware 5.63 (Type 2), the 1.1.3
-test build received reports from all 15 configured zones and four partitions
-after a Home Assistant restart. All 112 tracked entities were available.
-Connection times vary. See [troubleshooting](docs/troubleshooting.md) for
-timing details and guidance on Unknown states.
+On one HS2064 with a TL280 running firmware 5.63 (Type 2), a clean installation
+discovered 15 enabled zones and four partitions. After a restart without
+a stored installer code, all 15 zones and four partitions reported again.
+The cache checksum remained unchanged. Connection times vary by installation.
 
 The firmware adjustment is specific to 5.63 Type 2. Other firmware versions
 retain the previous response behavior and have synthetic regression coverage.
@@ -112,10 +109,9 @@ DSC HS2xxx panel                     Home Assistant
 
 ## Features
 
-The panel initiates the connection and streams state changes, so the integration
-is `iot_class: local_push` with no polling anywhere. Traffic is encrypted; both
-the ITv2 Type 1 and Type 2 AES-128 handshakes are implemented from scratch in
-Python.
+The panel initiates the connection and pushes state changes. The coordinator
+also requests initial state, checks partitions periodically and recovers
+missing reports. It supports both Type 1 and Type 2 sessions.
 
 Setup needs little input. The config flow waits for the panel to dial in and
 reads the Integration ID and encryption type from the handshake itself. Supply
@@ -164,58 +160,38 @@ Under HACS, add this repository as a custom repository (category
 To install by hand, copy `custom_components/dsc_neo_itv2/` into your HA
 `config/custom_components/` directory and restart.
 
-### 2. Program the panel
+### 2. Connect and discover
 
-At the keypad, in installer programming (`[*][8]` + installer code):
+1. Under **Settings > Devices & services**, add **DSC PowerSeries Neo (ITv2)**.
+   Choose the listening address and port. The default TCP port is 3072.
+2. If the communicator needs programming, select **Show keypad instructions
+   before listening**. Finish programming, start the listener, then leave
+   installer mode. Already configured communicators can reconnect on their own.
+3. Enter the access credential for the detected encryption type. Leave
+   **Stored user PIN** blank to enter a PIN when arming or disarming.
+4. For full discovery, enter the installer code. Leave **Remember installer
+   code** unchecked to use it once. Without configuration data, unused slots
+   may appear and automatic partition assignment is unavailable.
+5. Keep the wizard open during discovery. Assign the resulting devices to
+   areas when Home Assistant shows **Name and assign**.
 
-| Section | What to set |
-|---|---|
-| `[851][422]` | Integration ID. Read-only. Write the 12 digits down |
-| `[851][425]` | Integration options. Set bits 3, 4, 5 (`--345---`); on communicator firmware 5.0x bits 3 and 5 (`--3-5---`) |
-| `[851][426]` | Polling / notifications. Set bit 3 only (`--3-----`) |
-| `[851][428]` | Integration server IP = the Home Assistant host IP |
-| `[851][429]` | Integration server port, **in hex**. `0C00` = 3072 |
-| `[851][700]` | Integration access key (Type 2), 32 hex chars. Firmware 5.5+ only |
-| `[851][423]` | Type 1 access code, 8 digits. For firmware 5.0x (no Type 2) |
-
-Those are the group 1 sections. The panel has four integration groups, so if a
-monitoring service already occupies one, use another. See
-[docs/installation.md](docs/installation.md) for the full, annotated
-walk-through.
-
-Start the integration's setup in Home Assistant **before** leaving installer
-mode: the communicator dials in when installer mode is left.
-
-### 3. Add the integration
-
-**Settings > Devices & Services > Add Integration > DSC PowerSeries Neo (ITv2)**
-
-1. Confirm the bind host (`0.0.0.0`) and port (`3072`). The flow pre-flight-binds
-   the socket and reports whether the port is already in use.
-2. Wait for the panel to dial in. The flow reads the Integration ID and
-   encryption type from the handshake. Trigger it from the keypad if it doesn't
-   happen on its own.
-3. Enter the Type 2 access key, and optionally the Type 1 code, a user PIN for
-   arm/disarm, and the installer code to enable panel-config reads.
-
-### 4. Use it
-
-Entities appear under a single **DSC Neo** device, and can be used in
-automations, dashboards and scripts like any other Home Assistant entity.
+See [installation](docs/installation.md) for keypad sections, timeouts and
+upgrade checks.
 
 ## Entities
 
 | Platform | Entity | Per |
 |---|---|---|
 | `alarm_control_panel` | Partition arm/disarm with away / home / night | partition |
-| `binary_sensor` | Zone state (device class inferred from zone definition, then label) | zone |
+| `binary_sensor` | Zone state based on definition and wireless profile | zone |
+| `binary_sensor` | Tamper and low battery | enrolled wireless zone |
 | `binary_sensor` | Panel connectivity | panel |
 | `binary_sensor` | Trouble (aggregate) + one per trouble group | panel |
 | `binary_sensor` | Alarm, fire alarm, burglary alarm, fire pre-alert, alarm in memory, trouble, exit delay, entry delay, ready, chime, programming mode | partition |
 | `sensor` | Communicator firmware, connection state, panel time | panel |
 | `sensor` | Open-zone count, bypassed-zone count | partition |
 | `sensor` | Fire status, burglary status, system status (enums) | partition |
-| `switch` | Zone bypass (bypassable zones only) | zone |
+| `switch` | Optional zone bypass | zone |
 | `button` | Command outputs, filtered and labelled from PGM programming when available | partition |
 | `button` | Reload panel config | panel |
 
@@ -257,9 +233,11 @@ This integration handles alarm-system credentials. Please read
 [docs/troubleshooting.md#security](docs/troubleshooting.md#security) before
 filing issues.
 
-- The Type 1/Type 2 access keys, integration ID, user PIN and installer code are
-  stored in the Home Assistant config entry. They are redacted from diagnostics
-  downloads and never logged.
+- Home Assistant stores the communicator credential and integration ID in
+  the config entry. A supplied user PIN is stored. New installations retain
+  the installer code only when requested. Protect backups and keep raw
+  protocol and WebSocket debug logging off when entering credentials.
+
 - The integration binds a listening TCP socket. Bind to a specific interface
   rather than `0.0.0.0` if your HA host is multi-homed, and do not expose port
   3072 to the internet.

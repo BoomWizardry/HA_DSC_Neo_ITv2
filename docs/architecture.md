@@ -41,16 +41,15 @@ are `BytesToSend`. It never touches a socket. That keeps the whole handshake,
 framing, CRC and encryption path testable with byte literals, no network, no
 event loop and no Home Assistant.
 
-Nothing polls. `PARALLEL_UPDATES` and `DataUpdateCoordinator` polling go unused,
-because state changes arrive as ITv2 notifications: the coordinator mutates its
-state dicts and fires a dispatcher signal, and entities subscribe to the signals
-they care about and call `async_write_ha_state()`.
+The coordinator dispatches live notifications to subscribed entities.
+It also requests status to reconcile missing updates. Quiet partitions
+are checked less often than active ones. Heartbeats run every 60 seconds.
+After 130 seconds without a valid inbound packet the server closes the
+silent session so the communicator can reconnect.
 
-All entities share `coordinator.panel_device_info`, so a Neo installation shows
-up as a single device rather than dozens. And given an installer code, zone
-definitions and partition assignments are read from the panel's own programming
-instead of being re-entered by hand, so the panel stays the source of truth for
-layout.
+The panel is the parent device. Each partition and zone has a linked
+child device. Installer configuration supplies zone definitions, wireless
+device information and partition assignments for subsequent restarts.
 
 ## The protocol stack, bottom-up
 

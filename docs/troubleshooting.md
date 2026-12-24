@@ -2,8 +2,8 @@
 
 ## Quick diagnosis
 
-Check `sensor.<panel>_connection_state` first. It is available even when the
-panel is offline.
+Check `binary_sensor.<panel>_panel_connection` first. For more detail,
+enable the optional `sensor.<panel>_connection_state` diagnostic.
 
 | Value | Meaning |
 |---|---|
@@ -16,7 +16,10 @@ panel is offline.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `timeout_no_panel` during setup | Panel isn't dialling Home Assistant | Verify the receiver IP/port in `[851]`, confirm *Integration over Ethernet* is enabled, force a reconnect by exiting/re-entering installer programming |
+| Listener timed out | No communicator connected within four minutes | Check the destination IP and port, then retry. Prepare the keypad before starting the timer. |
+| `discovery_dimensions` | Missing panel capacity information | Wait for a stable connection and retry discovery. |
+| `discovery_config` | Configuration read incomplete | Verify the installer code and check logs for missing replies. An incomplete read alone cannot identify a wrong code. |
+| System trouble shows **Unknown** | Some trouble groups have yet to report | Check the keypad for current trouble information. |
 | `port_in_use` | Another process owns the port | `ss -ltnp \| grep 3072`; pick another port and update `[851]` to match |
 | `bind_denied` | Port < 1024, or container lacks the capability | Use a port >= 1024 |
 | `host_unavailable` | The bind address isn't on this machine | Use `0.0.0.0` or a real interface IP |
