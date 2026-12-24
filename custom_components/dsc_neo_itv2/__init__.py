@@ -118,32 +118,56 @@ _FAP_TYPE_MAP = {"fire": 0, "auxiliary": 1, "panic": 2}
 # ---------------------------------------------------------------------------
 
 
-async def async_setup_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> bool:
-    """Set up DSC Neo ITv2 from a config entry."""
-    data = entry.data
+PENDING_DISCOVERY = f"{DOMAIN}_pending_discovery"
+
+
+def make_coordinator(hass: HomeAssistant, entry_id: str, data) -> DscNeoCoordinator:
+    """Use the same listener settings for setup and normal startup."""
     settings = ConnectionSettings(
         integration_id=data.get(CONF_INTEGRATION_ID),
         type1_access_code=data.get(CONF_TYPE1_KEY),
         type2_access_code_hex=data.get(CONF_TYPE2_KEY, DEFAULT_TYPE2_KEY),
     )
-    coordinator = DscNeoCoordinator(
+    return DscNeoCoordinator(
         hass=hass,
-        entry_id=entry.entry_id,
+        entry_id=entry_id,
         settings=settings,
         host=data.get(CONF_HOST, DEFAULT_HOST),
         port=int(data.get(CONF_PORT, DEFAULT_PORT)),
         installer_code=data.get(CONF_INSTALLER_CODE, "") or None,
     )
-    try:
-        await coordinator.async_start()
-    except OSError as exc:
-        _LOGGER.error("Failed to bind ITv2 listener: %s", exc)
-        return False
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> bool:
+    """Set up DSC Neo ITv2 from a config entry."""
+    data = entry.data
+    pending = hass.data.get(PENDING_DISCOVERY, {})
+    key = data.get(CONF_INTEGRATION_ID)
+    staged = pending.get(key)
+    if staged is not None and staged[0] == data:
+        _, coordinator, timer = pending.pop(key)
+        timer.cancel()
+        try:
+            await coordinator.async_adopt(entry.entry_id)
+        except BaseException:
+            await coordinator.async_stop()
+            raise
+    else:
+        coordinator = make_coordinator(hass, entry.entry_id, data)
+        try:
+            await coordinator.async_start()
+        except OSError as exc:
+            _LOGGER.error("Failed to bind ITv2 listener: %s", exc)
+            return False
 
     # Register the parent before HA starts the child platforms concurrently.
     coordinator.async_register_parent()
     entry.runtime_data = coordinator
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except BaseException:
+        await coordinator.async_stop()
+        raise
 
     # Reload this entry whenever the user updates it via the options
     # flow. The listener is registered after setup so the initial setup

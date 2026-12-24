@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 import pytest
 
+from custom_components.dsc_neo_itv2 import PENDING_DISCOVERY, config_flow
 from custom_components.dsc_neo_itv2.const import (
     CONF_ENABLE_PANEL,
     CONF_ENCRYPTION_TYPE,
@@ -36,9 +37,20 @@ LISTENER = {CONF_HOST: "0.0.0.0", CONF_PORT: 3072}
 @pytest.fixture
 def mock_setup_entry():
     """Stop the flow from actually binding a listener on entry creation."""
-    with patch(
-        "custom_components.dsc_neo_itv2.async_setup_entry", return_value=True
-    ) as mock:
+    async def completed(flow):
+        # Credential-form tests skip the network wait. Exercise finish and
+        # consume the handoff here because setup_entry itself is mocked.
+        flow._candidate = discovery_panel()
+        flow._discovery_task = asyncio.get_running_loop().create_future()
+        flow._discovery_task.set_result(None)
+        result = await flow.async_step_finish()
+        flow.hass.data[PENDING_DISCOVERY].pop(flow._integration_id)[2].cancel()
+        return result
+
+    with (
+        patch.object(config_flow.DscNeoItV2ConfigFlow, "async_step_discover", completed),
+        patch("custom_components.dsc_neo_itv2.async_setup_entry", return_value=True) as mock,
+    ):
         yield mock
 
 
@@ -279,6 +291,17 @@ async def test_probe_failures_abort_with_a_specific_reason(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == reason
+
+
+@pytest.mark.parametrize("value", [None, 0, 3])
+async def test_probe_does_not_guess_type_two(
+    hass: HomeAssistant, mock_preflight, mock_probe, value
+):
+    mock_probe.return_value = {"integration_id": INTEGRATION_ID, "encryption_type": value}
+    result = await start_flow(hass)
+    result = await advance_to_confirm(hass, result["flow_id"])
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "unknown_encryption_type"
 
 
 async def test_the_wait_step_holds_while_the_probe_is_still_running(
@@ -632,3 +655,77 @@ async def test_options_on_a_type1_entry_hide_the_type2_key(
     await hass.async_block_till_done()
     assert entry.data[CONF_INSTALLER_CODE] == ""
     assert entry.data[CONF_TYPE1_KEY] == "12345678"
+
+
+def discovery_panel():
+    panel = Mock(discovery_auth_failed=False, has_panel_config=True)
+    panel.async_start = AsyncMock()
+    panel.async_stop = AsyncMock()
+    panel.discovery_ready = asyncio.Event()
+    panel.zone_definitions = {9: 1}
+    panel.zone_labels = {9: "Door"}
+    panel.partition_enabled = {1: True}
+    panel.partition_labels = {1: "Home"}
+    panel.synchronization_summary.return_value = {"status": "complete"}
+    return panel
+
+
+async def test_discovery_waits_and_reuses_listener(hass, mock_preflight, mock_probe):
+    panel = discovery_panel()
+    with patch.object(config_flow, "make_coordinator", return_value=panel):
+        result = await start_flow(hass)
+        flow_id = result["flow_id"]
+        await advance_to_confirm(hass, flow_id)
+        result = await hass.config_entries.flow.async_configure(flow_id, dict(GOOD_SECRETS))
+        assert result["type"] is FlowResultType.SHOW_PROGRESS
+        assert not hass.config_entries.async_entries(DOMAIN)
+        await asyncio.sleep(0)
+        panel.async_start.assert_awaited_once()
+        hass.config_entries.flow.async_abort(flow_id)
+        await hass.async_block_till_done()
+        panel.async_stop.assert_awaited_once()
+        assert not hass.data.get(PENDING_DISCOVERY)
+
+
+@pytest.mark.parametrize("error", [None, "discovery_auth", "discovery_lost", "bind_failed"])
+async def test_discovery_result(hass, error):
+    panel = discovery_panel()
+    panel.discovery_ready.set()
+    if error == "discovery_auth":
+        panel.discovery_auth_failed = True
+    if error == "discovery_lost":
+        panel.synchronization_summary.return_value = {"status": "offline"}
+    if error == "bind_failed":
+        panel.async_start.side_effect = OSError()
+    flow = config_flow.DscNeoItV2ConfigFlow()
+    flow.hass = hass
+    flow.flow_id = "test-flow"
+    with patch.object(config_flow, "make_coordinator", return_value=panel):
+        assert await flow._discover() == error
+    flow.async_remove()
+    await hass.async_block_till_done()
+    panel.async_stop.assert_awaited_once()
+
+
+async def test_setup_adopts_live_session_without_binding_again(hass, mock_config_entry):
+    from custom_components.dsc_neo_itv2 import async_setup_entry
+
+    panel = discovery_panel()
+    panel.async_adopt = AsyncMock()
+    timer = Mock()
+    data = mock_config_entry.data
+    key = data[CONF_INTEGRATION_ID]
+    hass.data[PENDING_DISCOVERY] = {key: (dict(data), panel, timer)}
+    mock_config_entry.add_to_hass(hass)
+    with (
+        patch.object(hass.config_entries, "async_forward_entry_setups", new_callable=AsyncMock),
+        patch("custom_components.dsc_neo_itv2.async_register_websocket"),
+        patch("custom_components.dsc_neo_itv2.async_register_panel", new_callable=AsyncMock),
+        patch("custom_components.dsc_neo_itv2.async_remove_panel"),
+    ):
+        assert await async_setup_entry(hass, mock_config_entry)
+    assert mock_config_entry.runtime_data is panel
+    panel.async_adopt.assert_awaited_once_with(mock_config_entry.entry_id)
+    panel.async_start.assert_not_awaited()
+    timer.cancel.assert_called_once()
+    assert not hass.data[PENDING_DISCOVERY]

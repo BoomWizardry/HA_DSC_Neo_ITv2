@@ -259,6 +259,9 @@ class DscNeoCoordinator:
     ) -> None:
         self.hass = hass
         self.entry_id = entry_id
+        self.discovering = False
+        self.discovery_auth_failed = False
+        self.discovery_ready = asyncio.Event()
         self.parent_device_id: str | None = None
         self.settings = settings
         self.host = host
@@ -397,13 +400,24 @@ class DscNeoCoordinator:
 
     # ---- lifecycle ----
 
+    async def async_adopt(self, entry_id: str) -> None:
+        """Attach the live setup session to its permanent HA entry."""
+        self.entry_id = entry_id
+        self._store = PanelConfigStore(self.hass, entry_id)
+        self.discovering = False
+        if self.trouble.groups:
+            active = {k for k, v in self.trouble.groups.items() if v}
+            sync_trouble_issues(self.hass, entry_id, active, reported=set(self.trouble.groups))
+        if self.has_panel_config:
+            await self._save_cache_now()
+
     async def async_start(self) -> None:
         if self._server is not None:
             return
         started = time.monotonic()
         # Hydrate cached panel config so entities can self-filter even
         # before the first panel connection happens.
-        cached = await self._store.async_load()
+        cached = CachedPanelConfig() if self.discovering else await self._store.async_load()
         if not cached.is_empty:
             self._apply_cached_config(cached)
             _LOGGER.info(
@@ -1248,6 +1262,8 @@ class DscNeoCoordinator:
 
     @callback
     def _fire_event(self, event_type: str, data: dict[str, Any]) -> None:
+        if self.discovering:
+            return
         self.hass.bus.async_fire(event_type, {"entry_id": self.entry_id, **data})
 
     @callback
@@ -1501,6 +1517,8 @@ class DscNeoCoordinator:
     async def _refresh_partition_snapshots(self, conn: ITv2Connection) -> None:
         """Retry missing startup data once, then reconcile known partitions."""
         await self._initial_state_pull(conn)
+        if self.discovering and self._active_conn is conn and conn.is_open:
+            self.discovery_ready.set()
         retry = True
         seq = 32
         while self._active_conn is conn and conn.is_open:
@@ -2126,6 +2144,8 @@ class DscNeoCoordinator:
         Globals (firmware, connection, panel_time, trouble_* ...) are never
         touched. Returns the number of entries removed.
         """
+        if self.discovering:
+            return 0
         registry = er.async_get(self.hass)
         entries = er.async_entries_for_config_entry(registry, self.entry_id)
         prefix = f"{self.entry_id}_"
@@ -2186,6 +2206,8 @@ class DscNeoCoordinator:
 
     async def _save_cache_now(self) -> None:
         """Snapshot current state to storage."""
+        if self.discovering:
+            return
         cached = CachedPanelConfig(
             assignment_encoding=self.assignment_encoding,
             wireless_prefixes={
@@ -2266,6 +2288,7 @@ class DscNeoCoordinator:
     ) -> None:
         if isinstance(event, Connected):
             self._clear_arm_timers()
+            self.discovery_ready.clear()
             self._active_conn = conn
             self._session_started = incoming
             self._session_ready = time.monotonic()
@@ -2321,6 +2344,10 @@ class DscNeoCoordinator:
             # Repairs issue so the user sees "needs attention" in the UI
             # instead of just a quiet "failed" sensor state.
             if is_auth_failure_reason(event.reason):
+                if self.discovering:
+                    self.discovery_auth_failed = True
+                    self.discovery_ready.set()
+                    return
                 set_auth_failed_issue(self.hass, self.entry_id, event.reason)
                 # Also kick off HA's first-class reauthentication flow so
                 # the user gets a "Reconfigure required" prompt directly
@@ -2663,7 +2690,8 @@ class DscNeoCoordinator:
         # Update HA Repairs issues so actionable troubles get a
         # user-facing prompt (cellular trouble, AC loss, battery, ...).
         active_groups = {gid for gid, val in new_groups.items() if val != 0}
-        sync_trouble_issues(self.hass, self.entry_id, active_groups, reported=set(new_groups))
+        if not self.discovering:
+            sync_trouble_issues(self.hass, self.entry_id, active_groups, reported=set(new_groups))
 
     @callback
     def _handle_section_read_response(self, msg: SectionReadResponse) -> None:

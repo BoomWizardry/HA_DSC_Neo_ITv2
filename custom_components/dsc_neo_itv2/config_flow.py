@@ -7,7 +7,7 @@ Flow:
                   reaches the OpenSession step
   3. ``confirm``: show captured Integration ID; let user enter (or accept
                   the default) Type 2 access code + optional stored PIN;
-                  finalise the entry
+                  wait for authenticated discovery before creating the entry
 """
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ from homeassistant.helpers.selector import (
 )
 import voluptuous as vol
 
+from . import PENDING_DISCOVERY, make_coordinator
 from .const import (
     CONF_ENABLE_PANEL,
     CONF_ENCRYPTION_TYPE,
@@ -224,7 +225,7 @@ def _known_encryption_type(entry: config_entries.ConfigEntry) -> int | None:
     return live if live in (1, 2) else None
 
 
-async def _probe_first_panel(host: str, port: int, timeout: float = 120) -> dict[str, Any]:
+async def _probe_first_panel(host: str, port: int, timeout: float = 240) -> dict[str, Any]:
     """Bind a one-shot listener; return ``{"integration_id", "encryption_type"}``
     from the first panel that connects. Raises on timeout."""
     fut: asyncio.Future[dict[str, Any]] = asyncio.get_event_loop().create_future()
@@ -289,6 +290,10 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._port: int = DEFAULT_PORT
         self._integration_id: str | None = None
         self._encryption_type: int = 2
+        self._discovery_task: asyncio.Task | None = None
+        self._pending_data: dict[str, Any] = {}
+        self._candidate = None
+        self._expiry: asyncio.TimerHandle | None = None
         self._probe_task: asyncio.Task | None = None
         # When set, the flow is editing an existing entry rather than
         # creating a new one. Populated by async_step_reconfigure.
@@ -434,8 +439,11 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._probe_task = None
             return self.async_abort(reason="probe_failed")
 
+        encryption_type = info.get("encryption_type")
+        if encryption_type not in (1, 2):
+            return self.async_abort(reason="unknown_encryption_type")
         self._integration_id = info["integration_id"]
-        self._encryption_type = int(info.get("encryption_type") or 2)
+        self._encryption_type = encryption_type
         self._probe_task = None
         return await self.async_step_confirm()
 
@@ -480,9 +488,8 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         data=data,
                         reason="reconfigure_successful",
                     )
-                return self.async_create_entry(
-                    title=f"DSC Neo {self._integration_id}", data=data,
-                )
+                self._pending_data = data
+                return await self.async_step_discover()
 
         # Pre-fill from existing entry data on reconfigure so the user
         # only re-types what they want to change; a new install suggests
@@ -502,6 +509,107 @@ class DscNeoItV2ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 "encryption_type": str(self._encryption_type),
             },
         )
+
+    @callback
+    def _discard_candidate(self) -> None:
+        if self._expiry is not None:
+            self._expiry.cancel()
+            self._expiry = None
+        if (panel := self._candidate) is not None:
+            self._candidate = None
+            self.hass.async_create_task(panel.async_stop())
+
+    @callback
+    def async_remove(self) -> None:
+        """Release listeners when the user closes the wizard."""
+        for task in (self._probe_task, self._discovery_task):
+            if task is not None and not task.done():
+                task.cancel()
+        self._discard_candidate()
+
+    async def _discover(self) -> str | None:
+        panel = make_coordinator(self.hass, self.flow_id, self._pending_data)
+        panel.discovering = True
+        self._candidate = panel
+        try:
+            async with asyncio.timeout(360):
+                await panel.async_start()
+                await panel.discovery_ready.wait()
+                if panel.discovery_auth_failed:
+                    return "discovery_auth"
+                # The last label request can still be in flight. Optional
+                # labels and missing installer access must not block setup.
+                for attempt in range(40):
+                    summary = panel.synchronization_summary()
+                    if summary["status"] == "offline":
+                        return "discovery_lost"
+                    if panel.has_panel_config:
+                        labels = all(
+                            z in panel.zone_labels for z, kind in panel.zone_definitions.items()
+                            if kind
+                        ) and all(
+                            n in panel.partition_labels
+                            for n, enabled in panel.partition_enabled.items() if enabled
+                        )
+                        if summary["status"] == "complete" and labels:
+                            break
+                    elif panel.zones and panel.partitions and attempt >= 12:
+                        break
+                    await asyncio.sleep(0.25)
+                if panel.synchronization_summary()["status"] == "offline":
+                    return "discovery_lost"
+                # A browser can disappear between progress and finish.
+                self._expiry = asyncio.get_running_loop().call_later(120, self._discard_candidate)
+                return None
+        except TimeoutError:
+            return "discovery_timeout"
+        except OSError:
+            return "bind_failed"
+        except Exception:
+            _LOGGER.exception("DSC setup discovery failed")
+            return "probe_failed"
+        finally:
+            if self._expiry is None and self._candidate is panel:
+                self._candidate = None
+                await panel.async_stop()
+
+    async def async_step_discover(self, user_input: dict | None = None) -> FlowResult:
+        """Keep HA's assignment dialog behind authenticated discovery."""
+        starting = self._discovery_task is None
+        if starting:
+            self._discovery_task = self.hass.async_create_task(self._discover())
+        if starting or not self._discovery_task.done():
+            return self.async_show_progress(
+                step_id="discover", progress_action="discover",
+                progress_task=self._discovery_task,
+            )
+        return self.async_show_progress_done(next_step_id="finish")
+
+    async def async_step_finish(self, user_input: dict | None = None) -> FlowResult:
+        """Transfer listener ownership without reconnecting the communicator."""
+        error = self._discovery_task.result()
+        panel = self._candidate
+        if error or panel is None or panel.synchronization_summary()["status"] == "offline":
+            self._discard_candidate()
+            return self.async_abort(reason=error or "discovery_lost")
+        self._abort_if_unique_id_configured()
+        pending = self.hass.data.setdefault(PENDING_DISCOVERY, {})
+        key = self._integration_id
+        if key in pending:
+            self._discard_candidate()
+            return self.async_abort(reason="already_configured")
+        if self._expiry is not None:
+            self._expiry.cancel()
+        self._candidate = None
+
+        def expire() -> None:
+            if key in pending and pending[key][1] is panel:
+                pending.pop(key)
+                self.hass.async_create_task(panel.async_stop())
+
+        timer = asyncio.get_running_loop().call_later(60, expire)
+        pending[key] = (self._pending_data, panel, timer)
+        return self.async_create_entry(title=f"DSC Neo {key}", data=self._pending_data)
 
 
 class DscNeoOptionsFlow(config_entries.OptionsFlow):
