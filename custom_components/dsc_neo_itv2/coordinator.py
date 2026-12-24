@@ -2878,10 +2878,11 @@ class DscNeoCoordinator:
         s2 = msg.partition_status[1] if len(msg.partition_status) > 1 else 0
         s3 = msg.partition_status[2] if len(msg.partition_status) > 2 else 0
         _LOGGER.debug("DSC sync status p=%d selector=%d s1=%#04x", partition_no, selector, s1)
-        # Only ready/disarmed with optional chime, no other flags or extra bytes.
+        # Observed idle HS2064 replies include 02 00 10. Preserve the
+        # undocumented 0x10 bit and reject all other nonzero status3 values.
         part.quiet_since = (
             time.monotonic()
-            if len(msg.partition_status) == 3 and s1 == 2 and s2 in (0, 0x20) and s3 == 0
+            if len(msg.partition_status) == 3 and s1 == 2 and s2 in (0, 0x20) and s3 in (0, 0x10)
             else None
         )
         old_fire_pre_alert = part.is_fire_pre_alert

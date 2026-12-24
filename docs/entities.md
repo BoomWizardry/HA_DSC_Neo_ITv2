@@ -392,10 +392,13 @@ state. Generic command responses alone cannot confirm a bypass.
 ## Partition refresh timing
 
 The coordinator checks for work every minute after startup recovery. A complete
-three-byte ready/disarmed report with no flags except optional chime allows
+three-byte ready/disarmed report (first byte 02, second 00 or 20 for chime,
+third 00 or 10) allows
 the next two ordinary reads for that partition to be skipped. A report aged
 150 seconds or more is due at the next pass (normally about three minutes
-after receipt). This can delay correction of a missed notification. Busy
+after receipt). The HS2064 reported third byte 10 while idle. Its precise
+meaning is unknown and the raw byte is preserved. Any other nonzero
+third byte keeps normal polling. Deferring a read can delay correction of a missed notification. Busy
 sessions and transport failures can delay reads further.
 
 Armed, incomplete and troubled partitions keep their usual cadence. Trouble,
