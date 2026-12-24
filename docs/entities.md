@@ -101,7 +101,9 @@ default. Each flag stays unknown until its own notification or a complete
 zone record arrives in this connection. The same applies to the primary
 sensor attributes for those flags. The battery flag indicates a warning,
 not a percentage. Both diagnostics use existing coordinator updates.
-A manual panel configuration read can discover wireless enrollment.
+The first configuration read with an installer code checks wireless enrollment
+for defined zones. Cached reconnects skip this read. Use Reload panel config
+to refresh enrollment or populate an older cache.
 If enrollment is removed, existing diagnostics become unavailable.
 
 | Property | Value |

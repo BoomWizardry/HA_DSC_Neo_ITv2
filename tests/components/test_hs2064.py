@@ -22,6 +22,32 @@ def panel():
             yield instance
 
 
+@pytest.mark.parametrize(
+    ("cached", "forced", "expected"),
+    [(False, False, True), (True, False, False), (True, True, True)],
+)
+async def test_initial_wireless_discovery(panel, cached, forced, expected):
+    """Only initial discovery and explicit reloads read wireless enrollment."""
+    conn = SimpleNamespace(is_open=True, send_message=AsyncMock())
+    panel._active_conn = conn
+    panel.max_zones = 64
+    panel.max_partitions = 8
+    panel.installer_code = "1234"
+    panel.has_panel_config = cached
+    panel._force_reload_config = forced
+    with (
+        patch.object(dsc.asyncio, "sleep", new_callable=AsyncMock),
+        patch.object(panel, "_read_panel_config", new_callable=AsyncMock) as read,
+    ):
+        await panel._initial_state_pull(conn)
+    assert conn.send_message.await_count >= 2
+    if expected:
+        read.assert_awaited_once_with(conn, 64, 8, read_wireless=True)
+    else:
+        read.assert_not_awaited()
+    assert not panel._force_reload_config
+
+
 def status(panel, selector, data):
     panel._update_partition_status(
         dsc.ModulePartitionStatus(partition=selector, partition_status=bytes.fromhex(data))

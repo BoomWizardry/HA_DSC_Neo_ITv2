@@ -1642,11 +1642,10 @@ class DscNeoCoordinator:
                 and (not self.has_panel_config or self._force_reload_config)
             )
             if should_read_config:
-                manual_reload = self._force_reload_config
                 self._force_reload_config = False
                 try:
                     await self._read_panel_config(
-                        conn, max_zones, max_partitions, read_wireless=manual_reload,
+                        conn, max_zones, max_partitions, read_wireless=True,
                     )
                 except Exception:  # pragma: no cover (best-effort)
                     _LOGGER.exception("Installer-mode config read failed")
