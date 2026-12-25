@@ -75,10 +75,10 @@ def test_encoding_is_deterministic(msg):
 def test_messages_are_frozen_dataclasses(msg):
     assert dataclasses.is_dataclass(msg)
     fields = dataclasses.fields(msg)
-    if not fields:
-        pytest.skip("no fields to mutate")
+    # Even a message with an empty body must reject an instance override of COMMAND.
+    attribute = fields[0].name if fields else "COMMAND"
     with pytest.raises(dataclasses.FrozenInstanceError):
-        setattr(msg, fields[0].name, 0)
+        setattr(msg, attribute, 0)
 
 
 # --------------------------------------------------------------------------
