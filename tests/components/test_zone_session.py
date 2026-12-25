@@ -1,14 +1,17 @@
 """Home Assistant state updates from panel session events."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import async_get_platforms
 import pytest
 
 from custom_components.dsc_neo_itv2 import coordinator as dsc
 from custom_components.dsc_neo_itv2.binary_sensor import DscNeoTroubleGroupEntity
 from custom_components.dsc_neo_itv2.const import DOMAIN
+from custom_components.dsc_neo_itv2.dsc_itv2.messages import SingleZoneBypassWrite
 from custom_components.dsc_neo_itv2.switch import DscNeoZoneBypassSwitch
 
 ZONE = "binary_sensor.dsc_neo_zone_001"
@@ -111,3 +114,59 @@ async def test_entities_use_dispatcher_without_polling(hass, live_panel):
         assert state(suffix).state == "unavailable"
 
     assert not [entity.entity_id for entity in entities.values() if entity.should_poll]
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["no-report", "opening-only"])
+async def test_toggle_requires_known_bypass_state(hass, live_panel, partial):
+    live_panel._dispatch_event(connection(), dsc.Connected("second", 2, 5, 63))
+    if partial:
+        msg = dsc.NotificationLifestyleZoneStatus(1, 0)
+        live_panel._handle_notification(
+            dsc.Notification(int(msg.COMMAND), type(msg).__name__, b"", msg)
+        )
+    await hass.async_block_till_done()
+    assert hass.states.get(BYPASS).state == "unknown"
+    live_panel.async_bypass_zone = AsyncMock()
+    with pytest.raises(HomeAssistantError, match="bypass state is unknown"):
+        await hass.services.async_call("switch", "toggle", {"entity_id": BYPASS}, blocking=True)
+    live_panel.async_bypass_zone.assert_not_awaited()
+
+
+@pytest.mark.parametrize("active", [False, True])
+async def test_toggle_reverses_reported_bypass_state(hass, live_panel, active):
+    writes = []
+
+    async def respond(msg):
+        if isinstance(msg, SingleZoneBypassWrite):
+            writes.append((msg.partition, msg.zone_number, msg.bypass_state))
+            live_panel._apply_bypass_delta(msg.zone_number, bool(msg.bypass_state))
+
+    live_panel._active_conn.send_message.side_effect = respond
+    live_panel._apply_bypass_delta(1, active)
+    await hass.async_block_till_done()
+    await hass.services.async_call("switch", "toggle", {"entity_id": BYPASS}, blocking=True)
+    await hass.async_block_till_done()
+    assert writes == [(1, 1, int(not active))]
+    assert hass.states.get(BYPASS).state == ("off" if active else "on")
+
+
+@pytest.mark.parametrize("change", ["session", "state"])
+async def test_queued_toggle_requires_original_session_and_state(
+    hass, live_panel, mock_config_entry, change
+):
+    original = live_panel._active_conn
+    switch = DscNeoZoneBypassSwitch(live_panel, mock_config_entry, 1)
+    async with live_panel._bypass_lock:
+        task = asyncio.create_task(switch.async_toggle())
+        await asyncio.sleep(0)
+        assert not task.done()
+        if change == "session":
+            live_panel._dispatch_event(connection(), dsc.Connected("second", 2, 5, 63))
+            live_panel._apply_bypass_delta(1, True)
+        else:
+            live_panel._apply_bypass_delta(1, False)
+
+    with pytest.raises(HomeAssistantError, match="bypass state changed"):
+        await task
+    original.send_message.assert_not_awaited()
+    live_panel._active_conn.send_message.assert_not_awaited()

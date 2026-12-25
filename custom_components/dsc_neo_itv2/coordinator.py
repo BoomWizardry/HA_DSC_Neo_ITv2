@@ -566,7 +566,7 @@ class DscNeoCoordinator:
 
     async def async_bypass_zone(
         self, partition: int, zone: int, bypass: bool, *, user_code: str | None = None,
-        from_switch: bool = False,
+        from_switch: bool = False, toggle: bool = False,
     ) -> None:
         """Write a bypass inside the normal user bypass menu ([*][1]).
 
@@ -592,7 +592,17 @@ class DscNeoCoordinator:
                 "menu without a code (the panel may reject it)",
                 zone, bypass,
             )
+        original_conn = self._active_conn
         async with self._bypass_lock:
+            # A queued toggle depends on the state seen in the original session.
+            if toggle:
+                current = self.zones.get(zone)
+                if (
+                    self._active_conn is not original_conn
+                    or current is None or not current.bypass_reported
+                    or current.is_bypassed == bypass
+                ):
+                    raise RuntimeError("Zone bypass state changed. Check the switch and retry.")
             # A full read may have changed eligibility while a control waited.
             # The explicit bypass_zone service has its own contract.
             if (from_switch or user_code is not None) and (

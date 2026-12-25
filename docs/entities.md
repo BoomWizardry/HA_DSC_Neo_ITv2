@@ -274,6 +274,11 @@ existing entity IDs and preferences when a zone changes type.
 
 Attributes: `zone_number`, `label`.
 
+After reconnecting, the switch shows `unknown` until the panel reports the
+zone's bypass state. A toggle requires a known state. If the session or
+bypass state changes while the toggle is queued, check the switch and retry.
+Explicit turn-on and turn-off commands still specify their own target state.
+
 The switch looks up the zone assignment on each use. It sends a request
 only when exactly one enabled partition matches. For a shared zone, use
 `dsc_neo_itv2.bypass_zone` with the intended partition. If assignments are

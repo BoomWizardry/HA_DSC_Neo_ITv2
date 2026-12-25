@@ -25,12 +25,12 @@ async def test_switch_routes_both_directions(coordinator, zone, partition):
     switch = DscNeoZoneBypassSwitch(coordinator, SimpleNamespace(entry_id="test"), zone)
     await switch.async_turn_on()
     coordinator.async_bypass_zone.assert_awaited_once_with(
-        partition=partition, zone=zone, bypass=True, from_switch=True,
+        partition=partition, zone=zone, bypass=True, from_switch=True, toggle=False,
     )
     coordinator.async_bypass_zone.reset_mock()
     await switch.async_turn_off()
     coordinator.async_bypass_zone.assert_awaited_once_with(
-        partition=partition, zone=zone, bypass=False, from_switch=True,
+        partition=partition, zone=zone, bypass=False, from_switch=True, toggle=False,
     )
 
 
@@ -47,7 +47,9 @@ async def test_switch_rechecks_assignment_after_reload(coordinator):
     switch = DscNeoZoneBypassSwitch(coordinator, SimpleNamespace(entry_id="test"), 40)
     coordinator.zone_partition_assignment = {2: [40], 5: [40]}
     await switch.async_turn_off()
-    coordinator.async_bypass_zone.assert_awaited_once_with(partition=2, zone=40, bypass=False, from_switch=True)
+    coordinator.async_bypass_zone.assert_awaited_once_with(
+        partition=2, zone=40, bypass=False, from_switch=True, toggle=False,
+    )
 
 
 @pytest.mark.parametrize(("definition", "flags"), [(8, 8), (66, 8), (3, 0), (3, 0xF7)])

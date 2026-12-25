@@ -137,7 +137,14 @@ class DscNeoZoneBypassSwitch(DscNeoZoneBase, SwitchEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._set_bypass(False)
 
-    async def _set_bypass(self, bypass: bool) -> None:
+    async def async_toggle(self, **kwargs: Any) -> None:
+        # HA's default toggle treats an unknown state as off.
+        current = self.is_on
+        if current is None:
+            raise HomeAssistantError("Zone bypass state is unknown. Wait for a panel update.")
+        await self._set_bypass(not current, toggle=True)
+
+    async def _set_bypass(self, bypass: bool, *, toggle: bool = False) -> None:
         # Resolve at click time because a config reload can move a zone.
         coord = self._coordinator
         if not self._eligible():
@@ -154,7 +161,8 @@ class DscNeoZoneBypassSwitch(DscNeoZoneBase, SwitchEntity):
             )
         try:
             await coord.async_bypass_zone(
-                partition=partitions[0], zone=self.zone_number, bypass=bypass, from_switch=True,
+                partition=partitions[0], zone=self.zone_number, bypass=bypass,
+                from_switch=True, toggle=toggle,
             )
         except RuntimeError as exc:
             raise HomeAssistantError(str(exc)) from exc
