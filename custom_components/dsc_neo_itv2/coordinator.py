@@ -138,6 +138,27 @@ BYPASS_PHASE_TIMEOUT = 0.5
 
 
 @dataclass
+class StartupAttempt:
+    """Only relative arrival time and a fixed handshake outcome survive."""
+
+    incoming_ms: int
+    outcome: str = "pending"
+
+    def finish(self, event: Connected | Closed | Failed) -> None:
+        if isinstance(event, Connected):
+            self.outcome = "connected"
+        elif isinstance(event, Closed):
+            self.outcome = "closed"
+        elif event.reason == (
+            "unexpected Connection_Open_Session (0x060a) "
+            "in state AWAITING_OPEN_SESSION_ECHO_ACK"
+        ):
+            self.outcome = "repeated_open"
+        else:
+            self.outcome = "failed"
+
+
+@dataclass
 class ZoneState:
     number: int
     label: str | None = None
@@ -381,6 +402,7 @@ class DscNeoCoordinator:
         self.device_enrollment_seen = 0
         self.section_replies_seen = 0
         self._incoming_count = 0
+        self.startup_attempts: list[StartupAttempt] = []
         self._session_started: float | None = None
         self._session_ready: float | None = None
         self._coverage_ms: int | None = None
@@ -452,6 +474,7 @@ class DscNeoCoordinator:
             self.async_prune_stale_entities()
         self._server = ITv2Server(self.settings, host=self.host, port=self.port)
         await self._server.start()
+        self.startup_attempts.clear()
         self._listener_ready = time.monotonic()
         self._listener_setup_ms = round((self._listener_ready - started) * 1000)
         self._first_incoming = None
@@ -478,6 +501,7 @@ class DscNeoCoordinator:
 
     async def async_stop(self) -> None:
         self.recorder.clear()
+        self.startup_attempts.clear()
         self._clear_arm_timers()
         if self._stop_event_unsub is not None:
             self._stop_event_unsub()
@@ -2478,6 +2502,14 @@ class DscNeoCoordinator:
     async def _handle_connection(self, conn: ITv2Connection) -> None:
         incoming = time.monotonic()
         self._incoming_count += 1
+        attempt = None
+        if (
+            self._listener_ready is not None
+            and 0 <= incoming - self._listener_ready < 300
+            and len(self.startup_attempts) < 16
+        ):
+            attempt = StartupAttempt(round((incoming - self._listener_ready) * 1000))
+            self.startup_attempts.append(attempt)
         if self._first_incoming is None:
             self._first_incoming = incoming
         pending = True
@@ -2489,10 +2521,18 @@ class DscNeoCoordinator:
                 if pending and isinstance(event, (Connected, Closed, Failed)):
                     pending = False
                     self._pending_handshakes -= 1
+                    if attempt is not None:
+                        attempt.finish(event)
                 self._dispatch_event(conn, event, incoming=incoming)
+            if pending and attempt is not None:
+                attempt.outcome = "eof"
         except asyncio.CancelledError:
+            if pending and attempt is not None:
+                attempt.outcome = "cancelled"
             raise
         except Exception:  # pragma: no cover (defensive)
+            if pending and attempt is not None:
+                attempt.outcome = "error"
             _LOGGER.exception("DSC connection handler crashed")
         finally:
             # Transport EOF can end the stream without a terminal codec event.
@@ -2688,6 +2728,7 @@ class DscNeoCoordinator:
                 zone.open_reported = True
                 zone.is_open = bool(msg.status)
             self._send_zone_signal(zone.number)
+            self.recorder.capture(self, msg)
             if zone.is_open != old_open:
                 self._fire_event(EVENT_ZONE_CHANGE, {
                     "zone": zone.number,
@@ -2699,14 +2740,17 @@ class DscNeoCoordinator:
             self._clear_map_at = None
             if msg.bypass_status in (0, 1) and 1 <= msg.zone_number <= (self.max_zones or 128):
                 self._apply_bypass_delta(msg.zone_number, bool(msg.bypass_status))
+            self.recorder.capture(self, msg)
             return
         if isinstance(msg, ModuleStatusZoneBypassStatus):
             mask = msg.bypass_mask()
             self._clear_map_at = time.monotonic() if mask == 0 else None
             if mask is None:
                 _LOGGER.debug("Unmapped bypass bitmap (%d bytes)", len(msg.raw_body))
+                self.recorder.capture(self, msg)
                 return
             self._apply_bypass_map(mask)
+            self.recorder.capture(self, msg)
             return
         if isinstance(msg, ModuleStatusDoorChimeStatus):
             mask = msg.chime_mask()
@@ -2732,6 +2776,7 @@ class DscNeoCoordinator:
             part = self._touch_partition(msg.partition_number)
             # ReadyToArm = 1, ReadyToForceArm = 2; anything else = not ready
             part.is_ready = msg.status in (1, 2)
+            self.recorder.capture(self, msg)
             self._send_partition_signal(part.number)
             return
         if isinstance(msg, NotificationPartitionTroubleStatus):
@@ -2843,6 +2888,7 @@ class DscNeoCoordinator:
             return
         if isinstance(msg, ProgrammingLeadInOut):
             self._receive_bypass_menu(msg)
+            self.recorder.capture(self, msg)
             return
         # Known-but-uninteresting noise: silently absorb so we don't
         # spam the log with "Unhandled" warnings.

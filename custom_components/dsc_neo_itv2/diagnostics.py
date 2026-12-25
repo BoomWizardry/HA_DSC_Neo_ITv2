@@ -34,6 +34,10 @@ async def async_get_config_entry_diagnostics(
         "entry": entry_dump,
         "coordinator": {
             "connection_state": coord.connection_state,
+            "startup_attempts": [
+                {"incoming_ms": attempt.incoming_ms, "outcome": attempt.outcome}
+                for attempt in coord.startup_attempts
+            ],
             "connection_timing": {
                 key: timing[key] for key in (
                     "listener_setup_ms", "incoming_count", "first_incoming_ms",

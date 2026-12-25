@@ -70,6 +70,7 @@ async def test_live_export():
         zone_partition_assignment={1: [1, 2]}, trouble={"label": "private-trouble"},
         messages_seen=42, enrollment_status_seen=1,
         device_enrollment_seen=0, section_replies_seen=12,
+        startup_attempts=[SimpleNamespace(incoming_ms=120, outcome="connected", peer="private-peer")],
         connection_timing=lambda: {**timing, "peer": "private-peer"},
         synchronization_summary=lambda: {
             "status": "incomplete", "detail": "private-detail",
@@ -87,7 +88,7 @@ async def test_live_export():
         "connection_state", "connection_timing", "synchronization", "panel_firmware",
         "max_zones", "max_partitions", "max_users", "has_panel_config",
         "assignment_encoding", "zone_count", "enabled_zone_count", "partition_count",
-        "enabled_partition_count", "message_counts",
+        "enabled_partition_count", "message_counts", "startup_attempts",
     }
     assert coord["message_counts"] == {
         "total": 42, "enrollment_status": 1, "device_enrollment": 0, "section_replies": 12,

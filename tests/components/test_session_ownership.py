@@ -359,3 +359,53 @@ async def test_authenticated_owner_ends_during_another_handshake(panel):
         await other
         await asyncio.gather(*panel._tasks)
     assert panel.connection_state == dsc.CONN_STATE_FAILED
+
+
+async def test_startup_attempts_are_bounded_and_private(panel):
+    from custom_components.dsc_neo_itv2.diagnostics import async_get_config_entry_diagnostics
+    from tools.replay_alarm_trace import replay
+
+    async def attempt(event):
+        async def events():
+            if event is not None:
+                yield event
+
+        await panel._handle_connection(connection(events))
+
+    panel._listener_ready = dsc.time.monotonic()
+    await attempt(
+        dsc.Failed(
+            "unexpected Connection_Open_Session (0x060a) in state AWAITING_OPEN_SESSION_ECHO_ACK"
+        )
+    )
+    await attempt(dsc.Failed("private failure text"))
+    await attempt(None)
+    await attempt(dsc.Connected("private session", 2, 5, 63))
+    await asyncio.gather(*panel._tasks)
+    panel._listener_ready -= 301
+    await attempt(None)
+    assert len(panel.startup_attempts) == 4
+    panel._listener_ready += 301
+    for _ in range(15):
+        await attempt(dsc.Closed("private"))
+    entry = SimpleNamespace(runtime_data=panel, version=1)
+    data = await async_get_config_entry_diagnostics(panel.hass, entry)
+    attempts = data["coordinator"]["startup_attempts"]
+    assert len(attempts) == 16
+    assert [a["outcome"] for a in attempts[:5]] == [
+        "repeated_open",
+        "failed",
+        "eof",
+        "connected",
+        "closed",
+    ]
+    assert all(set(a) == {"incoming_ms", "outcome"} for a in attempts)
+    assert "private" not in str(attempts)
+    lines = replay({"data": data, "private": "private"})
+    assert lines == replay(data)
+    assert lines[0].endswith("handshake=repeated_open")
+    attempts[0]["outcome"] = "private"
+    with pytest.raises(ValueError):
+        replay(data)
+    assert panel.startup_attempts[0].outcome == "repeated_open"
+    assert panel.recorder.status()["state"] == "idle"

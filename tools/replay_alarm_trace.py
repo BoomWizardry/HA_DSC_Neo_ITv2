@@ -1,4 +1,4 @@
-"""Replay a private alarm timeline offline, with only the Python standard library."""
+"""Review private DSC traces or startup diagnostics offline using Python's standard library."""
 
 import argparse
 import json
@@ -24,6 +24,8 @@ STEPS = {
     "reply_timeout",
 }
 REASONS = {"stopped", "timeout", "error", "limit"}
+V3 = "dsc_neo_itv2.alarm-trace/3"
+OBSERVATIONS = {"bypass_map", "bypass", "opening", "ready", "programming"}
 
 
 def require(condition):
@@ -42,22 +44,79 @@ def kind(alarm, fire, burglary):
     return "+".join(k for k, flag in (("fire", fire), ("burglary", burglary)) if flag) or "unknown"
 
 
+def flag(value):
+    require(value is None or type(value) is bool)
+    return "unknown" if value is None else "yes" if value else "no"
+
+
+def startup(data):
+    """Print only the allowlisted handshake history, never other HA export fields."""
+    attempts = data["coordinator"]["startup_attempts"]
+    require(isinstance(attempts, list) and len(attempts) <= 16)
+    lines = []
+    for attempt in attempts:
+        ms, outcome = attempt["incoming_ms"], attempt["outcome"]
+        require(type(ms) is int and 0 <= ms <= 300000)
+        require(
+            outcome
+            in {
+                "pending",
+                "connected",
+                "closed",
+                "eof",
+                "failed",
+                "repeated_open",
+                "cancelled",
+                "error",
+            }
+        )
+        lines.append(f"+{ms:6d} ms  incoming handshake={outcome}")
+    return lines or ["No startup attempts recorded"]
+
+
+def observation(row, partitions, zones):
+    event = row["event"]
+    if event == "bypass_map":
+        keys = ("valid", "before_zones", "all_clear")
+        return " ".join(f"{key}={flag(row[key])}" for key in keys)
+    if event in {"opening", "bypass"}:
+        name = zones.setdefault(alias(row["zone"], "z"), f"Z{len(zones) + 1}")
+        keys = ("snapshot", "bypassed", "alarm", "fault")
+        return name + " " + " ".join(f"{key}={flag(row[key])}" for key in keys)
+    name = partitions.setdefault(alias(row["partition"], "p"), f"P{len(partitions) + 1}")
+    if event == "programming":
+        require(row["phase"] in {"enter", "exit", "unknown"})
+        require(row["mode"] in {"installer", "bypass", "other"})
+        return f"{name} {row['phase']} mode={row['mode']}"
+    if event == "ready":
+        return f"{name} ready={flag(row['ready'])}"
+    return f"{name} programming={flag(row['programming'])} ready={flag(row['ready'])}"
+
+
 def replay(trace):
     """Compare recorded decisions with the evidence available after each update."""
+    require(isinstance(trace, dict))
+    if "format" not in trace:
+        return startup(trace.get("data", trace))
     version = trace["format"]
-    require(version in {"dsc_neo_itv2.alarm-trace/1", "dsc_neo_itv2.alarm-trace/2"})
+    require(version in {"dsc_neo_itv2.alarm-trace/1", "dsc_neo_itv2.alarm-trace/2", V3})
     require(trace["reason"] in REASONS)
     rows = trace["events"]
     require(isinstance(rows, list) and len(rows) <= 256)
     previous = differences = 0
     names = {}
+    zones = {}
     lines = []
     for index, row in enumerate(rows):
         ms, event = row["ms"], row["event"]
         require(type(ms) is int and previous <= ms <= 300000)
         previous = ms
+        if event in OBSERVATIONS:
+            require(index > 0 and version == V3)
+            lines.append(f"+{ms:6d} ms  {event} {observation(row, names, zones)}")
+            continue
         if event in STEPS:
-            require(index > 0 and version == "dsc_neo_itv2.alarm-trace/2")
+            require(index > 0 and version in {"dsc_neo_itv2.alarm-trace/2", V3})
             line = f"+{ms:6d} ms  {event}"
             if event in {"session_cleanup", "request_interrupted", "reply_timeout"}:
                 require(type(row["waiters_pending"]) is bool)
@@ -82,6 +141,11 @@ def replay(trace):
         if event in {"initial", "connection"}:
             require(row["connection"] in {"connected", "disconnected", "handshaking", "failed"})
             line += f" {row['connection']}"
+        elif version == V3 and event == "partition":
+            line += " " + observation(row, names, zones)
+        elif version == V3 and event == "zones":
+            require(type(row["records"]) is int and 0 <= row["records"] <= 65535)
+            line += f" records={row['records']} incomplete={flag(row['incomplete'])}"
         lines.append(line)
         for pid, state in row["partitions"].items():
             name = names.setdefault(alias(pid, "p"), f"P{len(names) + 1}")
@@ -112,7 +176,7 @@ def main():
         require(len(data) <= 1024 * 1024)
         lines = replay(json.loads(data))
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
-        parser.error("Unreadable, oversized or incompatible alarm trace.")
+        parser.error("Unreadable, oversized or incompatible trace or diagnostics.")
     print("\n".join(lines))
 
 

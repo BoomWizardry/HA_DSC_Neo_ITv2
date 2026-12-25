@@ -215,7 +215,8 @@ async def test_replay_versions_and_marker_allowlist(device):
     recorder.stop()
     trace = recorder.export()
     assert len(trace["events"]) == len(STEPS) + 1
-    assert trace["format"] == "dsc_neo_itv2.alarm-trace/2"
+    assert trace["format"] == "dsc_neo_itv2.alarm-trace/3"
+    assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/2"})
     assert any("captures_released=True" in line for line in replay(trace))
     trace["format"] = "dsc_neo_itv2.alarm-trace/1"
     with pytest.raises(ValueError):
@@ -243,3 +244,58 @@ async def test_disarm_refresh_trace(device, monkeypatch, fails):
     ]
     assert "private" not in json.dumps(rows)
     conn.send_message.assert_awaited_once()
+
+
+async def test_partial_reports_and_programming_observations(device):
+    from datetime import datetime
+
+    trace = device.recorder
+    trace.start(device)
+    for msg in (
+        dsc.ModuleStatusZoneBypassStatus(b"\x01\x00\x01" + bytes(15)),
+        dsc.NotificationLifestyleZoneStatus(1, 0),
+        dsc.SingleZoneBypassStatus(1, 0),
+        dsc.ModuleZoneStatus(1, 2, 1, bytes([0])),
+        dsc.NotificationLifestyleZoneStatus(1, 1),
+        dsc.NotificationPartitionReadyStatus(1, 3),
+        dsc.ProgrammingLeadInOut(1, 0, 123456, 3, 0, datetime(2026, 1, 1)),
+        dsc.ModulePartitionStatus(1, b"\x02\x08"),
+        dsc.ModulePartitionStatus(1, b"\x02"),
+        dsc.ProgrammingLeadInOut(1, 1, 123456, 3, 0, datetime(2026, 1, 1)),
+        dsc.ModuleStatusZoneBypassStatus(b"private-invalid"),
+    ):
+        device._handle_notification(dsc.Notification(int(msg.COMMAND), "private", b"private", msg))
+    trace.stop()
+    data = trace.export()
+    serialized = json.dumps(data)
+    assert (
+        "private" not in serialized
+        and "user_code" not in serialized
+        and "date_time" not in serialized
+    )
+    lines = "\n".join(replay(data))
+    assert "bypass_map valid=yes before_zones=yes all_clear=no" in lines
+    assert "opening Z1 snapshot=no bypassed=yes alarm=unknown fault=unknown" in lines
+    assert "bypass Z1 snapshot=no bypassed=no" in lines
+    assert "zones records=1 incomplete=yes" in lines
+    assert "opening Z1 snapshot=yes bypassed=no alarm=no fault=no" in lines
+    assert "ready P1 ready=no" in lines
+    assert "programming P1 enter mode=installer" in lines
+    assert "partition P1 programming=yes ready=yes" in lines
+    assert "partition P1 programming=unknown ready=yes" in lines
+    assert "programming P1 exit mode=installer" in lines
+    assert "bypass_map valid=no before_zones=no all_clear=unknown" in lines
+    assert "123456" not in lines
+    row = next(r for r in data["events"] if r["event"] == "programming")
+    row["mode"] = "private"
+    with pytest.raises(ValueError):
+        replay(data)
+
+
+async def test_startup_history_clears_on_stop(device):
+    device.startup_attempts.append(dsc.StartupAttempt(123))
+    device.recorder.start(device)
+    device.recorder.clear()
+    assert device.startup_attempts[0].outcome == "pending"
+    await device.async_stop()
+    assert not device.startup_attempts

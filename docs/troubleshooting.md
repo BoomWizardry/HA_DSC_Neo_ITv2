@@ -83,6 +83,15 @@ synchronization, capacities, counts and cache format. Missing zone and
 partition numbers are included to help identify gaps. When the integration
 is unloaded, only the entry schema version is available.
 
+For startup issues, download diagnostics before reloading again. The listener
+automatically keeps up to 16 incoming attempts from its first five minutes in
+memory. Each row in `coordinator.startup_attempts` gives the arrival time in
+milliseconds since listener startup and the handshake outcome. A
+`repeated_open` means another session opening arrived while the listener
+was waiting for the echo acknowledgement. The cause remains unknown.
+`connected` confirms the handshake only. Check synchronization separately.
+Unloading or restarting clears the history.
+
 The summary omits entry titles and IDs, configuration data and options,
 network addresses, labels, zone assignments, user slots, raw status bytes
 and live alarm states. Older downloads may contain the Integration ID in
@@ -241,7 +250,14 @@ session identifiers, responses or error text. It can show a discarded stale
 notification, cancellation of a delayed refresh, or a recovery send. A send
 records local transmission only. Confirm actual panel state separately.
 
-The reader accepts both the original alarm format and the extended format.
+Trace version 3 separates programming notifications from the programming and
+ready flags in partition reports. It also shows early bypass maps, individual
+bypass and opening reports, and how many complete zone records arrived.
+`snapshot=no` means the zone lacks a full report for this connection.
+Treat unknown flags as unresolved. Recording starts manually and cannot
+recover earlier events.
+
+The reader accepts trace versions 1 through 3.
 `read_body_returned` means the read routine returned, even if some answers were
 missing. `session_cleanup` reports whether local captures were released.
 `waiters_pending` covers all registered reply handlers, including legitimate
@@ -249,13 +265,15 @@ replacements. A pending handler alone does not establish a leak. Interruptions
 and timeouts are marked for status, configuration and installer control requests.
 Individual section reads are omitted to avoid filling the buffer.
 
-From the repository root, run the offline comparison with Python 3.
+From the repository root, run the offline reader with Python 3. Use a private
+trace file for the event timeline or a diagnostics download for startup attempts.
+Keep both files outside the checkout.
 
 ```sh
 python3 tools/replay_alarm_trace.py /path/to/private/dsc-alarm-trace.json
 ```
 
-The tool compares the recorded classification with what active assigned zones
+For traces, the tool compares the recorded classification with what active assigned zones
 suggest after each update. P1, P2 and so on follow encounter order. A difference
 can show where evidence arrived late or went stale. It cannot establish the
 physical cause of an alarm. The tool replays snapshots without contacting Home

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from .diagnostic_recorder import DiagnosticRecorder
 from .dsc_itv2 import messages as m
-from .dsc_itv2.enums import ArmingMode
+from .dsc_itv2.enums import ArmingMode, ProgrammingMode
 from .zone_definitions import BURGLARY_DEFINITIONS, FIRE_DEFINITIONS
 
 if TYPE_CHECKING:
@@ -37,7 +37,7 @@ class TraceStep(StrEnum):
 class AlarmTrace(DiagnosticRecorder):
     """Observe alarm classification without retaining packets or identifiers."""
 
-    FORMAT = "dsc_neo_itv2.alarm-trace/2"
+    FORMAT = "dsc_neo_itv2.alarm-trace/3"
 
     def _zone(self, panel: DscNeoCoordinator, number: int) -> dict[str, Any]:
         definition = panel.zone_definitions.get(number)
@@ -77,6 +77,44 @@ class AlarmTrace(DiagnosticRecorder):
                     panel._section_capture is None and panel._response_capture is None
                 )
             return row
+        if isinstance(msg, m.ModuleStatusZoneBypassStatus):
+            mask = msg.bypass_mask()
+            return {
+                "event": "bypass_map",
+                "valid": mask is not None,
+                "before_zones": not panel.zones,
+                "all_clear": mask == 0 if mask is not None else None,
+            }
+        if isinstance(msg, (m.SingleZoneBypassStatus, m.NotificationLifestyleZoneStatus)):
+            number = msg.zone_number
+            zone = panel.zones.get(number)
+            if zone is None:
+                return None
+            complete = panel.has_zone_snapshot(number)
+            return {
+                "event": "bypass" if isinstance(msg, m.SingleZoneBypassStatus) else "opening",
+                "zone": self._alias("z", number),
+                "snapshot": complete,
+                "bypassed": panel.zone_bypass_state(number),
+                "alarm": zone.is_alarm if complete or zone.is_alarm else None,
+                "fault": zone.is_trouble if complete else None,
+            }
+        if isinstance(msg, m.NotificationPartitionReadyStatus):
+            return {
+                "event": "ready",
+                "partition": self._alias("p", msg.partition_number),
+                "ready": {1: True, 2: True, 3: False}.get(msg.status),
+            }
+        if isinstance(msg, m.ProgrammingLeadInOut):
+            return {
+                "event": "programming",
+                "partition": self._alias("p", msg.partition),
+                "phase": {0: "enter", 1: "exit"}.get(msg.programming, "unknown"),
+                "mode": {
+                    ProgrammingMode.InstallersProgramming: "installer",
+                    ProgrammingMode.UserBypassProgramming: "bypass",
+                }.get(msg.mode, "other"),
+            }
         if msg is None:
             row["event"] = "initial" if initial else "connection"
             if panel.connection_state not in {"connected", "disconnected", "failed", "handshaking"}:
@@ -90,6 +128,12 @@ class AlarmTrace(DiagnosticRecorder):
                 event="partition",
                 partition=self._alias("p", selector.bit_length()),
                 complete=len(msg.partition_status) >= 2,
+                programming=(
+                    bool(msg.partition_status[1] & 0x08) if len(msg.partition_status) >= 2 else None
+                ),
+                ready=(
+                    (msg.partition_status[0] & 0x1F) in (2, 4) if msg.partition_status else None
+                ),
             )
         elif isinstance(msg, m.NotificationPartitionAlarmMemory):
             row.update(event="memory", partition=self._alias("p", msg.partition))
@@ -108,7 +152,7 @@ class AlarmTrace(DiagnosticRecorder):
         elif isinstance(msg, m.ModuleZoneStatus):
             size = msg.status_size_in_bytes
             count = min(msg.zone_count, len(msg.zone_status_bytes) // size) if size > 0 else 0
-            row.update(event="zones", incomplete=count != msg.zone_count)
+            row.update(event="zones", incomplete=count != msg.zone_count, records=count)
         else:
             return None
 
