@@ -30,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 import datetime as _dt
+from enum import IntEnum
 from typing import Any
 
 from . import serdes as _s
@@ -1646,10 +1647,37 @@ def decode_module_status_system_trouble_status_new(
     return ModuleStatusSystemTroubleStatusNew(group_bytes=tuple(body))
 
 
+# Observed system-area detail layout on HS2064 / TL280 5.63 Type 2.
+# These are wire discriminators, independent of keypad group numbering.
+POWER_SCOPE = 0x00
+SYSTEM_AREA = 0x00
+
+
+class PowerFault(IntEnum):
+    AC_FAILURE = 0x09
+    BATTERY_MISSING = 0x87
+
+
 @dataclass(frozen=True)
 class ModuleStatusTroubleDetailNotification(_OpaqueBody):
     """Preserve the original body, including unsupported detail layouts."""
     COMMAND = Command.ModuleStatus_Trouble_Detail_Notification
+
+    def power_detail(self) -> tuple[PowerFault, bool] | None:
+        """Accept only the two observed system power transitions."""
+        body = self.raw_body
+        if (
+            len(body) != 7
+            or body[:3] != bytes((1, POWER_SCOPE, 1))
+            or body[4:6] != bytes((1, SYSTEM_AREA))
+            or body[6] not in (0, 1)
+        ):
+            return None
+        try:
+            fault = PowerFault(body[3])
+        except ValueError:
+            return None
+        return fault, bool(body[6])
 
     def zone_detail(self) -> tuple[int, int, bool] | None:
         """Return zone, detail kind and active flag for observed HS2064 layouts."""

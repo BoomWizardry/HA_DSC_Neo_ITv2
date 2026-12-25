@@ -324,7 +324,15 @@
         "name": "Panel connection"
       },
       "system_trouble": {
-        "name": "System trouble"
+        "name": "System trouble",
+        "state_attributes": {
+          "ac_failure": {
+            "name": "Panel AC failure"
+          },
+          "battery_missing": {
+            "name": "Panel battery missing"
+          }
+        }
       },
       "trouble_group": {
         "name": "Trouble: {group}"

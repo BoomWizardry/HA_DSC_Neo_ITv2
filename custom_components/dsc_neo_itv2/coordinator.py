@@ -99,6 +99,7 @@ from .dsc_itv2.messages import (
     NotificationPartitionTroubleStatus,
     PartitionArm,
     PartitionDisarm,
+    PowerFault,
     ProgrammingLeadInOut,
     ResponseTimeAndDate,
     SectionRead,
@@ -252,6 +253,8 @@ class TroubleState:
     see ``TROUBLE_GROUP_LABELS`` in ``dsc_itv2.messages``.
     """
     groups: dict[int, int] = None  # type: ignore[assignment]
+    ac_failure: bool | None = None
+    battery_missing: bool | None = None
 
     def __post_init__(self) -> None:
         if self.groups is None:
@@ -2863,6 +2866,19 @@ class DscNeoCoordinator:
             self._send_partition_signal(part.number); return
         if isinstance(msg, ModuleStatusTroubleDetailNotification):
             self.recorder.capture(self, msg)
+            power = self.power_detail(msg)
+            if power is not None:
+                fault, active = power
+                if fault == PowerFault.AC_FAILURE:
+                    if self.trouble.ac_failure is active:
+                        return
+                    self.trouble.ac_failure = active
+                else:
+                    if self.trouble.battery_missing is active:
+                        return
+                    self.trouble.battery_missing = active
+                self._send_trouble_signal()
+                return
             detail = msg.zone_detail()
             if detail is None:
                 _LOGGER.debug("Unmapped trouble detail (%d bytes)", len(msg.raw_body))
@@ -3001,6 +3017,15 @@ class DscNeoCoordinator:
         _LOGGER.info("Unhandled message cmd=0x%04X", command)
 
     @callback
+    def power_detail(
+        self, msg: ModuleStatusTroubleDetailNotification,
+    ) -> tuple[PowerFault, bool] | None:
+        """Keep unverified session formats opaque."""
+        if self.encryption_type != 2 or self.panel_firmware != "5.63":
+            return None
+        return msg.power_detail()
+
+    @callback
     def _update_system_trouble(
         self, msg: ModuleStatusSystemTroubleStatusNew,
     ) -> None:
@@ -3035,7 +3060,8 @@ class DscNeoCoordinator:
             new = new_groups[gid]
             if old != new:
                 changes.append((gid, old, new))
-        self.trouble = TroubleState(groups=new_groups)
+        # Group snapshots carry no individual system-area detail transitions.
+        self.trouble.groups = new_groups
         for gid, old, new in changes:
             label = TROUBLE_GROUP_LABELS.get(gid, f"Trouble {gid:02d}")
             self._fire_event(EVENT_TROUBLE_CHANGE, {

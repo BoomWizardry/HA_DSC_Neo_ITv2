@@ -215,7 +215,7 @@ async def test_replay_versions_and_marker_allowlist(device):
     recorder.stop()
     trace = recorder.export()
     assert len(trace["events"]) == len(STEPS) + 1
-    assert trace["format"] == "dsc_neo_itv2.alarm-trace/5"
+    assert trace["format"] == "dsc_neo_itv2.alarm-trace/6"
     assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/4"})
     assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/3"})
     assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/2"})

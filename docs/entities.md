@@ -223,7 +223,21 @@ individual zone diagnostics for those reports. No extra reads are sent.
 | Device class | `problem` |
 | Category | diagnostic |
 
-Attributes: `active_groups` (list of `{group, label, bitmap}`), `raw_groups`.
+The `active_groups` and `raw_groups` attributes describe the latest bitmap.
+Two additional attributes track individual panel power notifications (0x0823)
+on Type 2 sessions reporting firmware 5.63. The observed layouts come from
+an HS2064 with a TL280.
+
+| Attribute | What a true value means |
+|---|---|
+| `ac_failure` | The panel reported loss of its AC supply. |
+| `battery_missing` | The panel reported its backup battery missing. A low battery is a different condition. |
+
+Each starts as `null` on connection. A matching restoration sets only that
+attribute to `false`. These are the last individual reports in this session.
+An existing fault may go unreported after reconnect. The aggregate can remain
+unknown even when a power attribute is true. Individual reports do not set or
+clear group bits, generate group events, or change Repairs issues.
 
 ### Trouble group
 
@@ -333,7 +347,8 @@ sets the partition to pending. Disarming clears the delay.
 
 Recognized zone trouble notifications update tamper and low battery
 independently. They do not establish the system trouble bitmap or
-replace a complete zone record. Other trouble layouts remain unmapped.
+replace a complete zone record. Panel power reports are handled separately
+under [Trouble (aggregate)](#trouble-aggregate).
 
 ## `button`
 

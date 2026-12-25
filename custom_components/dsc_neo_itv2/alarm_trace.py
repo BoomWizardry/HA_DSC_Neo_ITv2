@@ -42,7 +42,7 @@ class BypassOutcome(StrEnum):
 class AlarmTrace(DiagnosticRecorder):
     """Observe alarm classification without retaining packets or identifiers."""
 
-    FORMAT = "dsc_neo_itv2.alarm-trace/5"
+    FORMAT = "dsc_neo_itv2.alarm-trace/6"
     _target: int | None = None
 
     def stop(self, reason: str = "stopped") -> None:
@@ -118,6 +118,10 @@ class AlarmTrace(DiagnosticRecorder):
                 "active": bool(msg.value),
             }
         if isinstance(msg, m.ModuleStatusTroubleDetailNotification):
+            power = panel.power_detail(msg)
+            if power is not None:
+                fault, active = power
+                return {"event": "power_detail", "kind": fault.name.lower(), "active": active}
             detail = msg.zone_detail()
             if detail is None:
                 return {"event": "unknown_detail", "length": len(msg.raw_body)}

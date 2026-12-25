@@ -24,7 +24,7 @@ STEPS = {
     "reply_timeout",
 }
 REASONS = {"stopped", "timeout", "error", "limit"}
-VERSIONS = {f"dsc_neo_itv2.alarm-trace/{n}": n for n in range(1, 6)}
+VERSIONS = {f"dsc_neo_itv2.alarm-trace/{n}": n for n in range(1, 7)}
 TROUBLE = {"system_trouble", "zone_trouble", "partition_trouble", "unknown_detail"}
 OBSERVATIONS = {"bypass_map", "bypass", "opening", "ready", "programming"}
 
@@ -155,6 +155,12 @@ def replay(trace):
         if "reported" in row:
             require(target is not None and event in {"zones", "bypass_map"})
             report = f" {target} reported={flag(row['reported'])}"
+        if event == "power_detail":
+            require(index > 0 and version >= 6)
+            require(row["kind"] in {"ac_failure", "battery_missing"})
+            require(type(row["active"]) is bool)
+            lines.append(f"+{ms:6d} ms  power_detail {row['kind']}={flag(row['active'])}")
+            continue
         if event in TROUBLE:
             require(index > 0 and version >= 4)
             lines.append(f"+{ms:6d} ms  {event} {trouble_observation(row, names, zones)}")

@@ -345,6 +345,8 @@ class DscNeoTroubleAnyEntity(_DscNeoTroubleBase):
     def extra_state_attributes(self) -> dict[str, Any]:
         groups = self._coordinator.trouble.groups
         return {
+            "ac_failure": self._coordinator.trouble.ac_failure,
+            "battery_missing": self._coordinator.trouble.battery_missing,
             "active_groups": [
                 {
                     "group": gid,
