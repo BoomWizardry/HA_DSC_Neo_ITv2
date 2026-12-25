@@ -118,6 +118,19 @@ The panel's packed date/time format only encodes years 2000-2063.
 Re-read installer-only programming (zone definitions, partition enables, labels,
 PGM types) and refresh the cache.
 
+A full refresh replaces optional zone attributes and event reporting settings
+with the bytes received during that refresh. Missing bytes remain unknown,
+even when the zone type is unchanged. A reported zero is a known value.
+If required zone definitions or partition assignments are missing, the
+integration keeps the previous configuration.
+
+A targeted DSC Panel read only updates the requested zone settings and the
+control read. A changed definition invalidates the old options for that zone.
+Targeted reads and delayed label updates preserve the timestamp of the last
+full configuration read. If that time is unknown, it stays unknown until a
+full read succeeds.
+Use a full refresh after replacing hardware, even with the same zone type.
+
 | Field | Required | Type |
 |---|---|---|
 | `entry_id` | yes | config entry |

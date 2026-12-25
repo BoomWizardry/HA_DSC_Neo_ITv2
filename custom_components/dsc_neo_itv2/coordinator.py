@@ -974,11 +974,11 @@ class DscNeoCoordinator:
         types, so a change made at the keypad shows up in HA without
         storing the installer code.
         """
+        planned = [((1, 1), 1), *reads]
         conn = self._check_maintenance_allowed()
-        before = dict(self.zone_definitions)
         try:
             results, _extra, _codes = await self._read_sections_session(
-                conn, installer_code, [((1, 1), 1), *reads], timeout, wireless_meta,
+                conn, installer_code, planned, timeout, wireless_meta,
             )
         except RuntimeError as err:
             # "Not in the correct programming mode": the panel was still
@@ -990,17 +990,40 @@ class DscNeoCoordinator:
             await asyncio.sleep(CONFIG_RETRY_PAUSE)
             self._check_maintenance_allowed(conn)
             results, _extra, _codes = await self._read_sections_session(
-                conn, installer_code, [((1, 1), 1), *reads], timeout, wireless_meta,
+                conn, installer_code, planned, timeout, wireless_meta,
             )
-        if self.zone_definitions != before and self.has_panel_config:
-            _LOGGER.info("Panel read changed zone definitions; updating the cache")
-            await self._save_cache_now()
-            for zone_no in self.zone_definitions:
-                async_dispatcher_send(
-                    self.hass, f"{SIGNAL_ZONE_UPDATE}_{self.entry_id}_{zone_no}",
-                )
+        if conn is self._active_conn and conn.is_open and len(results) == len(planned):
+            await self._cache_zone_reads(planned, results)
         results = results[1:]
         return results + [None] * (len(reads) - len(results))
+
+    async def _cache_zone_reads(
+        self, reads: list[tuple[tuple[int, ...], int]], results: list[bytes | None],
+    ) -> None:
+        """Apply only attempted zone reads after a successful maintenance session."""
+        # Definitions first, even if the caller requested attributes first.
+        answered = [
+            (address, data) for (address, _), data in zip(reads, results, strict=True)
+            if len(address) == 2 and address[0] in (1, 2, 307) and address[1] > 0
+        ]
+        changed = set()
+        for (primary, zone), data in answered:
+            if primary == 1 and data and self.zone_definitions.get(zone) != data[0]:
+                changed.add(zone)
+                self.zone_definitions[zone] = data[0]
+                self.zone_attributes_functional.pop(zone, None)
+                self.zone_attributes_physical.pop(zone, None)
+                self.zone_event_reporting.pop(zone, None)
+
+        options_changed = False
+        for (primary, zone), data in answered:
+            if primary in (2, 307):
+                options_changed |= self._update_zone_options(primary, zone, data)
+        if self.has_panel_config and (changed or options_changed):
+            # A targeted read does not establish freshness of the full map.
+            await self._save_cache_now()
+            for zone in changed:
+                self._send_zone_signal(zone)
 
     def _bypass_mismatch(self, number: int) -> bool:
         members = self.zone_count_members(number)
@@ -2080,8 +2103,19 @@ class DscNeoCoordinator:
         # partitions which the final enable bitmap marks disabled.
         self.zone_definitions = {}
         self.zone_partition_assignment = {}
-        for (primary, _index), reply in replies.items():
-            if reply is None or (201 <= primary <= 208 and primary - 200 not in enabled):
+        # A slot can be reused even when the definition is unchanged. Only
+        # bytes confirmed by this validated refresh belong in the new cache.
+        self.zone_attributes_functional = {}
+        self.zone_attributes_physical = {}
+        self.zone_event_reporting = {}
+        for (primary, index), reply in replies.items():
+            if not reply or not reply.section_data:
+                continue
+            if 201 <= primary <= 208 and primary - 200 not in enabled:
+                continue
+            if primary in (2, 307) and (
+                not 1 <= index <= max_zones or not replies[(1, index)].section_data[0]
+            ):
                 continue
             self._decode_panel_section(reply)
         self.assignment_encoding = "lsb-first-v1"
@@ -2096,8 +2130,8 @@ class DscNeoCoordinator:
                 "Panel config read: %d enabled zones, %d enabled partitions",
                 n_enabled_zones, n_enabled_parts,
             )
-            # Persist to HA storage so next connect can skip installer mode.
-            await self._save_cache_now()
+            # Only a validated full read establishes the configuration fetch time.
+            await self._save_cache_now(refresh_timestamp=True)
             # Drop entities for any zone/partition that was previously enabled
             # but is now disabled in the freshly-read panel config.
             self.async_prune_stale_entities()
@@ -2256,11 +2290,10 @@ class DscNeoCoordinator:
             _LOGGER.info("Pruned %d stale entity registry entries", removed)
         return removed
 
-    async def _save_cache_now(self) -> None:
-        """Snapshot current state to storage."""
-        if self.discovering:
-            return
+    async def _save_cache_now(self, *, refresh_timestamp: bool = False) -> None:
+        """Persist a snapshot without dating older programming as newly fetched."""
         cached = CachedPanelConfig(
+            fetched_at=self.panel_config_fetched_at,
             assignment_encoding=self.assignment_encoding,
             wireless_prefixes={
                 str(z): v for z, v in self.wireless_prefixes.items() if self.zone_definitions.get(z)
@@ -2291,8 +2324,12 @@ class DscNeoCoordinator:
                 str(k): v for k, v in self.pgm_partition_assignment.items()
             },
         )
-        cached.stamp()
-        self.panel_config_fetched_at = cached.fetched_at
+        if refresh_timestamp:
+            cached.stamp()
+            self.panel_config_fetched_at = cached.fetched_at
+        if self.discovering:
+            # async_adopt persists this fetch time under the permanent entry.
+            return
         try:
             await self._store.async_save(cached)
             _LOGGER.debug("Panel config cache saved")
@@ -2786,13 +2823,31 @@ class DscNeoCoordinator:
             if address in self._pending_config:
                 self._pending_config[address] = msg
             return
-        # A sidebar query may refresh a single zone type, but cannot
-        # establish a complete partition assignment map.
+        # Targeted reads are applied together once the session succeeds.
+        if self._section_capture is not None and msg.section_address[0] in (1, 2, 307):
+            return
+        # A sidebar query cannot establish a complete partition assignment map.
         if 200 <= msg.section_address[0] <= 208 and (
             self._section_capture is not None or self._section_waiters
         ):
             return
         self._decode_panel_section(msg)
+
+    def _update_zone_options(self, primary: int, zone: int, data: bytes | None) -> bool:
+        """Keep zeroes and remove only missing bytes of the requested section."""
+        fields = (
+            (self.zone_attributes_functional, self.zone_attributes_physical)
+            if primary == 2 else (self.zone_event_reporting,)
+        )
+        changed = False
+        for offset, values in enumerate(fields):
+            if data and offset < len(data) and self.zone_definitions.get(zone) != 0:
+                if values.get(zone) != data[offset]:
+                    values[zone] = data[offset]
+                    changed = True
+            elif values.pop(zone, None) is not None:
+                changed = True
+        return changed
 
     def _decode_panel_section(self, msg: SectionReadResponse) -> None:
         primary = msg.section_address[0]
@@ -2818,21 +2873,8 @@ class DscNeoCoordinator:
                 "Section [009][%d] = 0x%02x (PGM %d type code)",
                 index, value, index,
             )
-        elif primary == 2 and index > 0:
-            # Two bytes per zone: byte 0 = functional flags, byte 1 = physical flags.
-            self.zone_attributes_functional[index] = value
-            if len(msg.section_data) > 1:
-                self.zone_attributes_physical[index] = msg.section_data[1]
-            _LOGGER.debug(
-                "Section [002][%d] = 0x%02x/0x%02x (zone attributes func/phys)",
-                index, value,
-                self.zone_attributes_physical.get(index, 0),
-            )
-        elif primary == 307 and index > 0:
-            self.zone_event_reporting[index] = value
-            _LOGGER.debug(
-                "Section [307][%d] = 0x%02x (zone event reporting)", index, value,
-            )
+        elif primary in (2, 307) and index > 0:
+            self._update_zone_options(primary, index, msg.section_data)
         elif primary == 200 and index > 0:
             partition_count = min(self.max_partitions or 8, 8)
             self.partition_enabled = {

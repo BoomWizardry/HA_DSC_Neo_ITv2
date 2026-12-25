@@ -201,6 +201,9 @@ async def test_manual_refresh_preserves_map_until_complete(panel, failure):
     panel.max_partitions = 2
     panel.has_panel_config = True
     panel.zone_definitions = {8: 3}
+    panel.zone_attributes_functional = {8: 11}
+    panel.zone_attributes_physical = {8: 12}
+    panel.zone_event_reporting = {8: 13}
     panel.wireless_prefixes = {8: "101"}
     panel.partition_enabled = {1: True, 2: False}
     panel.zone_partition_assignment = {1: [8]}
@@ -261,6 +264,7 @@ async def test_manual_refresh_preserves_map_until_complete(panel, failure):
         else:
             assert panel.wireless_prefixes == {8: "101"}
             assert panel.zone_definitions == {8: 3}
+            assert _zone_options(panel, 8) == (11, 12, 13)
             assert panel.partition_enabled == {1: True, 2: False}
             assert panel.zone_partition_assignment == {1: [8]}
             assert panel.assignment_encoding is None
@@ -852,3 +856,133 @@ def test_late_shared_evidence_updates_active_partitions_once_per_report(panel):
     assert partition_alarm_events(panel) == [
         (1, True, "unknown"), (2, True, "unknown"), (4, True, "unknown"),
     ]
+
+
+def _zone_options(panel, number):
+    return (
+        panel.zone_attributes_functional.get(number),
+        panel.zone_attributes_physical.get(number),
+        panel.zone_event_reporting.get(number),
+    )
+
+
+@pytest.mark.parametrize("definition,attributes,reporting,expected", [
+    pytest.param(8, b"\x05\x06", b"\x07", (5, 6, 7), id="complete"),
+    pytest.param(3, b"\x00\x00", b"\x00", (0, 0, 0), id="known-zero"),
+    pytest.param(8, b"\x05", None, (5, None, None), id="changed-type-short"),
+    pytest.param(3, b"\x00", b"\x07", (0, None, 7), id="same-type-short"),
+    pytest.param(3, None, None, (None, None, None), id="same-type-missing"),
+    pytest.param(3, b"", b"", (None, None, None), id="empty"),
+    pytest.param(3, None, b"\x00", (None, None, 0), id="reporting-only"),
+    pytest.param(0, None, None, (None, None, None), id="disabled"),
+])
+async def test_zone_options_after_full_refresh(panel, definition, attributes, reporting, expected):
+    """Only confirmed bytes from this refresh should survive a cache round trip."""
+    panel.installer_code = "fixture"
+    panel.max_zones = 2
+    panel.max_partitions = 1
+    panel.has_panel_config = True
+    panel.zone_definitions = {1: 3, 2: 3}
+    panel.zone_labels = {1: "Example"}
+    panel.wireless_prefixes = {1: "101"}
+    panel.zone_attributes_functional = {1: 11}
+    panel.zone_attributes_physical = {1: 12}
+    panel.zone_event_reporting = {1: 13}
+    replies = {
+        (1, 1): bytes([definition]), (2, 1): attributes, (307, 1): reporting,
+        (1, 2): b"\x03", (2, 2): b"\x01\x02", (307, 2): b"\x03",
+        (200, 1): b"\x01", (201, 1): b"\x03",
+    }
+
+    def deliver(address, data):
+        reply = dsc.SectionReadResponse(section_address=address, section_data=data)
+        panel._handle_notification(dsc.Notification(int(reply.COMMAND), "fixture", b"", reply))
+
+    async def send(message):
+        if isinstance(message, dsc.SectionRead):
+            assert _zone_options(panel, 1) == (11, 12, 13)
+            address = message.section_address
+            data = replies.get(address)
+            if data is not None:
+                deliver(address, data)
+
+    conn = panel._active_conn = SimpleNamespace(is_open=True, send_message=send)
+    panel._store.async_save = AsyncMock()
+    with (
+        patch.object(dsc.asyncio, "sleep"),
+        patch.object(panel, "async_prune_stale_entities"),
+        patch.object(dsc, "refresh_child"),
+        patch.object(panel, "_read_wireless_prefixes", return_value={}),
+    ):
+        await panel._reload_pull(conn)
+    panel._store.async_save.assert_awaited_once()
+    assert _zone_options(panel, 1) == expected
+    deliver((2, 1), b"\x0b\x0c")
+    assert _zone_options(panel, 1) == expected
+    snapshot = panel._store.async_save.await_args.args[0].to_dict()
+    panel._apply_cached_config(dsc.CachedPanelConfig.from_dict(snapshot))
+    assert _zone_options(panel, 1) == expected
+    assert _zone_options(panel, 2) == (1, 2, 3)
+    assert panel.zone_labels == {1: "Example"}
+    assert panel.wireless_prefixes == {}
+
+
+def test_smaller_panel_drops_out_of_range_options(panel):
+    panel.zone_definitions = {3: 3}
+    panel.zone_attributes_functional = {3: 11}
+    panel.zone_attributes_physical = {3: 12}
+    panel.zone_event_reporting = {3: 13}
+    replies = {
+        key: dsc.SectionReadResponse(section_address=key, section_data=b"\x01")
+        for key in ((1, 1), (200, 1), (201, 1))
+    }
+    assert panel._commit_panel_sections(replies, 1, 1)
+    assert _zone_options(panel, 3) == (None, None, None)
+
+
+@pytest.mark.parametrize("previous", [None, "2026-01-01T12:00:00+00:00"])
+async def test_late_label_save_preserves_fetch_time(panel, previous):
+    panel.has_panel_config = True
+    panel.panel_config_fetched_at = previous
+    panel.hass.async_create_background_task = asyncio.create_task
+    with (
+        patch.object(dsc, "refresh_child"),
+        patch.object(dsc.asyncio, "sleep", AsyncMock()),
+        patch.object(panel._store, "async_save", AsyncMock()) as save,
+    ):
+        panel._update_labels(dsc.NotificationLabelText(
+            collection=0xD1, start=1, end=1, labels=("Example",),
+        ))
+        await panel._label_cache_save_task
+    cached = save.await_args.args[0]
+    assert cached.zone_labels == {"1": "Example"}
+    assert cached.fetched_at == panel.panel_config_fetched_at == previous
+
+
+@pytest.mark.parametrize("discovery", [False, True])
+async def test_only_full_config_advances_fetch_time(panel, discovery):
+    panel.discovering = discovery
+    panel.partition_enabled = {1: True}
+    panel.panel_config_fetched_at = "2026-01-01T12:00:00+00:00"
+    fetched = "2026-01-02T12:00:00+00:00"
+
+    def stamp(cached):
+        cached.fetched_at = fetched
+
+    with (
+        patch.object(dsc.CachedPanelConfig, "stamp", autospec=True, side_effect=stamp) as clock,
+        patch.object(panel, "async_prune_stale_entities"),
+        patch.object(panel._store, "async_save", AsyncMock()) as save,
+    ):
+        await panel._publish_panel_config()
+        assert panel.panel_config_fetched_at == fetched
+        if discovery:
+            save.assert_not_awaited()
+            with patch.object(dsc, "PanelConfigStore", return_value=SimpleNamespace(async_save=save)):
+                await panel.async_adopt("permanent")
+        save.assert_awaited_once()
+        assert save.await_args.args[0].fetched_at == fetched
+        with patch.object(dsc.asyncio, "sleep", AsyncMock()):
+            await panel._save_label_cache_after_delay()
+        clock.assert_called_once()
+        assert save.await_args.args[0].fetched_at == fetched

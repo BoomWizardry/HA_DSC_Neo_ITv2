@@ -642,3 +642,60 @@ async def test_recheck_before_programming_entry(coordinator, method, when, chang
     replacement.send_message.assert_not_awaited()
     assert coord._response_capture is None and coord._section_capture is None
     assert not coord._bypass_lock.locked()
+
+
+async def test_partial_read_cannot_save_old_options_under_new_zone_type(coordinator):
+    coord, connection = coordinator
+    coord.has_panel_config = True
+    coord.zone_attributes_functional = {6: 11, 9: 1}
+    coord.zone_attributes_physical = {6: 12, 9: 2}
+    coord.zone_event_reporting = {6: 13, 9: 3}
+    connection.answers[(1, 6)] = b"\x08"
+    connection.answers[(2, 6)] = b"\x00"
+    with patch.object(coord._store, "async_save", AsyncMock()) as save:
+        await coord.async_read_sections("5555", [((1, 6), 1), ((2, 6), 2)], timeout=0.05)
+    cached = save.await_args.args[0]
+    assert cached.zone_attributes_functional == {"6": 0, "9": 1}
+    assert cached.zone_attributes_physical == {"9": 2}
+    assert cached.zone_event_reporting == {"9": 3}
+
+
+@pytest.mark.parametrize("reply", [None, b"", b"\x00"])
+async def test_same_type_targeted_read_saves_only_confirmed_options(coordinator, reply):
+    coord, connection = coordinator
+    coord.has_panel_config = True
+    coord.zone_attributes_functional = {6: 11}
+    coord.zone_attributes_physical = {6: 12}
+    coord.zone_event_reporting = {6: 13, 9: 3}
+    coord.panel_config_fetched_at = "2026-01-01T12:00:00+00:00"
+    if reply is not None:
+        connection.answers[(2, 6)] = reply
+    with patch.object(coord._store, "async_save", AsyncMock()) as save:
+        await coord.async_read_sections("5555", [((2, 6), 2), ((307, 6), 1)], timeout=0.01)
+    save.assert_awaited_once()
+    cached = save.await_args.args[0]
+    assert cached.fetched_at == "2026-01-01T12:00:00+00:00"
+    assert cached.zone_attributes_functional == ({"6": 0} if reply else {})
+    assert cached.zone_attributes_physical == {}
+    assert cached.zone_event_reporting == {"9": 3}
+
+
+async def test_failed_programming_exit_preserves_previous_zone_settings(coordinator):
+    coord, connection = coordinator
+    coord.has_panel_config = True
+    coord.zone_attributes_physical = {6: 12}
+    connection.answers[(1, 6)] = b"\x08"
+    connection.answers[(2, 6)] = b"\x00"
+    send = connection.send_message.side_effect
+
+    async def fail_exit(message):
+        if isinstance(message, ConfigurationExit):
+            raise ConnectionError("exit")
+        await send(message)
+
+    connection.send_message.side_effect = fail_exit
+    with patch.object(coord, "_save_cache_now") as save, pytest.raises(ConnectionError):
+        await coord.async_read_sections("5555", [((1, 6), 1), ((2, 6), 2)], timeout=0.05)
+    assert coord.zone_definitions[6] == 3
+    assert coord.zone_attributes_physical[6] == 12
+    save.assert_not_awaited()
