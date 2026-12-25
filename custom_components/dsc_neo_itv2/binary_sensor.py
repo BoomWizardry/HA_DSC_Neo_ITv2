@@ -602,16 +602,16 @@ class DscNeoPartitionChimeEnabled(_DscNeoPartitionSubstateBase):
 
 
 class DscNeoPartitionProgrammingMode(_DscNeoPartitionSubstateBase):
-    """On when the keypad is in installer programming mode."""
+    """Follow partition status and installer programming notifications."""
     _attr_entity_registry_enabled_default = False
     _kind = "programming_mode"
     _label = "Installer programming"
     _attr_translation_key = "partition_programming"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def _state_value(self) -> bool:
-        part = self._coordinator.partitions.get(self.partition_number)
-        return bool(part and part.is_programming_mode)
+    @property
+    def is_on(self) -> bool | None:
+        return self._coordinator.programming_state(self.partition_number)
 
 
 # Order matters for friendly UI grouping; the alarm-related ones come first.

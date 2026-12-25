@@ -82,6 +82,19 @@ The partition exposes `partition_number`, `label`, `is_ready`, `is_entry_delay`,
 `is_exit_delay`, `is_in_alarm`, `is_burglary_alarm`, `is_fire_alarm`,
 `is_fire_pre_alert`, `is_alarm_in_memory`, `is_trouble`, `is_programming_mode`
 and `is_door_chime_enabled`. Missing status bytes can leave flags unknown.
+
+The `is_programming_mode` attribute and optional Installer programming sensor
+follow both the partition status bit and installer entry and exit notifications.
+During remote programming, a fresh status report can still show the bit clear.
+An installer entry keeps the indicator on for that partition until exit, even
+when the bit is clear. Exit leaves the independent status bit in effect.
+Bypass menu notifications do not count as installer activity.
+
+If no exit arrives within 15 minutes of the latest entry, the integration
+reports unknown unless the status bit is set. This local limit does not end
+programming on the panel. Another installer notification or a new connection
+resolves the expired notice. The raw partition status remains unchanged.
+
 The partition attribute `is_door_chime_enabled` and optional Door chime
 enabled sensor follow live one-byte chime maps (0x0819) and partition
 snapshots. They remain unknown until either reports the state. Chime

@@ -203,7 +203,7 @@ class DscNeoPartitionEntity(DscNeoEntity, AlarmControlPanelEntity):
             "is_fire_pre_alert": flag(part.is_fire_pre_alert, part.pre_alert_status_received),
             "is_alarm_in_memory": flag(part.is_alarm_in_memory, part.memory_known),
             "is_trouble": flag(part.is_trouble, part.alarm_status_received),
-            "is_programming_mode": flag(part.is_programming_mode, part.alarm_status_received),
+            "is_programming_mode": self._coordinator.programming_state(self.partition_number),
             "is_door_chime_enabled": flag(
                 part.is_door_chime_enabled, part.alarm_status_received or part.chime_reported,
             ),

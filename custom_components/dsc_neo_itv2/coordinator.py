@@ -57,7 +57,7 @@ from .const import (
 )
 from .devices import partition_device, refresh_child, zone_device
 from .dsc_itv2.commands import METADATA_ONLY_COMMANDS, Command
-from .dsc_itv2.enums import ArmingMode, ProgrammingMode, ZoneStatusFlags
+from .dsc_itv2.enums import ArmingMode, ProgrammingLeadInOutType, ProgrammingMode, ZoneStatusFlags
 from .dsc_itv2.messages import (
     TROUBLE_GROUP_LABELS,
     CommandError,
@@ -133,6 +133,8 @@ ZONE_REFRESH_DELAY = 3.0
 PRE_DISARM_MAP_WINDOW = 0.25
 ARM_COMPLETION_WINDOW = 0.5
 ARM_START_WINDOW = 0.25
+# Local freshness limit only. A missing exit cannot confirm a clear.
+INSTALLER_NOTICE_TTL = 15 * 60
 BYPASS_CONFIRM_TIMEOUT = 8.0
 BYPASS_PHASE_TIMEOUT = 0.5
 
@@ -350,6 +352,8 @@ class DscNeoCoordinator:
         # runs out). Value: the timer's cancel callback.
         self._pending_arm_events: dict[int, tuple[NotificationArmDisarm, Any]] = {}
         self._provisional_exit: dict[int, Any] = {}
+        # A cancel callback marks an active installer notice. None means expired.
+        self._installer_notices: dict[int, Callable[[], None] | None] = {}
         # Populated by ConnectionSystemCapabilities response on connect.
         self.max_zones: int = 0
         self.max_partitions: int = 0
@@ -1341,6 +1345,11 @@ class DscNeoCoordinator:
 
     @callback
     def _update_connection_state(self, new_state: str, *, new_session: bool = False) -> None:
+        if new_session or new_state != CONN_STATE_CONNECTED:
+            for cancel in self._installer_notices.values():
+                if cancel is not None:
+                    cancel()
+            self._installer_notices.clear()
         if new_state == self.connection_state and not new_session:
             return
         self.connection_state = new_state
@@ -1348,6 +1357,44 @@ class DscNeoCoordinator:
         async_dispatcher_send(
             self.hass, f"{SIGNAL_CONNECTION_UPDATE}_{self.entry_id}",
         )
+
+    def programming_state(self, number: int) -> bool | None:
+        """Combine installer notices with the independently reported status bit."""
+        part = self.partitions.get(number)
+        if part is None:
+            return None
+        if part.is_programming_mode:
+            return True
+        if number in self._installer_notices:
+            return True if self._installer_notices[number] is not None else None
+        return False if part.alarm_status_received else None
+
+    @callback
+    def _receive_installer_notice(self, msg: ProgrammingLeadInOut) -> None:
+        number = msg.partition
+        if (
+            msg.mode != ProgrammingMode.InstallersProgramming
+            or msg.programming not in (ProgrammingLeadInOutType.LeadIn, ProgrammingLeadInOutType.LeadOut)
+            or not 1 <= number <= min(self.max_partitions or 8, 8)
+            or not self.is_partition_enabled(number)
+        ):
+            return
+        previous = self._installer_notices.pop(number, None)
+        if previous is not None:
+            previous()
+        if msg.programming == ProgrammingLeadInOutType.LeadIn:
+            self._touch_partition(number)
+
+            @callback
+            def expire(_now: Any) -> None:
+                # A queued callback may outlive its entry or connection.
+                if self._installer_notices.get(number) is cancel:
+                    self._installer_notices[number] = None
+                    self._send_partition_signal(number)
+
+            cancel = async_call_later(self.hass, INSTALLER_NOTICE_TTL, expire)
+            self._installer_notices[number] = cancel
+        self._send_partition_signal(number)
 
     @callback
     def _send_zone_signal(self, zone_no: int) -> None:
@@ -2891,6 +2938,7 @@ class DscNeoCoordinator:
             return
         if isinstance(msg, ProgrammingLeadInOut):
             self._receive_bypass_menu(msg)
+            self._receive_installer_notice(msg)
             self.recorder.capture(self, msg)
             return
         # Known-but-uninteresting noise: silently absorb so we don't
