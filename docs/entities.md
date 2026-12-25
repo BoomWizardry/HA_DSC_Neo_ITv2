@@ -166,9 +166,15 @@ Attributes: `zone_number`, `label`, `zone_definition`, `zone_type`,
 `is_fire_zone`, `is_24_hour_zone`, `is_tamper`, `is_trouble`, `is_low_battery`,
 `is_alarm`, `is_bypassed`, `raw_status` (hex).
 
+After reconnecting, a zone can report an opening or bypass change before
+its first complete status record. Until that record arrives, `is_trouble`
+(the zone fault flag) and `raw_status` are unknown. An alarm list can set
+`is_alarm` to true immediately. Only a complete zone record can confirm
+that the alarm has cleared. Treat missing or `null` values as unknown.
+
 The zone attributes `is_delinquent` and `is_alarm_in_memory` reflect bits
 0x10 and 0x40 of the zone status byte. Both are unknown until a complete
-zone record arrives. The fault flag is available separately as `is_trouble`.
+zone record arrives.
 
 ### Panel connection
 

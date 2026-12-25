@@ -263,3 +263,51 @@ async def test_invalid_or_outdated_map_cannot_establish_bypass(hass, live_panel)
     await hass.async_block_till_done()
     assert hass.states.get(BYPASS).state == "unknown"
     assert not coord.zones
+
+
+@pytest.mark.parametrize(
+    ("message", "alarm"),
+    [
+        (dsc.NotificationLifestyleZoneStatus(1, 0), None),
+        (dsc.SingleZoneBypassStatus(1, 1), None),
+        (dsc.ModuleStatusZoneAlarmStatus(raw_body=b"\x01\x01"), True),
+    ],
+    ids=["opening", "bypass", "alarm-list"],
+)
+async def test_partial_zone_reports_cannot_confirm_clears(hass, live_panel, message, alarm):
+    coord = live_panel
+    coord._dispatch_event(connection(), dsc.Connected("second", 2, 5, 63))
+    report(coord, message)
+    await hass.async_block_till_done()
+    attrs = hass.states.get(ZONE).attributes
+    assert attrs["is_alarm"] is alarm
+    assert attrs["is_trouble"] is None
+    assert attrs["raw_status"] is None
+    assert not coord.has_zone_snapshot(1)
+
+    report(coord, dsc.ModuleZoneStatus(1, 1, 1, b"\x00"))
+    await hass.async_block_till_done()
+    attrs = hass.states.get(ZONE).attributes
+    assert attrs["is_alarm"] is False
+    assert attrs["is_trouble"] is False
+    assert attrs["raw_status"] == "0x00"
+
+
+async def test_zone_alarm_and_fault_survive_partial_reports_until_reconnect(hass, live_panel):
+    coord = live_panel
+    report(coord, dsc.ModuleZoneStatus(1, 1, 1, b"\x24"))
+    report(coord, dsc.NotificationLifestyleZoneStatus(1, 0))
+    report(coord, dsc.SingleZoneBypassStatus(1, 0))
+    await hass.async_block_till_done()
+    attrs = hass.states.get(ZONE).attributes
+    assert attrs["is_alarm"] is True
+    assert attrs["is_trouble"] is True
+    assert attrs["raw_status"] == "0x24"
+
+    coord._dispatch_event(connection(), dsc.Connected("second", 2, 5, 63))
+    report(coord, dsc.NotificationLifestyleZoneStatus(1, 1))
+    await hass.async_block_till_done()
+    attrs = hass.states.get(ZONE).attributes
+    assert attrs["is_alarm"] is None
+    assert attrs["is_trouble"] is None
+    assert attrs["raw_status"] is None

@@ -272,13 +272,14 @@ class DscNeoZoneEntity(DscNeoZoneBase, BinarySensorEntity):
             "is_fire_zone": is_fire_zone(definition),
             "is_24_hour_zone": is_24_hour_zone(definition),
             "is_tamper": zone.is_tamper if reported or zone.tamper_reported else None,
-            "is_trouble": zone.is_trouble,
+            "is_trouble": zone.is_trouble if reported else None,
             "is_low_battery": zone.is_low_battery if reported or zone.battery_reported else None,
-            "is_alarm": zone.is_alarm,
+            # An alarm list can assert an alarm before the first full zone record.
+            "is_alarm": zone.is_alarm if reported or zone.is_alarm else None,
             "is_bypassed": zone.is_bypassed if zone.bypass_reported else None,
             "is_delinquent": bool(zone.raw_status & ZoneStatusFlags.Delinquency) if reported else None,
             "is_alarm_in_memory": bool(zone.raw_status & ZoneStatusFlags.AlarmMemory) if reported else None,
-            "raw_status": f"0x{zone.raw_status:02X}",
+            "raw_status": f"0x{zone.raw_status:02X}" if reported else None,
         }
 
 
