@@ -23,6 +23,7 @@ OTHER_FAMILY = (140).to_bytes(2, "little") + ORIGINAL[2:]
 @pytest.fixture
 def make_panel(hass):
     """Use a fresh coordinator and in-memory store for each simulated restart."""
+
     def create(snapshot=None):
         panel = dsc.DscNeoCoordinator(hass, "test", Mock(), "127.0.0.1", 0)
         panel.installer_code = "1234"
@@ -91,14 +92,18 @@ def identity(panel):
     return entity.unique_id, info["identifiers"]
 
 
-@pytest.mark.parametrize(("before", "after", "changed"), [
-    (ORIGINAL, ORIGINAL, False),
-    (ORIGINAL, SAME_FAMILY, True),
-    (ORIGINAL, OTHER_FAMILY, True),
-    (ORIGINAL, EMPTY, True),
-    (EMPTY, ORIGINAL, True),
-    (EMPTY, EMPTY, False),
-], ids=["stable", "same-family", "different-family", "cleared", "enrolled", "still-empty"])
+@pytest.mark.parametrize(
+    ("before", "after", "changed"),
+    [
+        (ORIGINAL, ORIGINAL, False),
+        (ORIGINAL, SAME_FAMILY, True),
+        (ORIGINAL, OTHER_FAMILY, True),
+        (ORIGINAL, EMPTY, True),
+        (EMPTY, ORIGINAL, True),
+        (EMPTY, EMPTY, False),
+    ],
+    ids=["stable", "same-family", "different-family", "cleared", "enrolled", "still-empty"],
+)
 async def test_compare_after_restart(make_panel, before, after, changed):
     panel = make_panel()
     await refresh(panel, before)
@@ -117,8 +122,11 @@ async def test_legacy_prefix_alone_cannot_establish_change(make_panel):
     assert panel.enrollment_changed.get(1) is None
 
 
-@pytest.mark.parametrize("bad", [None, b"", bytes(7), bytes(9), bytes(7) + b"X"],
-                         ids=["timeout", "missing-data", "short", "long", "invalid-prefix"])
+@pytest.mark.parametrize(
+    "bad",
+    [None, b"", bytes(7), bytes(9), bytes(7) + b"X"],
+    ids=["timeout", "missing-data", "short", "long", "invalid-prefix"],
+)
 async def test_unknown_preserves_last_confirmed_comparison(make_panel, bad):
     panel = make_panel()
     await refresh(panel, ORIGINAL, OTHER_FAMILY)
@@ -219,7 +227,8 @@ async def test_comparison_history_is_private_and_slot_specific(make_panel, caplo
 
 def enrollment_notices(hass):
     return [
-        issue for issue in ir.async_get(hass).issues.values()
+        issue
+        for issue in ir.async_get(hass).issues.values()
         if issue.domain == DOMAIN and issue.translation_key == "wireless_enrollment_changed"
     ]
 
@@ -232,7 +241,7 @@ async def test_notice_only_for_confirmed_change(hass, make_panel):
     await refresh(panel, b"bad", ORIGINAL)
     assert not enrollment_notices(hass)
     await refresh(panel, SAME_FAMILY, ORIGINAL)
-    notice, = enrollment_notices(hass)
+    (notice,) = enrollment_notices(hass)
     assert notice.translation_placeholders == {"zone": "1"}
     assert notice.severity == ir.IssueSeverity.WARNING
     assert notice.is_persistent and not notice.is_fixable
@@ -241,10 +250,10 @@ async def test_notice_only_for_confirmed_change(hass, make_panel):
     restored = make_panel(snapshot(panel))
     await refresh(restored, SAME_FAMILY, ORIGINAL)
     await refresh(restored, None, OTHER_FAMILY)
-    ignored, = enrollment_notices(hass)
+    (ignored,) = enrollment_notices(hass)
     assert ignored.dismissed_version is not None
     await refresh(restored, EMPTY, ORIGINAL)
-    updated, = enrollment_notices(hass)
+    (updated,) = enrollment_notices(hass)
     assert updated.issue_id == notice.issue_id
     assert updated.dismissed_version is None
 

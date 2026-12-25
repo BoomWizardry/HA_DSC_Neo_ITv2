@@ -65,10 +65,17 @@ async def publish(hass, entry, definition, *, wireless=False):
     await hass.async_block_till_done()
 
 
-@pytest.mark.parametrize(("initial", "wireless", "shared"), [
-    (0, True, False), (66, False, False), (8, False, False),
-    (3, True, False), (0, False, True),
-], ids=["known-disabled", "keyswitch", "fire", "wired-to-wireless", "shared"])
+@pytest.mark.parametrize(
+    ("initial", "wireless", "shared"),
+    [
+        (0, True, False),
+        (66, False, False),
+        (8, False, False),
+        (3, True, False),
+        (0, False, True),
+    ],
+    ids=["known-disabled", "keyswitch", "fire", "wired-to-wireless", "shared"],
+)
 async def test_refresh_discovers_missing_entities(hass, setup_panel, initial, wireless, shared):
     entry = await setup_panel(initial, shared=shared)
     before = entities(hass, entry)
@@ -85,7 +92,9 @@ async def test_refresh_discovers_missing_entities(hass, setup_panel, initial, wi
         assert current[key].id == before[key].id
     report(entry.runtime_data)
     await publish(hass, entry, 3, wireless=wireless)
-    assert {k: v.id for k, v in entities(hass, entry).items()} == {k: v.id for k, v in current.items()}
+    assert {k: v.id for k, v in entities(hass, entry).items()} == {
+        k: v.id for k, v in current.items()
+    }
 
 
 async def test_unseen_zone_waits_for_status(hass, setup_panel):
@@ -106,7 +115,9 @@ async def test_reenable_restores_registry_preferences(hass, setup_panel):
     device_id = original["sensor"].device_id
     devices.async_update_device(device_id, name_by_user="Custom device", area_id=area.id)
     registry.async_update_entity(original["sensor"].entity_id, name="Custom", area_id=area.id)
-    registry.async_update_entity(original["tamper"].entity_id, disabled_by=er.RegistryEntryDisabler.USER)
+    registry.async_update_entity(
+        original["tamper"].entity_id, disabled_by=er.RegistryEntryDisabler.USER
+    )
     await hass.async_block_till_done()
 
     def preferences():
@@ -130,9 +141,14 @@ async def test_reenable_restores_registry_preferences(hass, setup_panel):
 
 async def test_discovery_is_entry_scoped(hass, setup_panel):
     first = await setup_panel(0)
-    second = await setup_panel(0, entry=MockConfigEntry(
-        domain=DOMAIN, unique_id="other", data={**first.data, "port": 3073},
-    ))
+    second = await setup_panel(
+        0,
+        entry=MockConfigEntry(
+            domain=DOMAIN,
+            unique_id="other",
+            data={**first.data, "port": 3073},
+        ),
+    )
     await publish(hass, first, 3)
     assert entities(hass, first).keys() == {"sensor", "bypass"}
     assert not entities(hass, second)

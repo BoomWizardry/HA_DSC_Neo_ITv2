@@ -1,4 +1,5 @@
 """Offline HA registry checks for configuration refreshes."""
+
 from unittest.mock import AsyncMock, patch
 
 from homeassistant.helpers import entity_registry as er
@@ -8,15 +9,21 @@ from custom_components.dsc_neo_itv2.const import CONN_STATE_CONNECTED, DOMAIN
 from custom_components.dsc_neo_itv2.coordinator import DscNeoCoordinator
 
 
-@pytest.mark.parametrize(("definition", "flags", "expected"), [
-    (3, 8, (True, True)),
-    (3, 0, (True, False)),
-    (3, None, (True, True)),
-    (8, 8, (True, False)),
-    (8, 0, (True, False)),
-    (66, 8, (False, False)),
-], ids=["normal", "disabled-flag", "unknown", "fire-enabled", "fire-disabled", "keyswitch"])
-async def test_refresh_matches_setup(hass, mock_config_entry, monkeypatch, definition, flags, expected):
+@pytest.mark.parametrize(
+    ("definition", "flags", "expected"),
+    [
+        (3, 8, (True, True)),
+        (3, 0, (True, False)),
+        (3, None, (True, True)),
+        (8, 8, (True, False)),
+        (8, 0, (True, False)),
+        (66, 8, (False, False)),
+    ],
+    ids=["normal", "disabled-flag", "unknown", "fire-enabled", "fire-disabled", "keyswitch"],
+)
+async def test_refresh_matches_setup(
+    hass, mock_config_entry, monkeypatch, definition, flags, expected
+):
     config = (3, 8)
 
     def apply(coord):
@@ -38,7 +45,11 @@ async def test_refresh_matches_setup(hass, mock_config_entry, monkeypatch, defin
     registry = er.async_get(hass)
     key = f"{entry.entry_id}_zone_1"
     switch = registry.async_get_or_create(
-        "switch", DOMAIN, key + "_bypass", config_entry=entry, suggested_object_id="fixture_switch",
+        "switch",
+        DOMAIN,
+        key + "_bypass",
+        config_entry=entry,
+        suggested_object_id="fixture_switch",
     )
     registry.async_update_entity(switch.entity_id, name="Test switch")
     assert await hass.config_entries.async_setup(entry.entry_id)

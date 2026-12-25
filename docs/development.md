@@ -94,15 +94,27 @@ For release validation, record the commit, `python --version` and
 `python -m pip list --format=freeze` for each environment alongside the test
 results outside the checkout. The harness pin alone does not freeze all packages.
 
-## Linting
+## Linting and formatting
 
-Install Ruff separately in the active environment. CI runs the lint check.
-Formatting is a separate local check.
+Install Ruff separately in the active environment. CI runs the lint check
+across the repository.
 
 ```bash
 python -m pip install ruff
 ruff check .
-ruff format --check .
+```
+
+Use Ruff's formatter on new Python files. The repository's `ruff.toml`
+sets a 100-character target and Python 3.12 syntax. For existing files,
+keep unrelated formatting out of functional changes. If a file needs a
+full formatting pass, submit it in a separate commit.
+
+Pass explicit Python paths to avoid rewriting unrelated files or Markdown
+examples. For example, to format and check one file locally, run
+
+```bash
+ruff format custom_components/dsc_neo_itv2/bypass_policy.py
+ruff format --check custom_components/dsc_neo_itv2/bypass_policy.py
 ```
 
 ## Working on the protocol layer

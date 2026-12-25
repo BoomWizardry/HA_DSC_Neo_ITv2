@@ -26,7 +26,10 @@ def panel():
 
 def connection(events=None):
     return SimpleNamespace(
-        events=events, is_open=True, peer_addr=("localhost", 0), send_message=AsyncMock(),
+        events=events,
+        is_open=True,
+        peer_addr=("localhost", 0),
+        send_message=AsyncMock(),
     )
 
 
@@ -63,7 +66,8 @@ async def test_late_clear_after_replacement_disconnects(panel):
     assert panel._active_conn is None
     assert panel.partitions[1].is_in_alarm
     assert [
-        call.args[1]["active"] for call in panel.hass.bus.async_fire.call_args_list
+        call.args[1]["active"]
+        for call in panel.hass.bus.async_fire.call_args_list
         if call.args[0] == dsc.EVENT_PARTITION_ALARM
     ] == [True]
 
@@ -100,7 +104,10 @@ async def test_replacement_disarm_gets_its_own_recovery_read(panel, monkeypatch)
     rows = panel.recorder.export()["events"]
     panel.recorder.clear()
     assert [r["event"] for r in rows if r["event"].startswith(("disarm_", "recovery_"))] == [
-        "disarm_check_queued", "recovery_cancel_requested", "disarm_check_queued", "recovery_sent",
+        "disarm_check_queued",
+        "recovery_cancel_requested",
+        "disarm_check_queued",
+        "recovery_sent",
     ]
 
 
@@ -217,10 +224,13 @@ async def test_eof_before_authentication_ends_handshake(panel):
     reader.feed_eof()
     writer = Mock(wait_closed=AsyncMock())
     conn = dsc.ITv2Connection(Mock(last_received_at=None), reader, writer, ("localhost", 0))
-    with patch.object(panel, "_update_connection_state", wraps=panel._update_connection_state) as update:
+    with patch.object(
+        panel, "_update_connection_state", wraps=panel._update_connection_state
+    ) as update:
         await asyncio.gather(panel._handle_connection(conn), conn._run_pump())
     assert [call.args[0] for call in update.call_args_list] == [
-        dsc.CONN_STATE_HANDSHAKING, dsc.CONN_STATE_DISCONNECTED,
+        dsc.CONN_STATE_HANDSHAKING,
+        dsc.CONN_STATE_DISCONNECTED,
     ]
     assert panel.connection_state == dsc.CONN_STATE_DISCONNECTED
     assert panel._active_conn is None
@@ -235,7 +245,9 @@ async def test_explicit_handshake_outcome_survives_eof(panel, event):
         yield event
 
     await panel._handle_connection(connection(events))
-    expected = dsc.CONN_STATE_FAILED if isinstance(event, dsc.Failed) else dsc.CONN_STATE_DISCONNECTED
+    expected = (
+        dsc.CONN_STATE_FAILED if isinstance(event, dsc.Failed) else dsc.CONN_STATE_DISCONNECTED
+    )
     assert panel.connection_state == expected
 
 

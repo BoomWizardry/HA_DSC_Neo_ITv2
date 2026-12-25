@@ -21,19 +21,28 @@ from custom_components.dsc_neo_itv2.const import (
 )
 
 
-@pytest.mark.parametrize(("factory", "args", "extra"), [
-    (alarm_control_panel.DscNeoPartitionEntity, (1,), ("partition", "aggregate")),
-    (sensor.DscNeoOpenZonesCountSensor, (1,), ("partition", "aggregate")),
-    (binary_sensor.DscNeoPartitionReadyToArm, (1,), ("partition",)),
-    (binary_sensor.DscNeoZoneEntity, (2,), ("zone",)),
-    (switch.DscNeoZoneBypassSwitch, (2,), ("zone",)),
-    (binary_sensor.DscNeoConnectionSensor, (), ()),
-    (binary_sensor.DscNeoTroubleAnyEntity, (), ("trouble",)),
-    (button.DscNeoReloadConfigButton, (), ("reload",)),
-    (button.DscNeoCommandOutputButton, (1, 1), ()),
-])
+@pytest.mark.parametrize(
+    ("factory", "args", "extra"),
+    [
+        (alarm_control_panel.DscNeoPartitionEntity, (1,), ("partition", "aggregate")),
+        (sensor.DscNeoOpenZonesCountSensor, (1,), ("partition", "aggregate")),
+        (binary_sensor.DscNeoPartitionReadyToArm, (1,), ("partition",)),
+        (binary_sensor.DscNeoZoneEntity, (2,), ("zone",)),
+        (switch.DscNeoZoneBypassSwitch, (2,), ("zone",)),
+        (binary_sensor.DscNeoConnectionSensor, (), ()),
+        (binary_sensor.DscNeoTroubleAnyEntity, (), ("trouble",)),
+        (button.DscNeoReloadConfigButton, (), ("reload",)),
+        (button.DscNeoCommandOutputButton, (1, 1), ()),
+    ],
+)
 async def test_entity_subscriptions(
-    hass, mock_config_entry, mock_coordinator, monkeypatch, factory, args, extra,
+    hass,
+    mock_config_entry,
+    mock_coordinator,
+    monkeypatch,
+    factory,
+    args,
+    extra,
 ):
     mock_coordinator.wireless_prefixes = {}
     mock_coordinator.command_output_pgms.return_value = []
