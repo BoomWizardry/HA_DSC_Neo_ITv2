@@ -23,7 +23,7 @@ def test_power_detail(kind, active):
                 or (offset == 6 and value in (0, 1))
             ):
                 continue
-            changed = body[:offset] + bytes([value]) + body[offset + 1:]
+            changed = body[:offset] + bytes([value]) + body[offset + 1 :]
             assert m.decode_message(0x0823, changed).power_detail() is None
 
 

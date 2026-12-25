@@ -446,10 +446,12 @@ async def test_opening_direction_and_force_readiness(device):
     trace = device.recorder
     trace.start(device)
     for status, ready in ((1, 2), (255, 0), (0, 1), (1, 3)):
-        batch = dsc.MultipleMessagePacket((
-            dsc.NotificationPartitionReadyStatus(1, ready),
-            dsc.NotificationLifestyleZoneStatus(17, status),
-        ))
+        batch = dsc.MultipleMessagePacket(
+            (
+                dsc.NotificationPartitionReadyStatus(1, ready),
+                dsc.NotificationLifestyleZoneStatus(17, status),
+            )
+        )
         device._handle_notification(dsc.Notification(batch.COMMAND, "bundle", b"", batch))
     for raw in (b"\x24", b"", b"\x02", b"\x08", b"\x05"):
         msg = dsc.ModulePartitionStatus(1, raw)
@@ -459,10 +461,17 @@ async def test_opening_direction_and_force_readiness(device):
     rows = data["events"][1:]
     assert [r["open"] for r in rows if r["event"] == "opening"] == [True, None, False, True]
     assert [r["readiness"] for r in rows if r["event"] == "ready"] == [
-        "ready_to_force_arm", "unknown", "ready", "not_ready",
+        "ready_to_force_arm",
+        "unknown",
+        "ready",
+        "not_ready",
     ]
     assert [r["readiness"] for r in rows if r["event"] == "partition"] == [
-        "ready_to_force_arm", "unknown", "ready", "not_ready", "unknown",
+        "ready_to_force_arm",
+        "unknown",
+        "ready",
+        "not_ready",
+        "unknown",
     ]
     lines = "\n".join(replay(data))
     for state in ("open", "closed", "unknown"):

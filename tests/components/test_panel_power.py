@@ -48,7 +48,9 @@ async def test_independent_transitions(device):
         send(coord, detail("AC_FAILURE", 2))
         signal.assert_called_once()
         assert states(sensor) == (True, None)
-        send(coord, m.MultipleMessagePacket((detail("BATTERY_MISSING", 1), detail("AC_FAILURE", 0))))
+        send(
+            coord, m.MultipleMessagePacket((detail("BATTERY_MISSING", 1), detail("AC_FAILURE", 0)))
+        )
         assert states(sensor) == (False, True)
         assert not coord.zones and not coord.trouble.groups
         assert sensor.is_on is None
