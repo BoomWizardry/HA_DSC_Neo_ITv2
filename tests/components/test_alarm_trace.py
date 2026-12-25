@@ -215,7 +215,8 @@ async def test_replay_versions_and_marker_allowlist(device):
     recorder.stop()
     trace = recorder.export()
     assert len(trace["events"]) == len(STEPS) + 1
-    assert trace["format"] == "dsc_neo_itv2.alarm-trace/3"
+    assert trace["format"] == "dsc_neo_itv2.alarm-trace/4"
+    assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/3"})
     assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/2"})
     assert any("captures_released=True" in line for line in replay(trace))
     trace["format"] = "dsc_neo_itv2.alarm-trace/1"
@@ -299,3 +300,52 @@ async def test_startup_history_clears_on_stop(device):
     assert device.startup_attempts[0].outcome == "pending"
     await device.async_stop()
     assert not device.startup_attempts
+
+
+async def test_trouble_reports_and_restoration(device):
+    conn = Mock(is_open=True, send_message=AsyncMock())
+    device._active_conn = conn
+    device._touch_zone(17).label = "private-label"
+    trace = device.recorder
+    trace.start(device)
+    for msg in (
+        dsc.NotificationPartitionTroubleStatus(1, 1),
+        dsc.ModulePartitionStatus(1, bytes([2, 2])),
+        dsc.ModulePartitionStatus(1, bytes([2])),
+        dsc.ModuleStatusSystemTroubleStatusNew((0, 129, 0, 4)),
+        dsc.ModuleStatusSystemTroubleStatusNew((0,)),
+        dsc.ModuleStatusSystemTroubleStatusNew(()),
+        dsc.ModuleStatusSystemTroubleStatusNew((0,) * 12 + (245,)),
+        dsc.ModuleStatusTroubleDetailNotification(b"private"),
+        dsc.ModuleStatusTroubleDetailNotification(bytes([1, 1, 1, 3, 1, 17, 1])),
+        dsc.ModuleStatusTroubleDetailNotification(bytes([1, 1, 1, 3, 1, 17, 0])),
+        dsc.ModuleStatusTroubleDetailNotification(bytes([1, 1, 1, 1, 1, 17, 1])),
+        dsc.NotificationPartitionTroubleStatus(1, 0),
+        dsc.ModulePartitionStatus(1, bytes([2, 0])),
+    ):
+        device._handle_notification(dsc.Notification(int(msg.COMMAND), "private", b"private", msg))
+    trace.stop()
+    conn.send_message.assert_not_called()
+    data = trace.export()
+    assert "private" not in json.dumps(data)
+    lines = "\n".join(replay(data))
+    assert "partition_trouble P1 active=yes" in lines
+    assert "partition_trouble P1 active=no" in lines
+    for value in ("yes", "unknown", "no"):
+        assert f"trouble={value}" in lines
+    assert "reported=4/12 G01=clear G02=0,7 G03=clear G04=2" in lines
+    assert "reported=1/12 G01=clear extra=0" in lines
+    assert "reported=0/12 extra=0" in lines
+    assert "G12=clear extra=1" in lines
+    assert "unknown_detail length=7" in lines
+    assert "zone_trouble Z1 low_battery=yes" in lines
+    assert "zone_trouble Z1 low_battery=no" in lines
+    assert "zone_trouble Z1 tamper=yes" in lines
+    snapshots = [r for r in data["events"] if r["event"] == "system_trouble"]
+    assert snapshots[-1]["groups"] == [[]] * 12
+    with pytest.raises(ValueError):
+        replay({**data, "format": "dsc_neo_itv2.alarm-trace/3"})
+    for bad in ([[8]], [[True]], [[0, 0]], ["private"], [[]] * 13):
+        snapshots[0]["groups"] = bad
+        with pytest.raises(ValueError):
+            replay(data)

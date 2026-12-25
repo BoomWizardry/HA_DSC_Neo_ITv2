@@ -2780,10 +2780,12 @@ class DscNeoCoordinator:
             self._send_partition_signal(part.number)
             return
         if isinstance(msg, NotificationPartitionTroubleStatus):
+            self.recorder.capture(self, msg)
             part = self._touch_partition(msg.partition)
             part.is_trouble = bool(msg.value)
             self._send_partition_signal(part.number); return
         if isinstance(msg, ModuleStatusTroubleDetailNotification):
+            self.recorder.capture(self, msg)
             detail = msg.zone_detail()
             if detail is None:
                 _LOGGER.debug("Unmapped trouble detail (%d bytes)", len(msg.raw_body))
@@ -2807,6 +2809,7 @@ class DscNeoCoordinator:
             self._send_zone_signal(number)
             return
         if isinstance(msg, ModuleStatusSystemTroubleStatusNew):
+            self.recorder.capture(self, msg)
             self._update_system_trouble(msg); return
         if isinstance(msg, NotificationPartitionBypassStatus):
             part = self._touch_partition(msg.partition)

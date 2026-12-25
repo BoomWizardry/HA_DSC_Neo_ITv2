@@ -25,6 +25,8 @@ STEPS = {
 }
 REASONS = {"stopped", "timeout", "error", "limit"}
 V3 = "dsc_neo_itv2.alarm-trace/3"
+V4 = "dsc_neo_itv2.alarm-trace/4"
+TROUBLE = {"system_trouble", "zone_trouble", "partition_trouble", "unknown_detail"}
 OBSERVATIONS = {"bypass_map", "bypass", "opening", "ready", "programming"}
 
 
@@ -74,6 +76,33 @@ def startup(data):
     return lines or ["No startup attempts recorded"]
 
 
+def trouble_observation(row, partitions, zones):
+    event = row["event"]
+    if event == "system_trouble":
+        groups, extra = row["groups"], row["extra"]
+        require(isinstance(groups, list) and len(groups) <= 12)
+        require(type(extra) is int and 0 <= extra <= 65535 and (not extra or len(groups) == 12))
+        fields = []
+        for number, bits in enumerate(groups, 1):
+            require(isinstance(bits, list) and len(bits) <= 8)
+            require(all(type(bit) is int and 0 <= bit < 8 for bit in bits))
+            require(bits == sorted(set(bits)))
+            value = ",".join(map(str, bits)) if bits else "clear"
+            fields.append(f"G{number:02d}={value}")
+        return " ".join([f"reported={len(groups)}/12", *fields, f"extra={extra}"])
+    if event == "unknown_detail":
+        length = row["length"]
+        require(type(length) is int and 0 <= length <= 65535)
+        return f"length={length}"
+    require(type(row["active"]) is bool)
+    if event == "zone_trouble":
+        require(row["kind"] in {"tamper", "low_battery"})
+        name = zones.setdefault(alias(row["zone"], "z"), f"Z{len(zones) + 1}")
+        return f"{name} {row['kind']}={flag(row['active'])}"
+    name = partitions.setdefault(alias(row["partition"], "p"), f"P{len(partitions) + 1}")
+    return f"{name} active={flag(row['active'])}"
+
+
 def observation(row, partitions, zones):
     event = row["event"]
     if event == "bypass_map":
@@ -99,7 +128,7 @@ def replay(trace):
     if "format" not in trace:
         return startup(trace.get("data", trace))
     version = trace["format"]
-    require(version in {"dsc_neo_itv2.alarm-trace/1", "dsc_neo_itv2.alarm-trace/2", V3})
+    require(version in {"dsc_neo_itv2.alarm-trace/1", "dsc_neo_itv2.alarm-trace/2", V3, V4})
     require(trace["reason"] in REASONS)
     rows = trace["events"]
     require(isinstance(rows, list) and len(rows) <= 256)
@@ -111,12 +140,16 @@ def replay(trace):
         ms, event = row["ms"], row["event"]
         require(type(ms) is int and previous <= ms <= 300000)
         previous = ms
+        if event in TROUBLE:
+            require(index > 0 and version == V4)
+            lines.append(f"+{ms:6d} ms  {event} {trouble_observation(row, names, zones)}")
+            continue
         if event in OBSERVATIONS:
-            require(index > 0 and version == V3)
+            require(index > 0 and version in {V3, V4})
             lines.append(f"+{ms:6d} ms  {event} {observation(row, names, zones)}")
             continue
         if event in STEPS:
-            require(index > 0 and version in {"dsc_neo_itv2.alarm-trace/2", V3})
+            require(index > 0 and version in {"dsc_neo_itv2.alarm-trace/2", V3, V4})
             line = f"+{ms:6d} ms  {event}"
             if event in {"session_cleanup", "request_interrupted", "reply_timeout"}:
                 require(type(row["waiters_pending"]) is bool)
@@ -141,9 +174,11 @@ def replay(trace):
         if event in {"initial", "connection"}:
             require(row["connection"] in {"connected", "disconnected", "handshaking", "failed"})
             line += f" {row['connection']}"
-        elif version == V3 and event == "partition":
+        elif version in {V3, V4} and event == "partition":
             line += " " + observation(row, names, zones)
-        elif version == V3 and event == "zones":
+            if version == V4:
+                line += f" trouble={flag(row['trouble'])}"
+        elif version in {V3, V4} and event == "zones":
             require(type(row["records"]) is int and 0 <= row["records"] <= 65535)
             line += f" records={row['records']} incomplete={flag(row['incomplete'])}"
         lines.append(line)

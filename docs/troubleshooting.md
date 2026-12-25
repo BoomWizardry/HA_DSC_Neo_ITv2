@@ -257,7 +257,20 @@ bypass and opening reports, and how many complete zone records arrived.
 Treat unknown flags as unresolved. Recording starts manually and cannot
 recover earlier events.
 
-The reader accepts trace versions 1 through 3.
+Version 4 adds trouble reports. Start recording before a planned maintenance
+check and note what the keypad shows under `[*][2]` when trouble appears and
+when it clears. The recorder observes incoming reports without polling.
+
+- `partition_trouble` is a separate notification. The `trouble` field on a
+  partition status row is unknown if the report omitted the flag.
+- `system_trouble` lists the groups received, up to 12. For example, `G04=0,3`
+  means bits 0 and 3 were set in group 4, counting from the least significant
+  bit. Compare these with the keypad before assigning meanings. `clear` means
+  the group reported zero. An absent group is unknown. Extra groups are counted only.
+- `zone_trouble` shows recognized tamper and low-battery changes under zone
+  aliases. For unsupported detail notifications, only the length is recorded.
+
+The reader accepts trace versions 1 through 4.
 `read_body_returned` means the read routine returned, even if some answers were
 missing. `session_cleanup` reports whether local captures were released.
 `waiters_pending` covers all registered reply handlers, including legitimate

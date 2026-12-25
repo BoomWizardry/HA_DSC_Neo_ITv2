@@ -37,7 +37,7 @@ class TraceStep(StrEnum):
 class AlarmTrace(DiagnosticRecorder):
     """Observe alarm classification without retaining packets or identifiers."""
 
-    FORMAT = "dsc_neo_itv2.alarm-trace/3"
+    FORMAT = "dsc_neo_itv2.alarm-trace/4"
 
     def _zone(self, panel: DscNeoCoordinator, number: int) -> dict[str, Any]:
         definition = panel.zone_definitions.get(number)
@@ -77,6 +77,33 @@ class AlarmTrace(DiagnosticRecorder):
                     panel._section_capture is None and panel._response_capture is None
                 )
             return row
+        if isinstance(msg, m.ModuleStatusSystemTroubleStatusNew):
+            # Preserve reported bit positions only for the twelve known groups.
+            # Missing groups remain absent. Never export opaque firmware extensions.
+            return {
+                "event": "system_trouble",
+                "groups": [
+                    [bit for bit in range(8) if mask & (1 << bit)] for mask in msg.group_bytes[:12]
+                ],
+                "extra": max(0, len(msg.group_bytes) - 12),
+            }
+        if isinstance(msg, m.NotificationPartitionTroubleStatus):
+            return {
+                "event": "partition_trouble",
+                "partition": self._alias("p", msg.partition),
+                "active": bool(msg.value),
+            }
+        if isinstance(msg, m.ModuleStatusTroubleDetailNotification):
+            detail = msg.zone_detail()
+            if detail is None:
+                return {"event": "unknown_detail", "length": len(msg.raw_body)}
+            number, kind, active = detail
+            return {
+                "event": "zone_trouble",
+                "zone": self._alias("z", number),
+                "kind": {1: "tamper", 3: "low_battery"}[kind],
+                "active": active,
+            }
         if isinstance(msg, m.ModuleStatusZoneBypassStatus):
             mask = msg.bypass_mask()
             return {
@@ -128,6 +155,9 @@ class AlarmTrace(DiagnosticRecorder):
                 event="partition",
                 partition=self._alias("p", selector.bit_length()),
                 complete=len(msg.partition_status) >= 2,
+                trouble=(
+                    bool(msg.partition_status[1] & 0x02) if len(msg.partition_status) >= 2 else None
+                ),
                 programming=(
                     bool(msg.partition_status[1] & 0x08) if len(msg.partition_status) >= 2 else None
                 ),
