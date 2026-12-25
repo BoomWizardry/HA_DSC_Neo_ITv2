@@ -365,6 +365,7 @@ class DscNeoCoordinator:
 
         self._server: ITv2Server | None = None
         self._active_conn: ITv2Connection | None = None
+        self._pending_handshakes = 0
         self._listener_ready: float | None = None
         self._listener_setup_ms: int | None = None
         self._first_incoming: float | None = None
@@ -2421,20 +2422,37 @@ class DscNeoCoordinator:
         self._incoming_count += 1
         if self._first_incoming is None:
             self._first_incoming = incoming
-        if self._active_conn is None or not self._active_conn.is_open:
-            self._update_connection_state(CONN_STATE_HANDSHAKING)
+        pending = True
+        self._pending_handshakes += 1
         try:
+            if self._active_conn is None or not self._active_conn.is_open:
+                self._update_connection_state(CONN_STATE_HANDSHAKING)
             async for event in conn.events():
+                if pending and isinstance(event, (Connected, Closed, Failed)):
+                    pending = False
+                    self._pending_handshakes -= 1
                 self._dispatch_event(conn, event, incoming=incoming)
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover (defensive)
             _LOGGER.exception("DSC connection handler crashed")
         finally:
+            # Transport EOF can end the stream without a terminal codec event.
+            if pending:
+                self._pending_handshakes -= 1
             if self._active_conn is conn:
                 self._clear_arm_timers()
                 self._active_conn = None
+                self._update_inactive_state(CONN_STATE_DISCONNECTED)
+            elif (
+                pending and not self._pending_handshakes
+                and self.connection_state == CONN_STATE_HANDSHAKING
+            ):
                 self._update_connection_state(CONN_STATE_DISCONNECTED)
+
+    def _update_inactive_state(self, outcome: str) -> None:
+        """Keep showing progress while another socket is authenticating."""
+        self._update_connection_state(CONN_STATE_HANDSHAKING if self._pending_handshakes else outcome)
 
     @callback
     def _dispatch_event(
@@ -2499,11 +2517,11 @@ class DscNeoCoordinator:
             if self._active_conn is not None and self._active_conn.is_open:
                 return
         if isinstance(event, Closed):
-            self._update_connection_state(CONN_STATE_DISCONNECTED)
+            self._update_inactive_state(CONN_STATE_DISCONNECTED)
             return
         if isinstance(event, Failed):
             self._record_failure(event.reason)
-            self._update_connection_state(CONN_STATE_FAILED)
+            self._update_inactive_state(CONN_STATE_FAILED)
             # If the failure wording matches an authentication problem
             # (decryption failure or panel-side rejection), surface a
             # Repairs issue so the user sees "needs attention" in the UI

@@ -209,3 +209,141 @@ def test_invalid_alarm_list_preserves_zones_without_requesting_status(panel, bod
     assert set(panel.zones) == {1}
     assert panel.zones[1].is_alarm
     panel._schedule_zone_status_refresh.assert_not_called()
+
+
+async def test_eof_before_authentication_ends_handshake(panel):
+    """The receive pump can finish without producing a Closed event."""
+    reader = asyncio.StreamReader()
+    reader.feed_eof()
+    writer = Mock(wait_closed=AsyncMock())
+    conn = dsc.ITv2Connection(Mock(last_received_at=None), reader, writer, ("localhost", 0))
+    with patch.object(panel, "_update_connection_state", wraps=panel._update_connection_state) as update:
+        await asyncio.gather(panel._handle_connection(conn), conn._run_pump())
+    assert [call.args[0] for call in update.call_args_list] == [
+        dsc.CONN_STATE_HANDSHAKING, dsc.CONN_STATE_DISCONNECTED,
+    ]
+    assert panel.connection_state == dsc.CONN_STATE_DISCONNECTED
+    assert panel._active_conn is None
+    assert panel.connection_timing()["incoming_count"] == 1
+    assert panel.connection_timing()["handshake_ms"] is None
+    writer.write.assert_not_called()
+
+
+@pytest.mark.parametrize("event", [dsc.Closed("closed"), dsc.Failed("failed")])
+async def test_explicit_handshake_outcome_survives_eof(panel, event):
+    async def events():
+        yield event
+
+    await panel._handle_connection(connection(events))
+    expected = dsc.CONN_STATE_FAILED if isinstance(event, dsc.Failed) else dsc.CONN_STATE_DISCONNECTED
+    assert panel.connection_state == expected
+
+
+@pytest.mark.parametrize("terminal", [None, dsc.Closed("closed"), dsc.Failed("failed")])
+@pytest.mark.parametrize("older_ends_first", [True, False])
+async def test_only_last_pending_connection_ends_handshaking(panel, terminal, older_ends_first):
+    started = [asyncio.Event(), asyncio.Event()]
+    release = [asyncio.Event(), asyncio.Event()]
+    first = 0 if older_ends_first else 1
+
+    async def events(index):
+        started[index].set()
+        await release[index].wait()
+        if index == first and terminal is not None:
+            yield terminal
+
+    tasks = []
+    try:
+        for index in range(2):
+            conn = connection(lambda index=index: events(index))
+            tasks.append(asyncio.create_task(panel._handle_connection(conn)))
+            await asyncio.wait_for(started[index].wait(), timeout=2)
+        release[first].set()
+        await tasks[first]
+        assert panel.connection_state == dsc.CONN_STATE_HANDSHAKING
+    finally:
+        for gate in release:
+            gate.set()
+        await asyncio.gather(*tasks)
+    assert panel.connection_state == dsc.CONN_STATE_DISCONNECTED
+
+
+async def test_old_handshake_eof_preserves_authenticated_owner(panel):
+    connected = asyncio.Event()
+    release = asyncio.Event()
+
+    async def authenticated():
+        yield dsc.Connected("new", 2, 5, 63)
+        connected.set()
+        await release.wait()
+
+    newer = connection(authenticated)
+
+    async def older():
+        nonlocal task
+        task = asyncio.create_task(panel._handle_connection(newer))
+        await asyncio.wait_for(connected.wait(), timeout=2)
+        yield report(dsc.ModulePartitionStatus(1, bytes.fromhex("02 00 00")))
+
+    task = None
+    try:
+        await panel._handle_connection(connection(older))
+        assert panel._active_conn is newer
+        assert panel.connection_state == dsc.CONN_STATE_CONNECTED
+        assert not panel.partitions
+    finally:
+        release.set()
+        if task is not None:
+            await task
+        await asyncio.gather(*panel._tasks)
+    assert panel.connection_state == dsc.CONN_STATE_DISCONNECTED
+
+
+async def test_cancelled_handshake_does_not_leave_phantom_attempt(panel):
+    started = asyncio.Event()
+
+    async def events():
+        started.set()
+        await asyncio.Event().wait()
+        yield dsc.Closed("unreachable")
+
+    task = asyncio.create_task(panel._handle_connection(connection(events)))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert panel.connection_state == dsc.CONN_STATE_DISCONNECTED
+
+    async def next_attempt():
+        yield dsc.Failed("failed")
+
+    await panel._handle_connection(connection(next_attempt))
+    assert panel.connection_state == dsc.CONN_STATE_FAILED
+
+
+async def test_authenticated_owner_ends_during_another_handshake(panel):
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def pending():
+        waiting.set()
+        await release.wait()
+        yield dsc.Failed("failed")
+
+    async def owner():
+        yield dsc.Connected("first", 2, 5, 63)
+        await waiting.wait()
+        yield dsc.Closed("closed")
+
+    task = asyncio.create_task(panel._handle_connection(connection(owner)))
+    await asyncio.sleep(0)
+    other = asyncio.create_task(panel._handle_connection(connection(pending)))
+    try:
+        await asyncio.wait_for(task, timeout=2)
+        assert panel._active_conn is None
+        assert panel.connection_state == dsc.CONN_STATE_HANDSHAKING
+    finally:
+        release.set()
+        await other
+        await asyncio.gather(*panel._tasks)
+    assert panel.connection_state == dsc.CONN_STATE_FAILED
