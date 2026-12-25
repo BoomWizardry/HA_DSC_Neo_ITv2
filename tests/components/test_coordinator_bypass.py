@@ -79,6 +79,37 @@ async def test_missing_user_pin_uses_empty_code(hass, coordinator, mock_config_e
     assert connection.send_message.await_args_list[0].args[0].access_code == ""
 
 
+@pytest.mark.parametrize("source", ["missing", "blank", "stored", "one_time"])
+async def test_unconfirmed_bypass_pin_guidance(
+    hass, coordinator, mock_config_entry, monkeypatch, source,
+):
+    coord, connection = coordinator
+    data = dict(mock_config_entry.data)
+    data.pop(CONF_USER_PIN, None)
+    if source in ("blank", "stored"):
+        data[CONF_USER_PIN] = "   " if source == "blank" else "0123"
+    hass.config_entries.async_update_entry(mock_config_entry, data=data)
+    coord.zone_partition_assignment = {2: [7]}
+    coord._touch_partition(2).arm_state_received = True
+    coord._update_zones(ModuleZoneStatus(7, 1, 1, bytes(1)))
+    coord._schedule_zone_status_refresh = MagicMock()
+    monkeypatch.setattr(coord_mod, "BYPASS_CONFIRM_TIMEOUT", 0.01)
+    monkeypatch.setattr(coord_mod, "BYPASS_PHASE_TIMEOUT", 0.01)
+    code = "0123" if source == "one_time" else None
+    with pytest.raises(RuntimeError, match="bypass change unconfirmed") as error:
+        await coord.async_bypass_zone(2, 7, True, user_code=code, from_switch=source == "missing")
+    message = str(error.value)
+    assert "0123" not in message
+    assert "Check the keypad" in message
+    if source in ("missing", "blank"):
+        assert "No user PIN was sent" in message
+        assert "Stored user PIN" in message
+    else:
+        assert "No user PIN" not in message
+        assert "user PIN permissions" in message
+    assert connection.send_message.await_count == 3
+
+
 async def test_concurrent_bypass_sessions_do_not_interleave(coordinator):
     """Separate writes must not enter or exit another call's user menu."""
     coordinator, connection = coordinator

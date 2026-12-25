@@ -33,6 +33,7 @@ enable the optional `sensor.<panel>_connection_state` diagnostic.
 | Arming does nothing | No user PIN stored and no code supplied | Enter the code in the UI prompt, or store a user PIN in Configure |
 | `Invalid access code` in the log | Stored user PIN is not valid on the panel | Verify the PIN at the keypad; check its partition permissions |
 | Bypass switch missing or unavailable | 24-hour or keyswitch zone, or bypass disabled | Check the zone type and attribute 4 in [002]. Use **Reload panel config** after programming changes. |
+| Bypass change unconfirmed and no user PIN sent | The panel may require a user PIN for bypassing | Check the keypad before retrying. If the panel requires a PIN, set **Stored user PIN** in the integration options. |
 | Command-output button missing | Installer-code discovery found no matching PGM | Program the PGM in `[009]`, then reload panel config |
 | Command output does nothing | PGM programmed but not wired, or wrong partition | Check `[009][N]` type and `[007][N]` partition |
 | **Reload panel config** is unavailable | No installer code is stored | Check [configuration without a stored code](configuration.md#without-an-installer-code). |

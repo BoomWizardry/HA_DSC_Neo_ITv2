@@ -702,9 +702,14 @@ class DscNeoCoordinator:
                     async with asyncio.timeout(BYPASS_CONFIRM_TIMEOUT):
                         await confirmed.wait()
                 except TimeoutError:
-                    raise RuntimeError(
-                        f"Zone {zone} on partition {partition}: bypass change unconfirmed. "
+                    guidance = (
                         "Check the keypad, zone eligibility and user PIN permissions."
+                        if pin else
+                        "Check the keypad. No user PIN was sent. If your panel requires "
+                        "one for bypassing, set Stored user PIN in the integration options."
+                    )
+                    raise RuntimeError(
+                        f"Zone {zone} on partition {partition}: bypass change unconfirmed. {guidance}"
                     ) from None
                 if self._active_conn is not conn or not conn.is_open:
                     raise RuntimeError("Panel connection changed during bypass confirmation")
