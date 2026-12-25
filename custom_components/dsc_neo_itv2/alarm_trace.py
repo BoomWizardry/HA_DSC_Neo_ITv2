@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from .diagnostic_recorder import DiagnosticRecorder
 from .dsc_itv2 import messages as m
-from .dsc_itv2.enums import ArmingMode, ProgrammingMode
+from .dsc_itv2.enums import ArmingMode, ProgrammingMode, ZoneStatusFlags
 from .zone_definitions import BURGLARY_DEFINITIONS, FIRE_DEFINITIONS
 
 if TYPE_CHECKING:
@@ -34,10 +34,24 @@ class TraceStep(StrEnum):
     REPLY_TIMEOUT = auto()
 
 
+class BypassOutcome(StrEnum):
+    BYPASS_CONFIRMED = auto()
+    BYPASS_TIMEOUT = auto()
+
+
 class AlarmTrace(DiagnosticRecorder):
     """Observe alarm classification without retaining packets or identifiers."""
 
-    FORMAT = "dsc_neo_itv2.alarm-trace/4"
+    FORMAT = "dsc_neo_itv2.alarm-trace/5"
+    _target: int | None = None
+
+    def stop(self, reason: str = "stopped") -> None:
+        self._target = None
+        super().stop(reason)
+
+    def clear(self) -> None:
+        self._target = None
+        super().clear()
 
     def _zone(self, panel: DscNeoCoordinator, number: int) -> dict[str, Any]:
         definition = panel.zone_definitions.get(number)
@@ -63,6 +77,16 @@ class AlarmTrace(DiagnosticRecorder):
     ) -> dict[str, Any] | None:
         # Only these inputs may appear. No repr, raw packets, labels or user data.
         row: dict[str, Any] = {}
+        if isinstance(msg, m.SingleZoneBypassWrite):
+            # Follow one target through late reports, never the full zone inventory.
+            self._target = msg.zone_number
+            return {
+                "event": "bypass_request",
+                "zone": self._alias("z", self._target),
+                "requested": bool(msg.bypass_state),
+            }
+        if isinstance(msg, BypassOutcome):
+            return {"event": msg.value} if self._target is not None else None
         if isinstance(msg, TraceStep):
             # Compact markers avoid duplicating unrelated alarm snapshots.
             row["event"] = msg.value
@@ -106,12 +130,19 @@ class AlarmTrace(DiagnosticRecorder):
             }
         if isinstance(msg, m.ModuleStatusZoneBypassStatus):
             mask = msg.bypass_mask()
-            return {
+            row = {
                 "event": "bypass_map",
                 "valid": mask is not None,
                 "before_zones": not panel.zones,
                 "all_clear": mask == 0 if mask is not None else None,
             }
+            if self._target is not None:
+                row["reported"] = (
+                    bool(mask & (1 << (self._target - 1)))
+                    if mask is not None and 1 <= self._target <= min(panel.max_zones or 128, 128)
+                    else None
+                )
+            return row
         if isinstance(msg, (m.SingleZoneBypassStatus, m.NotificationLifestyleZoneStatus)):
             number = msg.zone_number
             zone = panel.zones.get(number)
@@ -143,6 +174,7 @@ class AlarmTrace(DiagnosticRecorder):
                 }.get(msg.mode, "other"),
             }
         if msg is None:
+            self._target = None
             row["event"] = "initial" if initial else "connection"
             if panel.connection_state not in {"connected", "disconnected", "failed", "handshaking"}:
                 raise ValueError("Unexpected connection state")
@@ -183,6 +215,13 @@ class AlarmTrace(DiagnosticRecorder):
             size = msg.status_size_in_bytes
             count = min(msg.zone_count, len(msg.zone_status_bytes) // size) if size > 0 else 0
             row.update(event="zones", incomplete=count != msg.zone_count, records=count)
+            if self._target is not None:
+                index = self._target - msg.zone_start
+                row["reported"] = (
+                    bool(msg.zone_status_bytes[index * size] & ZoneStatusFlags.Bypass)
+                    if 0 <= index < count
+                    else None
+                )
         else:
             return None
 

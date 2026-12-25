@@ -26,7 +26,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 
-from .alarm_trace import AlarmTrace, TraceStep
+from .alarm_trace import AlarmTrace, BypassOutcome, TraceStep
 from .bypass_policy import allows_bypass_control
 from .const import (
     COMMAND_OUTPUT_PGM_TYPES,
@@ -679,10 +679,12 @@ class DscNeoCoordinator:
                     # The panel may reply before the write returns or the menu exits.
                     self._bypass_confirmation = (zone, bypass, confirmed)
                     self._timing("TX bypass zone=%d state=%d", zone, int(bypass))
-                    await conn.send_message(SingleZoneBypassWrite(
+                    write = SingleZoneBypassWrite(
                         command_sequence=0, partition=partition,
                         zone_number=zone, bypass_state=1 if bypass else 0,
-                    ))
+                    )
+                    self.recorder.capture(self, write)
+                    await conn.send_message(write)
                     await self._wait_bypass_phase(confirmed)
                 finally:
                     if entered and conn.is_open:
@@ -702,6 +704,7 @@ class DscNeoCoordinator:
                     async with asyncio.timeout(BYPASS_CONFIRM_TIMEOUT):
                         await confirmed.wait()
                 except TimeoutError:
+                    self.recorder.capture(self, BypassOutcome.BYPASS_TIMEOUT)
                     guidance = (
                         "Check the keypad, zone eligibility and user PIN permissions."
                         if pin else
@@ -713,6 +716,7 @@ class DscNeoCoordinator:
                     ) from None
                 if self._active_conn is not conn or not conn.is_open:
                     raise RuntimeError("Panel connection changed during bypass confirmation")
+                self.recorder.capture(self, BypassOutcome.BYPASS_CONFIRMED)
                 self._timing("confirmed")
             finally:
                 self._bypass_menu_wait = None

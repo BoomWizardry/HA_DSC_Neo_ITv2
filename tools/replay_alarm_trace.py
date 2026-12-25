@@ -24,8 +24,7 @@ STEPS = {
     "reply_timeout",
 }
 REASONS = {"stopped", "timeout", "error", "limit"}
-V3 = "dsc_neo_itv2.alarm-trace/3"
-V4 = "dsc_neo_itv2.alarm-trace/4"
+VERSIONS = {f"dsc_neo_itv2.alarm-trace/{n}": n for n in range(1, 6)}
 TROUBLE = {"system_trouble", "zone_trouble", "partition_trouble", "unknown_detail"}
 OBSERVATIONS = {"bypass_map", "bypass", "opening", "ready", "programming"}
 
@@ -127,29 +126,45 @@ def replay(trace):
     require(isinstance(trace, dict))
     if "format" not in trace:
         return startup(trace.get("data", trace))
-    version = trace["format"]
-    require(version in {"dsc_neo_itv2.alarm-trace/1", "dsc_neo_itv2.alarm-trace/2", V3, V4})
+    version = VERSIONS.get(trace["format"])
+    require(version is not None)
     require(trace["reason"] in REASONS)
     rows = trace["events"]
     require(isinstance(rows, list) and len(rows) <= 256)
     previous = differences = 0
     names = {}
     zones = {}
+    target = None
     lines = []
     for index, row in enumerate(rows):
         ms, event = row["ms"], row["event"]
         require(type(ms) is int and previous <= ms <= 300000)
         previous = ms
+        if event in {"initial", "connection"}:
+            target = None
+        if event == "bypass_request":
+            require(index > 0 and version >= 5 and type(row["requested"]) is bool)
+            target = zones.setdefault(alias(row["zone"], "z"), f"Z{len(zones) + 1}")
+            lines.append(f"+{ms:6d} ms  {event} {target} requested={flag(row['requested'])}")
+            continue
+        if event in {"bypass_confirmed", "bypass_timeout"}:
+            require(target is not None)
+            lines.append(f"+{ms:6d} ms  {event} {target}")
+            continue
+        report = ""
+        if "reported" in row:
+            require(target is not None and event in {"zones", "bypass_map"})
+            report = f" {target} reported={flag(row['reported'])}"
         if event in TROUBLE:
-            require(index > 0 and version == V4)
+            require(index > 0 and version >= 4)
             lines.append(f"+{ms:6d} ms  {event} {trouble_observation(row, names, zones)}")
             continue
         if event in OBSERVATIONS:
-            require(index > 0 and version in {V3, V4})
-            lines.append(f"+{ms:6d} ms  {event} {observation(row, names, zones)}")
+            require(index > 0 and version >= 3)
+            lines.append(f"+{ms:6d} ms  {event} {observation(row, names, zones)}{report}")
             continue
         if event in STEPS:
-            require(index > 0 and version in {"dsc_neo_itv2.alarm-trace/2", V3, V4})
+            require(index > 0 and version >= 2)
             line = f"+{ms:6d} ms  {event}"
             if event in {"session_cleanup", "request_interrupted", "reply_timeout"}:
                 require(type(row["waiters_pending"]) is bool)
@@ -174,13 +189,13 @@ def replay(trace):
         if event in {"initial", "connection"}:
             require(row["connection"] in {"connected", "disconnected", "handshaking", "failed"})
             line += f" {row['connection']}"
-        elif version in {V3, V4} and event == "partition":
+        elif version >= 3 and event == "partition":
             line += " " + observation(row, names, zones)
-            if version == V4:
+            if version >= 4:
                 line += f" trouble={flag(row['trouble'])}"
-        elif version in {V3, V4} and event == "zones":
+        elif version >= 3 and event == "zones":
             require(type(row["records"]) is int and 0 <= row["records"] <= 65535)
-            line += f" records={row['records']} incomplete={flag(row['incomplete'])}"
+            line += f" records={row['records']} incomplete={flag(row['incomplete'])}{report}"
         lines.append(line)
         for pid, state in row["partitions"].items():
             name = names.setdefault(alias(pid, "p"), f"P{len(names) + 1}")

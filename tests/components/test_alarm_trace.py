@@ -215,7 +215,8 @@ async def test_replay_versions_and_marker_allowlist(device):
     recorder.stop()
     trace = recorder.export()
     assert len(trace["events"]) == len(STEPS) + 1
-    assert trace["format"] == "dsc_neo_itv2.alarm-trace/4"
+    assert trace["format"] == "dsc_neo_itv2.alarm-trace/5"
+    assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/4"})
     assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/3"})
     assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/2"})
     assert any("captures_released=True" in line for line in replay(trace))
@@ -349,3 +350,93 @@ async def test_trouble_reports_and_restoration(device):
         snapshots[0]["groups"] = bad
         with pytest.raises(ValueError):
             replay(data)
+
+
+async def test_bulk_bypass_timeout_and_late_report(device, monkeypatch):
+    from custom_components.dsc_neo_itv2.dsc_itv2.messages import SingleZoneBypassWrite
+
+    conn = Mock(is_open=True, send_message=AsyncMock())
+    device._active_conn = conn
+    device._touch_zone(17).label = "private-label"
+    monkeypatch.setattr(dsc, "BYPASS_PHASE_TIMEOUT", 0.01)
+    monkeypatch.setattr(dsc, "BYPASS_CONFIRM_TIMEOUT", 0.01)
+
+    def report(msg):
+        device._handle_notification(dsc.Notification(int(msg.COMMAND), "private", b"private", msg))
+
+    async def send(msg):
+        if isinstance(msg, SingleZoneBypassWrite):
+            # A different zone is bypassed. The requested zone is explicitly clear.
+            report(dsc.ModuleZoneStatus(16, 2, 2, bytes([128, 0, 0, 128])))
+
+    conn.send_message.side_effect = send
+    trace = device.recorder
+    trace.start(device)
+    with patch.object(device, "_schedule_zone_status_refresh") as recovery:
+        with pytest.raises(RuntimeError, match="unconfirmed"):
+            await device.async_bypass_zone(1, 17, True)
+        recovery.assert_called_once()
+    assert conn.send_message.await_count == 3
+    report(dsc.ModuleZoneStatus(17, 1, 1, bytes([128])))
+    report(dsc.ModuleZoneStatus(16, 2, 2, bytes([0, 0, 128])))
+    report(dsc.ModuleZoneStatus(18, 1, 1, bytes([0])))
+    report(dsc.ModuleZoneStatus(17, 1, 0, bytes([128])))
+    report(dsc.ModuleStatusZoneBypassStatus(b"private"))
+    report(dsc.ModuleStatusZoneBypassStatus(bytes([1, 0, 1]) + bytes(15)))
+    report(dsc.ModuleStatusZoneBypassStatus(bytes([1, 0, 0, 0, 1]) + bytes(13)))
+    device._update_connection_state("connected", new_session=True)
+    report(dsc.ModuleZoneStatus(17, 1, 1, bytes([128])))
+    trace.stop()
+    data = trace.export()
+    rows = data["events"]
+    assert rows[1]["event"] == "bypass_request"
+    assert rows[1]["requested"] is True
+    assert set(rows[1]) == {"event", "ms", "zone", "requested"}
+    assert "private" not in json.dumps(data)
+    assert rows[3]["event"] == "bypass_timeout"
+    assert [r["reported"] for r in rows if "reported" in r] == [
+        False,
+        True,
+        None,
+        None,
+        None,
+        None,
+        False,
+        True,
+    ]
+    assert "reported" not in rows[-1]
+    lines = "\n".join(replay(data))
+    assert "bypass_request Z1 requested=yes" in lines
+    assert "records=2 incomplete=no Z1 reported=no" in lines
+    assert "records=1 incomplete=yes Z1 reported=unknown" in lines
+    assert "bypass_map valid=yes before_zones=no all_clear=no Z1 reported=yes" in lines
+    rows[2]["reported"] = "private"
+    with pytest.raises(ValueError):
+        replay(data)
+
+
+async def test_bulk_bypass_confirmation_and_trace_reset(device, monkeypatch):
+    device._active_conn = Mock(is_open=True, send_message=AsyncMock())
+    monkeypatch.setattr(dsc, "BYPASS_PHASE_TIMEOUT", 0.01)
+
+    def refresh(_reason):
+        msg = dsc.ModuleZoneStatus(16, 2, 1, bytes([128, 0]))
+        device._handle_notification(dsc.Notification(int(msg.COMMAND), "private", b"", msg))
+
+    device._schedule_zone_status_refresh = refresh
+    trace = device.recorder
+    trace.start(device)
+    await device.async_bypass_zone(1, 16, True)
+    await device.async_bypass_zone(1, 17, False)
+    trace.stop()
+    data = trace.export()
+    lines = "\n".join(replay(data))
+    assert "Z1 reported=yes" in lines and "Z2 reported=no" in lines
+    assert lines.count("bypass_confirmed") == 2
+    with pytest.raises(ValueError):
+        replay({**data, "format": "dsc_neo_itv2.alarm-trace/4"})
+    trace.clear()
+    trace.start(device)
+    refresh("ordinary")
+    trace.stop()
+    assert "reported" not in trace.export()["events"][-1]

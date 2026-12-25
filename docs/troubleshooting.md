@@ -271,7 +271,19 @@ when it clears. The recorder observes incoming reports without polling.
 - `zone_trouble` shows recognized tamper and low-battery changes under zone
   aliases. For unsupported detail notifications, only the length is recorded.
 
-The reader accepts trace versions 1 through 4.
+Version 5 follows the most recent HA bypass request made during recording.
+Start recording before using the switch or action. The trace gives the
+requested zone a temporary alias such as `Z1`. A `bypass_request` marks
+the attempt, before transmission. The integration records `bypass_confirmed`
+when it sees a matching report or `bypass_timeout` when the wait expires.
+
+On subsequent `zones` and `bypass_map` rows, `Z1 reported=no` means that
+report showed the zone clear. `reported=unknown` means the report lacked
+a complete, usable value for that zone. A delayed update can appear after a
+timeout. Its timing alone cannot establish what caused it. Tracking ends
+with the next request, a connection change or the end of recording.
+
+The reader accepts trace versions 1 through 5.
 `read_body_returned` means the read routine returned, even if some answers were
 missing. `session_cleanup` reports whether local captures were released.
 `waiters_pending` covers all registered reply handlers, including legitimate
