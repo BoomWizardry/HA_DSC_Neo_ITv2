@@ -2951,6 +2951,7 @@ class DscNeoCoordinator:
         size = msg.status_size_in_bytes
         if size <= 0:
             return
+        changed_alarms: set[int] = set()
         for i in range(msg.zone_count):
             zone_no = msg.zone_start + i
             offset = i * size
@@ -2961,6 +2962,7 @@ class DscNeoCoordinator:
             raw = msg.zone_status_bytes[offset]
             zone = self._touch_zone(zone_no)
             old_open = zone.is_open
+            old_alarm = zone.is_alarm
             zone.raw_status = raw
             zone.is_open        = bool(raw & ZoneStatusFlags.Open)
             zone.is_tamper      = bool(raw & ZoneStatusFlags.Tamper)
@@ -2968,6 +2970,8 @@ class DscNeoCoordinator:
             zone.is_low_battery = bool(raw & ZoneStatusFlags.LowBattery)
             zone.is_alarm       = bool(raw & ZoneStatusFlags.Alarm)
             zone.is_bypassed    = bool(raw & ZoneStatusFlags.Bypass)
+            if old_alarm != zone.is_alarm:
+                changed_alarms.add(zone_no)
             self._confirm_bypass_report(zone_no, zone.is_bypassed)
             self._send_zone_signal(zone_no)
             if zone.is_open != old_open:
@@ -2976,6 +2980,7 @@ class DscNeoCoordinator:
                     "label": zone.label,
                     "is_open": zone.is_open,
                 })
+        self._refresh_alarm_types(changed_alarms)
 
     @callback
     def _update_partition_status(self, msg: ModulePartitionStatus) -> None:
@@ -3105,10 +3110,23 @@ class DscNeoCoordinator:
             part.alarm_latched = False
 
     @callback
-    def _recompute_alarm(self, part: PartitionState) -> None:
-        """Derive is_in_alarm and fire/burglary; fire EVENT_PARTITION_ALARM on change."""
-        old_in_alarm = part.is_in_alarm
-        part.is_in_alarm = part.alarm_bit or part.alarm_latched
+    def _refresh_alarm_types(self, changed_zones: set[int]) -> None:
+        """Apply a whole zone report before notifying active, assigned partitions."""
+        if not changed_zones:
+            return
+        for part in self.partitions.values():
+            if not part.is_in_alarm or changed_zones.isdisjoint(
+                self.zone_partition_assignment.get(part.number, ())
+            ):
+                continue
+            before = part.is_fire_alarm, part.is_burglary_alarm
+            self._update_alarm_type(part)
+            if before != (part.is_fire_alarm, part.is_burglary_alarm):
+                self._send_partition_signal(part.number)
+
+    @callback
+    def _update_alarm_type(self, part: PartitionState) -> None:
+        """Zone evidence can change either flag without starting or restoring an alarm."""
         # Only explicit membership is evidence. The display fallback for
         # partition 1 can include zones belonging to other partitions.
         active_definitions = set()
@@ -3119,6 +3137,13 @@ class DscNeoCoordinator:
                     active_definitions.add(self.zone_definitions.get(number, 0))
         part.is_fire_alarm = not FIRE_DEFINITIONS.isdisjoint(active_definitions)
         part.is_burglary_alarm = not BURGLARY_DEFINITIONS.isdisjoint(active_definitions)
+
+    @callback
+    def _recompute_alarm(self, part: PartitionState) -> None:
+        """Derive is_in_alarm and fire/burglary; fire EVENT_PARTITION_ALARM on change."""
+        old_in_alarm = part.is_in_alarm
+        part.is_in_alarm = part.alarm_bit or part.alarm_latched
+        self._update_alarm_type(part)
         if part.is_in_alarm != old_in_alarm:
             self._fire_event(EVENT_PARTITION_ALARM, {
                 "partition": part.number,
@@ -3149,11 +3174,14 @@ class DscNeoCoordinator:
             return
         listed = set(raw[1:])
         self._zone_alarm_checks.difference_update(listed)
+        changed_alarms: set[int] = set()
         for zn in listed:
             zone = self._touch_zone(zn)
             if not zone.is_alarm:
                 zone.is_alarm = True
+                changed_alarms.add(zn)
                 self._send_zone_signal(zn)
+        self._refresh_alarm_types(changed_alarms)
         omitted = {zn for zn, zone in self.zones.items() if zone.is_alarm and zn not in listed}
         if omitted - self._zone_alarm_checks:
             self._zone_alarm_checks.update(omitted)

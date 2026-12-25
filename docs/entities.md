@@ -339,8 +339,14 @@ single activation event uses `kind: fire`.
 If neither type is supported by zone evidence, the partition stays triggered,
 the event uses `kind: unknown` and both type-specific alarm sensors show
 Unknown. This can happen when the assignment map is missing, a zone report
-arrives later, or a keypad alarm has no reported zone. Later partition
-reports can update the flags without sending a second activation event.
+arrives later, or a keypad alarm has no reported zone.
+
+While the partition is in alarm, a new zone alarm or a confirmed zone clear
+updates the type sensors without waiting for another partition report. If all
+supporting evidence clears, the type returns to Unknown while the partition
+remains triggered. The original activation event keeps the type known at that
+moment. To respond to a later classification, watch the fire and burglary
+binary sensors. A type change sends no additional activation or restoration.
 
 ### Arm events
 

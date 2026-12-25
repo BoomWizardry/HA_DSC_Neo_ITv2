@@ -58,9 +58,13 @@ async def test_late_zone_and_download(hass, hass_ws_client, device):
     zone = rows[2]["active_zones"][0]
     assert zone["members"] == [rows[1]["partition"]]
     result = replay(trace)
-    assert "  P1 recorded=unknown evidence=fire" in result
-    assert "  P1 recorded=fire evidence=fire" in result
-    assert "1 partition differences" in result[-1]
+    assert result.count("  P1 recorded=fire evidence=fire") == 2
+    assert "0 partition differences" in result[-1]
+    # The reader must still diagnose a recording from before late updates were fixed.
+    rows[2]["partitions"][rows[1]["partition"]]["fire"] = False
+    previous = replay(trace)
+    assert "  P1 recorded=unknown evidence=fire" in previous
+    assert "1 partition differences" in previous[-1]
     await request(client, device, "clear")
     assert not (await request(client, device, "download"))["success"]
     await request(client, device, "start")

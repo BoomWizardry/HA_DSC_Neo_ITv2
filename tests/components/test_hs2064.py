@@ -776,3 +776,78 @@ def test_alarm_memory_rise_without_zone_evidence_keeps_general_alarm(panel):
     assert panel.partitions[1].alarm_kind_unknown
     status(panel, 1, "020000")
     assert partition_alarm_events(panel) == [(1, True, "unknown"), (1, False, "restored")]
+
+
+@pytest.mark.parametrize("zone_first", [False, True])
+@pytest.mark.parametrize("source", ["status", "list"])
+def test_alarm_flags_follow_zone_evidence_in_either_order(panel, zone_first, source):
+    panel.zone_partition_assignment = {1: [1]}
+    panel.zone_definitions = {1: 8}
+    entry = SimpleNamespace(entry_id="test", data={})
+    fire = sensors.DscNeoPartitionFireAlarm(panel, entry, 1)
+    control = alarms.DscNeoPartitionEntity(panel, entry, 1)
+
+    def report():
+        if source == "status":
+            panel._update_zones(dsc.ModuleZoneStatus(1, 1, 1, bytes([32])))
+        else:
+            panel._handle_zone_alarm_status(dsc.ModuleStatusZoneAlarmStatus(raw_body=bytes([1, 1])))
+
+    if zone_first:
+        report()
+        assert not panel.partitions
+    status(panel, 1, "020100")
+    with patch.object(panel, "_send_partition_signal") as signal:
+        if not zone_first:
+            assert fire.is_on is None
+            report()
+            signal.assert_called_once_with(1)
+        signal.reset_mock()
+        report()
+        signal.assert_not_called()
+    assert fire.is_on is True
+    assert control.extra_state_attributes["is_fire_alarm"] is True
+    assert partition_alarm_events(panel) == [(1, True, "fire" if zone_first else "unknown")]
+
+
+def test_delayed_clear_waits_for_complete_evidence_and_keeps_alarm(panel):
+    panel.zone_partition_assignment = {1: [1, 2]}
+    panel.zone_definitions = {1: 8, 2: 3}
+    panel._update_zones(dsc.ModuleZoneStatus(1, 2, 1, bytes([32, 32])))
+    status(panel, 1, "020100")
+    part = panel.partitions[1]
+    with patch.object(panel, "_send_partition_signal") as signal:
+        panel._handle_zone_alarm_status(dsc.ModuleStatusZoneAlarmStatus(raw_body=bytes([1, 2])))
+        panel._update_zones(dsc.ModuleZoneStatus(1, 1, 2, bytes([0])))
+        assert part.is_fire_alarm and part.is_burglary_alarm
+        signal.assert_not_called()
+        panel._update_zones(dsc.ModuleZoneStatus(1, 1, 1, bytes([0])))
+        assert not part.is_fire_alarm and part.is_burglary_alarm
+        signal.assert_called_once_with(1)
+        panel._update_zones(dsc.ModuleZoneStatus(2, 1, 1, bytes([0])))
+        assert part.is_in_alarm and part.alarm_kind_unknown
+    assert partition_alarm_events(panel) == [(1, True, "fire")]
+    status(panel, 1, "020000")
+    panel._update_zones(dsc.ModuleZoneStatus(1, 1, 1, bytes([32])))
+    assert not part.is_in_alarm and not part.is_fire_alarm
+    assert partition_alarm_events(panel) == [(1, True, "fire"), (1, False, "restored")]
+
+
+def test_late_shared_evidence_updates_active_partitions_once_per_report(panel):
+    panel.zone_partition_assignment = {1: [1, 2], 2: [1], 3: [2], 4: [3]}
+    panel.zone_definitions = {1: 8, 2: 3, 3: 8}
+    status(panel, 1, "050000")
+    status(panel, 1, "051000")  # Memory latch only
+    status(panel, 2, "020100")
+    status(panel, 4, "020000")
+    status(panel, 8, "020100")
+    with patch.object(panel, "_send_partition_signal") as signal:
+        panel._update_zones(dsc.ModuleZoneStatus(1, 2, 1, bytes([32, 32])))
+        assert [c.args[0] for c in signal.call_args_list] == [1, 2]
+    assert panel.partitions[1].is_fire_alarm and panel.partitions[1].is_burglary_alarm
+    assert panel.partitions[2].is_fire_alarm and not panel.partitions[2].is_burglary_alarm
+    assert not panel.partitions[3].is_in_alarm and not panel.partitions[3].is_burglary_alarm
+    assert panel.partitions[4].alarm_kind_unknown
+    assert partition_alarm_events(panel) == [
+        (1, True, "unknown"), (2, True, "unknown"), (4, True, "unknown"),
+    ]
