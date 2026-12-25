@@ -128,7 +128,8 @@ def test_cancelled_reader_leaves_active_session_intact(panel):
     async def run():
         async with panel._bypass_lock:
             active = panel._response_capture = [16]
-            task = asyncio.create_task(panel._read_sections_session("", [], 1))
+            panel._active_conn = Mock(is_open=True)
+            task = asyncio.create_task(panel.async_read_sections("", [], timeout=1))
             await asyncio.sleep(0)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):

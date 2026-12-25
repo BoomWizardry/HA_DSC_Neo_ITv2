@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from custom_components.dsc_neo_itv2.coordinator import DscNeoCoordinator
+from custom_components.dsc_neo_itv2.coordinator import CONFIG_RETRY_PAUSE, DscNeoCoordinator
 from custom_components.dsc_neo_itv2.dsc_itv2.enums import ProgrammingMode
 from custom_components.dsc_neo_itv2.dsc_itv2.messages import (
     CommandResponse,
@@ -590,3 +591,54 @@ async def test_trace_tracks_consecutive_programming_sessions(coordinator):
         assert len(_sent(connection)) == 8
     finally:
         coord.recorder.clear()
+
+
+@pytest.mark.parametrize("method", ["async_read_sections", "async_read_config"])
+@pytest.mark.parametrize("when", ["queued", "gap", "retry"])
+@pytest.mark.parametrize("change", ["armed", "arming", "closed", "replaced"])
+async def test_recheck_before_programming_entry(coordinator, method, when, change):
+    """Do not transfer a waiting programming request to a different connection."""
+    coord, connection = coordinator
+    replacement = MagicMock(is_open=True, send_message=AsyncMock())
+    expected = "armed" if change in ("armed", "arming") else "not_connected"
+
+    def change_state():
+        if change == "armed":
+            coord._touch_partition(2).is_armed = True
+        elif change == "arming":
+            coord._touch_partition(2).is_exit_delay = True
+        elif change == "closed":
+            connection.is_open = False
+        else:
+            coord._active_conn = replacement
+
+    read = getattr(coord, method)
+    if when == "queued":
+        async with coord._bypass_lock:
+            task = asyncio.create_task(read("5555", [], timeout=0.05))
+            await asyncio.sleep(0)
+            assert not task.done()
+            change_state()
+        with pytest.raises(RuntimeError, match=f"^{expected}$"):
+            await task
+    else:
+        if when == "retry":
+            _refuse_first_session(coord, connection)
+        else:
+            coord._last_config_exit = time.monotonic()
+
+        async def change_during_wait(delay):
+            if when == "gap" or delay == CONFIG_RETRY_PAUSE:
+                change_state()
+
+        with patch.object(asyncio, "sleep", change_during_wait), pytest.raises(
+            RuntimeError, match=f"^{expected}$"
+        ):
+            await read("5555", [], timeout=0.05)
+
+    assert [type(message) for message in _sent(connection)] == (
+        [ConfigurationEnter, SectionRead, ConfigurationExit] if when == "retry" else []
+    )
+    replacement.send_message.assert_not_awaited()
+    assert coord._response_capture is None and coord._section_capture is None
+    assert not coord._bypass_lock.locked()

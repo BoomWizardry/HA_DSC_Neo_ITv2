@@ -659,26 +659,32 @@ class DscNeoCoordinator:
                 self._timing("matching report")
             pending[2].set()
 
-    def _check_maintenance_allowed(self) -> None:
-        if self._active_conn is None or not self._active_conn.is_open:
+    def _check_maintenance_allowed(
+        self, expected: ITv2Connection | None = None,
+    ) -> ITv2Connection:
+        conn = self._active_conn
+        if conn is None or not conn.is_open or (expected is not None and conn is not expected):
             raise RuntimeError("not_connected")
         if any(p.is_armed or p.is_exit_delay for p in self.partitions.values()):
             raise RuntimeError("armed")
+        return conn
 
     @contextlib.asynccontextmanager
     async def _read_only_session(
-        self, access_code: str, mode: ProgrammingMode,
-    ) -> AsyncIterator[tuple[ITv2Connection, list[tuple[tuple[int, ...], bytes]], list[int]]]:
+        self, conn: ITv2Connection, access_code: str, mode: ProgrammingMode,
+    ) -> AsyncIterator[tuple[list[tuple[tuple[int, ...], bytes]], list[int]]]:
         """Keep the lock and reply captures active through programming exit."""
         async with self._bypass_lock:
+            # Both waits can outlive the connection or the disarmed state.
+            self._check_maintenance_allowed(conn)
+            pause = CONFIG_SESSION_GAP - (time.monotonic() - self._last_config_exit)
+            if pause > 0:
+                await asyncio.sleep(pause)
+                self._check_maintenance_allowed(conn)
             self._section_capture = []
             self._response_capture = []
             try:
                 self.recorder.capture(self, TraceStep.PROGRAMMING_BEGIN)
-                conn = self._require_connected()
-                pause = CONFIG_SESSION_GAP - (time.monotonic() - self._last_config_exit)
-                if pause > 0:
-                    await asyncio.sleep(pause)
                 await conn.send_message(ConfigurationEnter(
                     command_sequence=0, partition=1,
                     programming_mode=int(mode),
@@ -688,7 +694,7 @@ class DscNeoCoordinator:
                 try:
                     self.recorder.capture(self, TraceStep.ENTER_SENT)
                     await asyncio.sleep(0.5)
-                    yield conn, self._section_capture, self._response_capture
+                    yield self._section_capture, self._response_capture
                     self.recorder.capture(self, TraceStep.READ_BODY_RETURNED)
                 finally:
                     if conn.is_open:
@@ -707,6 +713,7 @@ class DscNeoCoordinator:
 
     async def _read_sections_session(
         self,
+        conn: ITv2Connection,
         installer_code: str,
         reads: list[tuple[tuple[int, ...], int]],
         timeout: float,
@@ -723,8 +730,8 @@ class DscNeoCoordinator:
         """
         results: list[bytes | None] = []
         async with self._read_only_session(
-            installer_code, ProgrammingMode.InstallersProgramming,
-        ) as (conn, sections, codes):
+            conn, installer_code, ProgrammingMode.InstallersProgramming,
+        ) as (sections, codes):
             loop = asyncio.get_running_loop()
             for n, (address, count) in enumerate(reads):
                 if not conn.is_open:
@@ -760,6 +767,7 @@ class DscNeoCoordinator:
 
     async def _config_requests_session(
         self,
+        conn: ITv2Connection,
         installer_code: str,
         requests: list[tuple[Any, type]] | Callable[[list[Any]], tuple[Any, type] | None],
         timeout: float,
@@ -782,7 +790,7 @@ class DscNeoCoordinator:
         ``RuntimeError("no_answer")`` (wrong installer code). Never writes.
         """
         results: list[Any] = []
-        async with self._read_only_session(installer_code, mode) as (conn, _, _):
+        async with self._read_only_session(conn, installer_code, mode):
             if mode == ProgrammingMode.InstallersProgramming:
                 await self._control_read(conn, asyncio.get_running_loop().create_future(), timeout)
             planned = list(requests) if not callable(requests) else None
@@ -861,18 +869,18 @@ class DscNeoCoordinator:
         Same rules as :meth:`async_read_sections`: refused while armed,
         retried once after "not in the correct programming mode" (code 16).
         """
-        self._check_maintenance_allowed()
+        conn = self._check_maintenance_allowed()
         try:
             return await self._config_requests_session(
-                installer_code, requests, timeout, mode)
+                conn, installer_code, requests, timeout, mode)
         except RuntimeError as err:
             if str(err) != "no_answer" or 16 not in self._last_session_codes:
                 raise
             _LOGGER.info("Panel not ready for installer mode yet (code 16); retrying")
             await asyncio.sleep(CONFIG_RETRY_PAUSE)
-            self._check_maintenance_allowed()
+            self._check_maintenance_allowed(conn)
             return await self._config_requests_session(
-                installer_code, requests, timeout, mode)
+                conn, installer_code, requests, timeout, mode)
 
     async def async_probe(
         self, installer_code: str, master_code: str, steps: list[Any], *,
@@ -966,11 +974,11 @@ class DscNeoCoordinator:
         types, so a change made at the keypad shows up in HA without
         storing the installer code.
         """
-        self._check_maintenance_allowed()
+        conn = self._check_maintenance_allowed()
         before = dict(self.zone_definitions)
         try:
             results, _extra, _codes = await self._read_sections_session(
-                installer_code, [((1, 1), 1), *reads], timeout, wireless_meta,
+                conn, installer_code, [((1, 1), 1), *reads], timeout, wireless_meta,
             )
         except RuntimeError as err:
             # "Not in the correct programming mode": the panel was still
@@ -980,9 +988,9 @@ class DscNeoCoordinator:
                 raise
             _LOGGER.info("Panel not ready for installer mode yet (code 16); retrying")
             await asyncio.sleep(CONFIG_RETRY_PAUSE)
-            self._check_maintenance_allowed()
+            self._check_maintenance_allowed(conn)
             results, _extra, _codes = await self._read_sections_session(
-                installer_code, [((1, 1), 1), *reads], timeout, wireless_meta,
+                conn, installer_code, [((1, 1), 1), *reads], timeout, wireless_meta,
             )
         if self.zone_definitions != before and self.has_panel_config:
             _LOGGER.info("Panel read changed zone definitions; updating the cache")
