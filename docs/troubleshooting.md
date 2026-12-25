@@ -283,7 +283,19 @@ a complete, usable value for that zone. A delayed update can appear after a
 timeout. Its timing alone cannot establish what caused it. Tracking ends
 with the next request, a connection change or the end of recording.
 
-The reader accepts trace versions 1 through 5.
+Version 6 adds `power_detail` for recognized panel AC failure and missing
+battery reports. Each row describes one condition only.
+
+Version 7 adds `state=open`, `state=closed` or `state=unknown` to `opening` rows.
+These describe the individual report, even when the last known state differs.
+The `ready` and `partition` rows show `readiness` alongside the existing
+`ready` flag. Both `ready` and `ready_to_force_arm` give `ready=yes`.
+An explicit negative report gives `not_ready`. Other modes and missing
+readiness data give `unknown`. Adjacent rows alone cannot tell you which
+zone caused a partition to change readiness.
+
+The reader accepts trace versions 1 through 7. Earlier traces omit fields
+that were unavailable when they were recorded.
 `read_body_returned` means the read routine returned, even if some answers were
 missing. `session_cleanup` reports whether local captures were released.
 `waiters_pending` covers all registered reply handlers, including legitimate

@@ -42,7 +42,7 @@ class BypassOutcome(StrEnum):
 class AlarmTrace(DiagnosticRecorder):
     """Observe alarm classification without retaining packets or identifiers."""
 
-    FORMAT = "dsc_neo_itv2.alarm-trace/6"
+    FORMAT = "dsc_neo_itv2.alarm-trace/7"
     _target: int | None = None
 
     def stop(self, reason: str = "stopped") -> None:
@@ -153,7 +153,7 @@ class AlarmTrace(DiagnosticRecorder):
             if zone is None:
                 return None
             complete = panel.has_zone_snapshot(number)
-            return {
+            row = {
                 "event": "bypass" if isinstance(msg, m.SingleZoneBypassStatus) else "opening",
                 "zone": self._alias("z", number),
                 "snapshot": complete,
@@ -161,11 +161,16 @@ class AlarmTrace(DiagnosticRecorder):
                 "alarm": zone.is_alarm if complete or zone.is_alarm else None,
                 "fault": zone.is_trouble if complete else None,
             }
+            if isinstance(msg, m.NotificationLifestyleZoneStatus):
+                # Unknown reports leave live state intact but must not repeat it here.
+                row["open"] = {0: False, 1: True}.get(msg.status)
+            return row
         if isinstance(msg, m.NotificationPartitionReadyStatus):
             return {
                 "event": "ready",
                 "partition": self._alias("p", msg.partition_number),
                 "ready": {1: True, 2: True, 3: False}.get(msg.status),
+                "readiness": panel.reported_readiness(msg),
             }
         if isinstance(msg, m.ProgrammingLeadInOut):
             return {
@@ -197,6 +202,7 @@ class AlarmTrace(DiagnosticRecorder):
                 programming=(
                     bool(msg.partition_status[1] & 0x08) if len(msg.partition_status) >= 2 else None
                 ),
+                readiness=panel.reported_readiness(msg),
                 ready=(
                     (msg.partition_status[0] & 0x1F) in (2, 4) if msg.partition_status else None
                 ),

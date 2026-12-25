@@ -1231,7 +1231,7 @@ class DscNeoPanel extends HTMLElement {
         ${choice}
         <section style="border-block:1px solid var(--divider-color);padding:12px 0">
           <strong>Diagnostic trace</strong>
-          <p class="muted">Records alarm updates, recovery reads and maintenance steps. Recording works even while armed and needs no installer code.
+          <p class="muted">Records alarm updates, zone openings and closings, arming readiness, recovery reads and maintenance steps. Recording works even while armed and needs no installer code.
           Stops after 5 minutes or when full. Cleared 15 minutes after stopping.
           Keep downloaded files private.</p>
           <div id="alarmTrace" aria-live="polite"></div>

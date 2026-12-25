@@ -94,7 +94,7 @@ async def test_sanitized_power_replay(device):
     send(coord, detail("AC_FAILURE", 0))
     coord.recorder.stop()
     trace = coord.recorder.export()
-    assert trace["format"] == "dsc_neo_itv2.alarm-trace/6"
+    assert trace["format"] == "dsc_neo_itv2.alarm-trace/7"
     assert set(trace["events"][1]) == {"event", "ms", "kind", "active"}
     lines = "\n".join(replay(trace))
     assert "power_detail ac_failure=yes" in lines

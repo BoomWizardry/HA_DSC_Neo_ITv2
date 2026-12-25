@@ -24,7 +24,7 @@ STEPS = {
     "reply_timeout",
 }
 REASONS = {"stopped", "timeout", "error", "limit"}
-VERSIONS = {f"dsc_neo_itv2.alarm-trace/{n}": n for n in range(1, 7)}
+VERSIONS = {f"dsc_neo_itv2.alarm-trace/{n}": n for n in range(1, 8)}
 TROUBLE = {"system_trouble", "zone_trouble", "partition_trouble", "unknown_detail"}
 OBSERVATIONS = {"bypass_map", "bypass", "opening", "ready", "programming"}
 
@@ -102,7 +102,7 @@ def trouble_observation(row, partitions, zones):
     return f"{name} active={flag(row['active'])}"
 
 
-def observation(row, partitions, zones):
+def observation(row, partitions, zones, version):
     event = row["event"]
     if event == "bypass_map":
         keys = ("valid", "before_zones", "all_clear")
@@ -110,15 +110,25 @@ def observation(row, partitions, zones):
     if event in {"opening", "bypass"}:
         name = zones.setdefault(alias(row["zone"], "z"), f"Z{len(zones) + 1}")
         keys = ("snapshot", "bypassed", "alarm", "fault")
-        return name + " " + " ".join(f"{key}={flag(row[key])}" for key in keys)
+        detail = name + " " + " ".join(f"{key}={flag(row[key])}" for key in keys)
+        if version >= 7 and event == "opening":
+            require("open" in row and (row["open"] is None or type(row["open"]) is bool))
+            state = {True: "open", False: "closed", None: "unknown"}[row["open"]]
+            detail += f" state={state}"
+        return detail
     name = partitions.setdefault(alias(row["partition"], "p"), f"P{len(partitions) + 1}")
     if event == "programming":
         require(row["phase"] in {"enter", "exit", "unknown"})
         require(row["mode"] in {"installer", "bypass", "other"})
         return f"{name} {row['phase']} mode={row['mode']}"
-    if event == "ready":
-        return f"{name} ready={flag(row['ready'])}"
-    return f"{name} programming={flag(row['programming'])} ready={flag(row['ready'])}"
+    if event == "partition":
+        name += f" programming={flag(row['programming'])}"
+    detail = f"{name} ready={flag(row['ready'])}"
+    if version >= 7:
+        state = row.get("readiness")
+        require(state in ("ready", "ready_to_force_arm", "not_ready", "unknown"))
+        detail += f" readiness={state}"
+    return detail
 
 
 def replay(trace):
@@ -167,7 +177,7 @@ def replay(trace):
             continue
         if event in OBSERVATIONS:
             require(index > 0 and version >= 3)
-            lines.append(f"+{ms:6d} ms  {event} {observation(row, names, zones)}{report}")
+            lines.append(f"+{ms:6d} ms  {event} {observation(row, names, zones, version)}{report}")
             continue
         if event in STEPS:
             require(index > 0 and version >= 2)
@@ -196,7 +206,7 @@ def replay(trace):
             require(row["connection"] in {"connected", "disconnected", "handshaking", "failed"})
             line += f" {row['connection']}"
         elif version >= 3 and event == "partition":
-            line += " " + observation(row, names, zones)
+            line += " " + observation(row, names, zones, version)
             if version >= 4:
                 line += f" trouble={flag(row['trouble'])}"
         elif version >= 3 and event == "zones":

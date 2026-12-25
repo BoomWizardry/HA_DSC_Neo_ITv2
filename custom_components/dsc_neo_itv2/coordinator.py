@@ -2854,7 +2854,7 @@ class DscNeoCoordinator:
             return
         if isinstance(msg, NotificationPartitionReadyStatus):
             part = self._touch_partition(msg.partition_number)
-            part.readiness = _READY_NOTIFICATION.get(msg.status, "unknown")
+            part.readiness = self.reported_readiness(msg)
             part.is_ready = part.readiness in ("ready", "ready_to_force_arm")
             self.recorder.capture(self, msg)
             self._send_partition_signal(part.number)
@@ -3015,6 +3015,15 @@ class DscNeoCoordinator:
             return
         # Unknown payloads and decoder errors may contain private information.
         _LOGGER.info("Unhandled message cmd=0x%04X", command)
+
+    @staticmethod
+    def reported_readiness(msg: NotificationPartitionReadyStatus | ModulePartitionStatus) -> str:
+        """Decode just this report, without carrying forward a prior ready state."""
+        if isinstance(msg, NotificationPartitionReadyStatus):
+            return _READY_NOTIFICATION.get(msg.status, "unknown")
+        if not msg.partition_status:
+            return "unknown"
+        return _READY_SNAPSHOT.get(msg.partition_status[0] & 0x1F, "unknown")
 
     @callback
     def power_detail(
@@ -3372,7 +3381,7 @@ class DscNeoCoordinator:
             part.arming_mode = int(mode_map.get(mode_value, ArmingMode.AwayArm))
         else:
             part.arming_mode = int(ArmingMode.Disarm)
-        part.readiness = _READY_SNAPSHOT.get(mode_value, "unknown")
+        part.readiness = self.reported_readiness(msg)
         part.is_ready = part.readiness in ("ready", "ready_to_force_arm")
         part.is_walk_test   = (mode_value == 0x10)
         # Top three bits of status1 are timing flags

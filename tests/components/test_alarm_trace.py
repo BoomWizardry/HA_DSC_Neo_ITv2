@@ -215,7 +215,7 @@ async def test_replay_versions_and_marker_allowlist(device):
     recorder.stop()
     trace = recorder.export()
     assert len(trace["events"]) == len(STEPS) + 1
-    assert trace["format"] == "dsc_neo_itv2.alarm-trace/6"
+    assert trace["format"] == "dsc_neo_itv2.alarm-trace/7"
     assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/4"})
     assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/3"})
     assert replay(trace) == replay({**trace, "format": "dsc_neo_itv2.alarm-trace/2"})
@@ -440,3 +440,44 @@ async def test_bulk_bypass_confirmation_and_trace_reset(device, monkeypatch):
     refresh("ordinary")
     trace.stop()
     assert "reported" not in trace.export()["events"][-1]
+
+
+async def test_opening_direction_and_force_readiness(device):
+    trace = device.recorder
+    trace.start(device)
+    for status, ready in ((1, 2), (255, 0), (0, 1), (1, 3)):
+        batch = dsc.MultipleMessagePacket((
+            dsc.NotificationPartitionReadyStatus(1, ready),
+            dsc.NotificationLifestyleZoneStatus(17, status),
+        ))
+        device._handle_notification(dsc.Notification(batch.COMMAND, "bundle", b"", batch))
+    for raw in (b"\x24", b"", b"\x02", b"\x08", b"\x05"):
+        msg = dsc.ModulePartitionStatus(1, raw)
+        device._handle_notification(dsc.Notification(msg.COMMAND, "status", b"", msg))
+    trace.stop()
+    data = trace.export()
+    rows = data["events"][1:]
+    assert [r["open"] for r in rows if r["event"] == "opening"] == [True, None, False, True]
+    assert [r["readiness"] for r in rows if r["event"] == "ready"] == [
+        "ready_to_force_arm", "unknown", "ready", "not_ready",
+    ]
+    assert [r["readiness"] for r in rows if r["event"] == "partition"] == [
+        "ready_to_force_arm", "unknown", "ready", "not_ready", "unknown",
+    ]
+    lines = "\n".join(replay(data))
+    for state in ("open", "closed", "unknown"):
+        assert f"state={state}" in lines
+    assert "ready P1 ready=yes readiness=ready_to_force_arm" in lines
+    assert "partition P1 programming=unknown ready=yes readiness=ready_to_force_arm" in lines
+    for row, key, value in ((rows[0], "readiness", "private"), (rows[1], "open", 1)):
+        original = row[key]
+        row[key] = value
+        with pytest.raises(ValueError):
+            replay(data)
+        row[key] = original
+    for row in rows:
+        row.pop("open", None)
+        row.pop("readiness", None)
+    for version in (3, 4, 5, 6):
+        lines = "\n".join(replay({**data, "format": f"dsc_neo_itv2.alarm-trace/{version}"}))
+        assert "readiness=" not in lines and "state=" not in lines
