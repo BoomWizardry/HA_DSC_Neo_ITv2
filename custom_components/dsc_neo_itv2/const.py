@@ -58,7 +58,8 @@ SIGNAL_ZONES_CHANGED = f"{DOMAIN}_zones_changed"
 SIGNAL_PARTITION_UPDATE = f"{DOMAIN}_partition_update"
 SIGNAL_RELOAD_UPDATE = f"{DOMAIN}_reload_update"
 SIGNAL_CONNECTION_UPDATE = f"{DOMAIN}_connection_update"
-SIGNAL_NEW_ZONE = f"{DOMAIN}_new_zone"          # fires when first ZoneStatus arrives
+SIGNAL_NEW_ZONE = f"{DOMAIN}_new_zone"  # first observation or eligibility change
+SIGNAL_ZONES_PRUNED = f"{DOMAIN}_zones_pruned"
 SIGNAL_TROUBLE_UPDATE = f"{DOMAIN}_trouble_update"  # fires when system trouble bitmap changes
 
 # HA event bus names

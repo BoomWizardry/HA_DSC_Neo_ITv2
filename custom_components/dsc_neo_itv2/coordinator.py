@@ -53,6 +53,7 @@ from .const import (
     SIGNAL_TROUBLE_UPDATE,
     SIGNAL_ZONE_UPDATE,
     SIGNAL_ZONES_CHANGED,
+    SIGNAL_ZONES_PRUNED,
 )
 from .devices import partition_device, refresh_child, zone_device
 from .dsc_itv2.commands import METADATA_ONLY_COMMANDS, Command
@@ -1033,6 +1034,7 @@ class DscNeoCoordinator:
                 self.zone_attributes_physical.pop(zone, None)
                 self.zone_event_reporting.pop(zone, None)
 
+        definitions_changed = changed.copy()
         for (primary, zone), data in answered:
             if primary in (2, 307) and self._update_zone_options(primary, zone, data):
                 changed.add(zone)
@@ -1040,6 +1042,8 @@ class DscNeoCoordinator:
             # A targeted read does not establish freshness of the full map.
             await self._save_cache_now()
             for zone in changed:
+                if zone in definitions_changed and zone in self.zones and self.is_zone_enabled(zone):
+                    self._send_new_zone_signal(zone)
                 self._send_zone_signal(zone)
 
     def _bypass_mismatch(self, number: int) -> bool:
@@ -2178,6 +2182,9 @@ class DscNeoCoordinator:
             for zone_no, definition in self.zone_definitions.items():
                 if definition:
                     refresh_child(self, zone_device(self, self.entry_id, zone_no))
+                    # An earlier status may have arrived while this slot was disabled.
+                    if zone_no in self.zones:
+                        self._send_new_zone_signal(zone_no)
             # Wake any already-existing entities so their `available`
             # property re-evaluates against the freshly-loaded enable
             # bitmap. Without this, entities for newly-disabled zones
@@ -2283,6 +2290,7 @@ class DscNeoCoordinator:
         entries = er.async_entries_for_config_entry(registry, self.entry_id)
         prefix = f"{self.entry_id}_"
         removed = 0
+        pruned_zones: set[int] = set()
         for ent in list(entries):
             uid = ent.unique_id or ""
             if not uid.startswith(prefix):
@@ -2311,6 +2319,7 @@ class DscNeoCoordinator:
                 # Only prune if the panel told us about this zone AND it's disabled.
                 if zone_no in self.zone_definitions and self.zone_definitions[zone_no] == 0:
                     registry.async_remove(ent.entity_id)
+                    pruned_zones.add(zone_no)
                     removed += 1
             elif partition_no is not None and command_output_no is not None:
                 partition_disabled = (
@@ -2333,6 +2342,10 @@ class DscNeoCoordinator:
                 ):
                     registry.async_remove(ent.entity_id)
                     removed += 1
+        if pruned_zones:
+            async_dispatcher_send(
+                self.hass, f"{SIGNAL_ZONES_PRUNED}_{self.entry_id}", pruned_zones,
+            )
         if removed:
             _LOGGER.info("Pruned %d stale entity registry entries", removed)
         return removed

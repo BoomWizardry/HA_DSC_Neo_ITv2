@@ -21,6 +21,7 @@ from .const import (
     SIGNAL_PARTITION_UPDATE,
     SIGNAL_TROUBLE_UPDATE,
     SIGNAL_ZONE_UPDATE,
+    SIGNAL_ZONES_PRUNED,
 )
 from .coordinator import DscNeoCoordinator
 from .devices import partition_device, zone_device
@@ -60,6 +61,11 @@ async def async_setup_entry(
             DscNeoZoneDiagnostic(coordinator, entry, number, battery=battery)
             for battery in (False, True)
         ]
+
+    @callback
+    def _on_pruned(numbers: set[int]) -> None:
+        seen_zones.difference_update(numbers)
+        seen_diagnostics.difference_update(numbers)
 
     @callback
     def _on_new_zone(zone_no: int) -> None:
@@ -121,6 +127,11 @@ async def async_setup_entry(
         if new:
             async_add_entities(new)
 
+    entry.async_on_unload(
+        async_dispatcher_connect(
+            hass, f"{SIGNAL_ZONES_PRUNED}_{entry.entry_id}", _on_pruned,
+        )
+    )
     entry.async_on_unload(
         async_dispatcher_connect(
             hass, f"{SIGNAL_NEW_ZONE}_{entry.entry_id}", _on_new_zone,

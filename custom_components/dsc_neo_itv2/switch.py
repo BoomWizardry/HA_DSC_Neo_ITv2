@@ -31,6 +31,7 @@ from .const import (
     SIGNAL_CONNECTION_UPDATE,
     SIGNAL_NEW_ZONE,
     SIGNAL_ZONE_UPDATE,
+    SIGNAL_ZONES_PRUNED,
 )
 from .coordinator import DscNeoCoordinator
 from .devices import zone_device
@@ -53,6 +54,10 @@ async def async_setup_entry(
         )
 
     @callback
+    def _on_pruned(numbers: set[int]) -> None:
+        seen_zones.difference_update(numbers)
+
+    @callback
     def _on_new_zone(zone_no: int) -> None:
         if zone_no in seen_zones:
             return
@@ -70,6 +75,11 @@ async def async_setup_entry(
     if initial:
         async_add_entities(initial)
 
+    entry.async_on_unload(
+        async_dispatcher_connect(
+            hass, f"{SIGNAL_ZONES_PRUNED}_{entry.entry_id}", _on_pruned,
+        )
+    )
     entry.async_on_unload(
         async_dispatcher_connect(
             hass, f"{SIGNAL_NEW_ZONE}_{entry.entry_id}", _on_new_zone,

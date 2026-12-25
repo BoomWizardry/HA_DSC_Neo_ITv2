@@ -10,6 +10,11 @@ The zone model shows the wireless family when recognized, otherwise
 `Alarm zone`. A slot is identified by its number within the panel, so
 replacing the detector in that slot retains its device identity.
 
+After enabling a zone or changing its type, use **Reload panel config**.
+Home Assistant adds eligible sensors and bypass switches for zones already
+reported by the panel. A new zone can take until its first status report
+to appear. Bypass switches remain disabled by default.
+
 Partition devices use the panel label, for example `DSC Neo · Maison`.
 They group the alarm control, counts, status sensors and command outputs.
 The primary entity inherits the device name. A Home Assistant device name
