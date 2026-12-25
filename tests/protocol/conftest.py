@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 
-def pytest_collection_modifyitems(items) -> None:
-    """Tag everything in this directory with the ``protocol`` marker."""
-    for item in items:
-        item.add_marker(pytest.mark.protocol)
+def pytest_itemcollected(item: pytest.Item) -> None:
+    """Mark only items collected under this directory."""
+    item.add_marker(pytest.mark.protocol)

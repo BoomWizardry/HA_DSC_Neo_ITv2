@@ -76,6 +76,6 @@ else:
         return coordinator
 
 
-def pytest_collection_modifyitems(items):
-    for item in items:
-        item.add_marker(pytest.mark.ha)
+def pytest_itemcollected(item: pytest.Item) -> None:
+    """Mark only items collected under this directory."""
+    item.add_marker(pytest.mark.ha)
