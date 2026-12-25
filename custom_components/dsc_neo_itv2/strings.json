@@ -260,12 +260,12 @@
       "description": "The panel is reporting a Communications trouble (Trouble 11 - typically TLM, FTC, Cellular, or Ethernet). Check the relevant communicator path; see the panel's `[*][2]` menu for the specific sub-item."
     },
     "trouble_ac_loss": {
-      "title": "DSC Neo: AC power loss",
-      "description": "The panel is reporting AC trouble (Trouble 04). The panel is running on battery. Check the panel transformer and household power."
+      "title": "DSC Neo: AC trouble",
+      "description": "The panel or a connected device has an AC power fault. Check group 04 in the keypad trouble menu ([*][2]) to identify the affected equipment."
     },
     "trouble_battery": {
       "title": "DSC Neo: Low / missing battery",
-      "description": "The panel is reporting a Battery trouble (Trouble 02). The backup battery is low, missing, or one of the auxiliary supplies has a battery fault."
+      "description": "The panel or an auxiliary power supply reports a low or missing battery. Check group 02 in the keypad trouble menu ([*][2]) to identify the affected supply."
     },
     "trouble_service_required": {
       "title": "DSC Neo: Service required",

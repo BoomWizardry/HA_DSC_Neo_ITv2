@@ -46,8 +46,8 @@ enable the optional `sensor.<panel>_connection_state` diagnostic.
 | Issue | Meaning | Action |
 |---|---|---|
 | Service required | Panel `[*][2]` service trouble | Check the keypad trouble menu |
-| Battery | Backup battery low/absent | Replace the panel battery |
-| AC loss | Mains power lost | Check the transformer and breaker |
+| Battery | Low or missing battery at the panel or an auxiliary supply | Check `[*][2]` group 02 for the affected supply |
+| AC trouble | AC power fault at the panel or a connected device | Check `[*][2]` group 04 for the affected equipment |
 | Communications | Panel cannot reach its receiver | Check network/cellular path |
 | Authentication failed | Wrong integration credentials | Follow the reauth prompt |
 

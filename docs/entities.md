@@ -433,7 +433,7 @@ alarm entity's armed states to include instant arming.
 |---|---|---|
 | `{entry_id}_trouble_group_01` | Service required | warning |
 | `{entry_id}_trouble_group_02` | Battery | warning |
-| `{entry_id}_trouble_group_04` | AC loss | warning |
+| `{entry_id}_trouble_group_04` | AC trouble | warning |
 | `{entry_id}_trouble_group_11` | Communications | error |
 | `{entry_id}_auth_failed` | - | error |
 
