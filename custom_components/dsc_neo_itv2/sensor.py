@@ -186,12 +186,14 @@ class _PartitionSensorBase(DscNeoEntity, SensorEntity):
     _label: str = ""
 
     def __init__(self, coordinator, entry, partition_number: int) -> None:
-        super().__init__(coordinator, entry)
+        super().__init__(
+            coordinator, entry,
+            device_info=partition_device(coordinator, entry.entry_id, partition_number),
+        )
         self.partition_number = partition_number
         self._attr_unique_id = (
             f"{entry.entry_id}_partition_{partition_number}_{self._kind}"
         )
-        self._attr_device_info = partition_device(coordinator, entry.entry_id, partition_number)
         self._attr_name = self._label
         self.entity_id = f"sensor.dsc_neo_partition_{partition_number:02d}_{self._kind}"
 

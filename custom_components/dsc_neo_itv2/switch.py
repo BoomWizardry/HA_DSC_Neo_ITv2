@@ -27,14 +27,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .bypass_policy import allows_bypass_control
 from .const import (
-    CONN_STATE_CONNECTED,
-    SIGNAL_CONNECTION_UPDATE,
     SIGNAL_NEW_ZONE,
-    SIGNAL_ZONE_UPDATE,
     SIGNAL_ZONES_PRUNED,
 )
 from .coordinator import DscNeoCoordinator
-from .devices import zone_device
+from .entity import DscNeoZoneBase
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,7 +84,7 @@ async def async_setup_entry(
     )
 
 
-class DscNeoZoneBypassSwitch(SwitchEntity):
+class DscNeoZoneBypassSwitch(DscNeoZoneBase, SwitchEntity):
     """A togglable bypass for one panel zone.
 
     On = zone is currently bypassed on the panel (won't trigger an
@@ -95,8 +92,6 @@ class DscNeoZoneBypassSwitch(SwitchEntity):
     """
     _attr_entity_registry_enabled_default = False
 
-    _attr_should_poll = False
-    _attr_has_entity_name = True
     _attr_translation_key = "zone_bypass"
     _attr_entity_category = EntityCategory.CONFIG
 
@@ -106,11 +101,8 @@ class DscNeoZoneBypassSwitch(SwitchEntity):
         entry: ConfigEntry,
         zone_number: int,
     ) -> None:
-        self._coordinator = coordinator
-        self._entry = entry
-        self.zone_number = zone_number
+        super().__init__(coordinator, entry, zone_number)
         self._attr_unique_id = f"{entry.entry_id}_zone_{zone_number}_bypass"
-        self._attr_device_info = zone_device(coordinator, entry.entry_id, zone_number)
         self.entity_id = f"switch.dsc_neo_zone_{zone_number:03d}_bypass"
 
     @property
@@ -127,7 +119,7 @@ class DscNeoZoneBypassSwitch(SwitchEntity):
 
     @property
     def available(self) -> bool:
-        return self._coordinator.connection_state == CONN_STATE_CONNECTED and self._eligible()
+        return super().available and self._eligible()
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -166,19 +158,3 @@ class DscNeoZoneBypassSwitch(SwitchEntity):
             )
         except RuntimeError as exc:
             raise HomeAssistantError(str(exc)) from exc
-
-    async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_ZONE_UPDATE}_{self._entry.entry_id}_{self.zone_number}",
-                self.async_write_ha_state,
-            )
-        )
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_CONNECTION_UPDATE}_{self._entry.entry_id}",
-                self.async_write_ha_state,
-            )
-        )

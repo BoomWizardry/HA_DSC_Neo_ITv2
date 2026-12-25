@@ -171,8 +171,13 @@ State it maintains:
 
 Entities update through dispatcher signals without periodic Home Assistant
 entity polling. The coordinator still runs the panel heartbeat and scheduled
-status reads. The sensor platform uses `DscNeoEntity` for subscriptions.
-Other platforms register their own listeners.
+status reads. All five platforms use `DscNeoEntity` to subscribe to connection
+changes and remove listeners when an entity leaves Home Assistant. Subclasses
+list additional signals in `_signals()`. Zone sensors and bypass switches share
+their device link and zone subscription through `DscNeoZoneBase`.
+
+Platform setup handles discovery separately. Each platform still decides
+which entities to create and when they are available.
 
 Signals include the config entry ID. Zone and partition updates also include
 the relevant number. A zone change wakes both the individual zone and

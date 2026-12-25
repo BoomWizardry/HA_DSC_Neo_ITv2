@@ -20,13 +20,13 @@ from .const import (
     SIGNAL_NEW_ZONE,
     SIGNAL_PARTITION_UPDATE,
     SIGNAL_TROUBLE_UPDATE,
-    SIGNAL_ZONE_UPDATE,
     SIGNAL_ZONES_PRUNED,
 )
 from .coordinator import DscNeoCoordinator
-from .devices import partition_device, zone_device
+from .devices import partition_device
 from .dsc_itv2.enums import ZoneStatusFlags
 from .dsc_itv2.messages import TROUBLE_GROUP_LABELS
+from .entity import DscNeoEntity, DscNeoZoneBase
 from .wireless_profiles import profile_from_dls_prefix
 from .zone_definitions import (
     definition_name,
@@ -165,32 +165,7 @@ def _enrolled(coord: DscNeoCoordinator, number: int) -> bool:
     return profile.enrollment == "enrolled"
 
 
-class _ZoneSensor(BinarySensorEntity):
-    """Subscribe only to this zone and connection changes."""
-
-    _attr_should_poll = False
-    _attr_has_entity_name = True
-    _entry: ConfigEntry
-    zone_number: int
-
-    async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_ZONE_UPDATE}_{self._entry.entry_id}_{self.zone_number}",
-                self.async_write_ha_state,
-            )
-        )
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_CONNECTION_UPDATE}_{self._entry.entry_id}",
-                self.async_write_ha_state,
-            )
-        )
-
-
-class DscNeoZoneDiagnostic(_ZoneSensor):
+class DscNeoZoneDiagnostic(DscNeoZoneBase, BinarySensorEntity):
     """Independent trouble flag on an enrolled wireless zone."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -198,9 +173,7 @@ class DscNeoZoneDiagnostic(_ZoneSensor):
     def __init__(
         self, coordinator: DscNeoCoordinator, entry: ConfigEntry, number: int, *, battery: bool,
     ) -> None:
-        self._coordinator = coordinator
-        self._entry = entry
-        self.zone_number = number
+        super().__init__(coordinator, entry, number)
         self._battery = battery
         key = "low_battery" if battery else "tamper"
         if battery:
@@ -209,7 +182,6 @@ class DscNeoZoneDiagnostic(_ZoneSensor):
             self._attr_translation_key = "zone_tamper"
         self._attr_unique_id = f"{entry.entry_id}_zone_{number}_{key}"
         self.entity_id = f"binary_sensor.dsc_neo_zone_{number:03d}_{key}"
-        self._attr_device_info = zone_device(coordinator, entry.entry_id, number)
         self._attr_device_class = (
             BinarySensorDeviceClass.BATTERY if battery else BinarySensorDeviceClass.TAMPER
         )
@@ -218,7 +190,7 @@ class DscNeoZoneDiagnostic(_ZoneSensor):
     def available(self) -> bool:
         coord = self._coordinator
         return (
-            coord.connection_state == CONN_STATE_CONNECTED
+            super().available
             and coord.is_zone_enabled(self.zone_number)
             and not is_keyswitch(coord.zone_definitions.get(self.zone_number, 0))
             and _enrolled(coord, self.zone_number)
@@ -235,10 +207,8 @@ class DscNeoZoneDiagnostic(_ZoneSensor):
         return zone.is_tamper if complete or zone.tamper_reported else None
 
 
-class DscNeoZoneEntity(_ZoneSensor):
+class DscNeoZoneEntity(DscNeoZoneBase, BinarySensorEntity):
     """One HA binary_sensor per panel zone."""
-
-    _attr_has_entity_name = True
 
     def __init__(
         self,
@@ -246,13 +216,10 @@ class DscNeoZoneEntity(_ZoneSensor):
         entry: ConfigEntry,
         zone_number: int,
     ) -> None:
-        self._coordinator = coordinator
-        self._entry = entry
-        self.zone_number = zone_number
+        super().__init__(coordinator, entry, zone_number)
         self._attr_unique_id = f"{entry.entry_id}_zone_{zone_number}"
         # First-registration suggestion. HA keeps the registered ID for this unique ID.
         self.entity_id = f"binary_sensor.dsc_neo_zone_{zone_number:03d}"
-        self._attr_device_info = zone_device(coordinator, entry.entry_id, zone_number)
 
     # The primary entity inherits the device name, including any HA override.
     _attr_name = None
@@ -277,7 +244,7 @@ class DscNeoZoneEntity(_ZoneSensor):
         # the panel itself is currently disconnected.
         coord = self._coordinator
         return (
-            coord.connection_state == CONN_STATE_CONNECTED
+            super().available
             and coord.is_zone_enabled(self.zone_number)
             and not is_keyswitch(coord.zone_definitions.get(self.zone_number, 0))
         )
@@ -314,11 +281,10 @@ class DscNeoZoneEntity(_ZoneSensor):
         }
 
 
-class DscNeoConnectionSensor(BinarySensorEntity):
+class DscNeoConnectionSensor(DscNeoEntity, BinarySensorEntity):
     """Connectivity indicator: on = panel is currently connected."""
 
-    _attr_should_poll = False
-    _attr_has_entity_name = True
+    _available_offline = True
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_translation_key = "panel_connection"
@@ -326,10 +292,8 @@ class DscNeoConnectionSensor(BinarySensorEntity):
     def __init__(
         self, coordinator: DscNeoCoordinator, entry: ConfigEntry,
     ) -> None:
-        self._coordinator = coordinator
-        self._entry = entry
+        super().__init__(coordinator, entry)
         self._attr_unique_id = f"{entry.entry_id}_connection"
-        self._attr_device_info = coordinator.panel_device_info
 
     @property
     def is_on(self) -> bool:
@@ -346,50 +310,15 @@ class DscNeoConnectionSensor(BinarySensorEntity):
             "port": self._coordinator.port,
         }
 
-    async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_CONNECTION_UPDATE}_{self._entry.entry_id}",
-                self.async_write_ha_state,
-            )
-        )
 
-
-class _DscNeoTroubleBase(BinarySensorEntity):
+class _DscNeoTroubleBase(DscNeoEntity, BinarySensorEntity):
     """Common plumbing for system-trouble binary_sensors."""
 
-    _attr_should_poll = False
-    _attr_has_entity_name = True
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
-    def __init__(
-        self, coordinator: DscNeoCoordinator, entry: ConfigEntry,
-    ) -> None:
-        self._coordinator = coordinator
-        self._entry = entry
-        self._attr_device_info = coordinator.panel_device_info
-
-    @property
-    def available(self) -> bool:
-        return self._coordinator.connection_state == CONN_STATE_CONNECTED
-
-    async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_TROUBLE_UPDATE}_{self._entry.entry_id}",
-                self.async_write_ha_state,
-            )
-        )
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_CONNECTION_UPDATE}_{self._entry.entry_id}",
-                self.async_write_ha_state,
-            )
-        )
+    def _signals(self) -> tuple[str, ...]:
+        return (f"{SIGNAL_TROUBLE_UPDATE}_{self._entry.entry_id}",)
 
 
 class DscNeoTroubleAnyEntity(_DscNeoTroubleBase):
@@ -477,11 +406,8 @@ class DscNeoTroubleGroupEntity(_DscNeoTroubleBase):
 # ---------------------------------------------------------------------------
 
 
-class _DscNeoPartitionSubstateBase(BinarySensorEntity):
+class _DscNeoPartitionSubstateBase(DscNeoEntity, BinarySensorEntity):
     """Common plumbing for per-partition substate binary_sensors."""
-
-    _attr_has_entity_name = True
-    _attr_should_poll = False
 
     # Subclasses set these:
     _kind: str = ""              # used in unique_id
@@ -495,19 +421,16 @@ class _DscNeoPartitionSubstateBase(BinarySensorEntity):
         entry: ConfigEntry,
         partition_number: int,
     ) -> None:
-        self._coordinator = coordinator
-        self._entry = entry
+        super().__init__(
+            coordinator, entry,
+            device_info=partition_device(coordinator, entry.entry_id, partition_number),
+        )
         self.partition_number = partition_number
         self._attr_unique_id = (
             f"{entry.entry_id}_partition_{partition_number}_{self._kind}"
         )
-        self._attr_device_info = partition_device(coordinator, entry.entry_id, partition_number)
         self._attr_name = self._label
         self.entity_id = f"binary_sensor.dsc_neo_partition_{partition_number:02d}_{self._kind}"
-
-    @property
-    def available(self) -> bool:
-        return self._coordinator.connection_state == CONN_STATE_CONNECTED
 
     def _state_value(self) -> bool:
         raise NotImplementedError
@@ -516,21 +439,8 @@ class _DscNeoPartitionSubstateBase(BinarySensorEntity):
     def is_on(self) -> bool | None:
         return self._state_value()
 
-    async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_PARTITION_UPDATE}_{self._entry.entry_id}_{self.partition_number}",
-                self.async_write_ha_state,
-            )
-        )
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_CONNECTION_UPDATE}_{self._entry.entry_id}",
-                self.async_write_ha_state,
-            )
-        )
+    def _signals(self) -> tuple[str, ...]:
+        return (f"{SIGNAL_PARTITION_UPDATE}_{self._entry.entry_id}_{self.partition_number}",)
 
 
 class _PartitionAlarmSensor(_DscNeoPartitionSubstateBase):

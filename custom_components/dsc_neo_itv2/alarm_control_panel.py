@@ -20,7 +20,6 @@ from .const import (
     CONF_PIN_USE,
     CONF_STAY_ARMING,
     CONF_USER_PIN,
-    CONN_STATE_CONNECTED,
     PIN_USE_BOTH,
     PIN_USES_ARM,
     PIN_USES_DISARM,
@@ -32,6 +31,7 @@ from .const import (
 from .coordinator import DscNeoCoordinator
 from .devices import partition_device
 from .dsc_itv2.enums import ArmingMode
+from .entity import DscNeoEntity
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -87,11 +87,9 @@ async def async_setup_entry(
     _add_missing()
 
 
-class DscNeoPartitionEntity(AlarmControlPanelEntity):
+class DscNeoPartitionEntity(DscNeoEntity, AlarmControlPanelEntity):
     """One HA alarm-control-panel entity per panel partition."""
 
-    _attr_should_poll = False
-    _attr_has_entity_name = True
     _attr_translation_key = "partition"
     _attr_supported_features = (
         AlarmControlPanelEntityFeature.ARM_AWAY
@@ -105,11 +103,12 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
         entry: ConfigEntry,
         partition_number: int,
     ) -> None:
-        self._coordinator = coordinator
-        self._entry = entry
+        super().__init__(
+            coordinator, entry,
+            device_info=partition_device(coordinator, entry.entry_id, partition_number),
+        )
         self.partition_number = partition_number
         self._attr_unique_id = f"{entry.entry_id}_partition_{partition_number}"
-        self._attr_device_info = partition_device(coordinator, entry.entry_id, partition_number)
         self.entity_id = f"alarm_control_panel.dsc_neo_partition_{partition_number:02d}"
         # Stored PIN: pin_use says which actions it does without a code
         # ("both" = arm and disarm, the default; "disarm_only"; "arm_only";
@@ -226,32 +225,11 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
             "raw_status3": f"0x{part.raw_status3:02X}",
         }
 
-    @property
-    def available(self) -> bool:
-        return self._coordinator.connection_state == CONN_STATE_CONNECTED
-
-    async def async_added_to_hass(self) -> None:
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_PARTITION_UPDATE}_{self._entry.entry_id}_{self.partition_number}",
-                self.async_write_ha_state,
-            )
-        )
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_CONNECTION_UPDATE}_{self._entry.entry_id}",
-                self.async_write_ha_state,
-            )
-        )
-        # The ``open_zones`` attribute follows the zones themselves.
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_ZONES_CHANGED}_{self._entry.entry_id}",
-                self.async_write_ha_state,
-            )
+    def _signals(self) -> tuple[str, ...]:
+        return (
+            f"{SIGNAL_PARTITION_UPDATE}_{self._entry.entry_id}_{self.partition_number}",
+            # Open and bypassed zone lists change independently of partition status.
+            f"{SIGNAL_ZONES_CHANGED}_{self._entry.entry_id}",
         )
 
     # ---- arm/disarm actions ----

@@ -1,94 +1,62 @@
-"""Shared entity base classes for the DSC Neo integration.
-
-Every entity in this integration follows a small set of patterns:
-
-  * Use the panel device by default. Partition sensors override it.
-  * Subscribe to one or more dispatcher signals to re-render on state
-    change without polling.
-  * Become unavailable when the panel is disconnected (except for
-    diagnostic / config entities that are still meaningful while
-    offline, like "Reload panel config").
-
-This module centralises that boilerplate so the per-platform files
-stay focused on the actual entity logic.
-"""
+"""Shared availability, device links and dispatcher subscriptions for DSC entities."""
 from __future__ import annotations
 
 from collections.abc import Iterable
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import Entity
 
-from .const import (
-    CONN_STATE_CONNECTED,
-    SIGNAL_CONNECTION_UPDATE,
-)
+from .const import CONN_STATE_CONNECTED, SIGNAL_CONNECTION_UPDATE, SIGNAL_ZONE_UPDATE
 from .coordinator import DscNeoCoordinator
+from .devices import zone_device
 
 
 class DscNeoEntity(Entity):
-    """Base class for every DSC Neo HA entity.
-
-    Subclasses must set ``_attr_unique_id`` (and typically
-    ``_attr_translation_key``, so ``strings.json`` supplies the name and
-    ``icons.json`` the icon) and override :meth:`_signals` to list the
-    dispatcher signal suffixes (not whole signal names) this entity
-    should re-render on.
-    """
+    """Update on connection changes and any additional signals from the platform."""
 
     _attr_has_entity_name = True
     _attr_should_poll = False
-
-    #: When True the entity stays available even if the panel is
-    #: disconnected (used for "Reload panel config" button, the
-    #: connection-state sensor itself, and similar meta entities).
-    _available_offline: bool = False
+    _available_offline = False
 
     def __init__(
-        self, coordinator: DscNeoCoordinator, entry: ConfigEntry,
+        self,
+        coordinator: DscNeoCoordinator,
+        entry: ConfigEntry,
+        *,
+        device_info: DeviceInfo | None = None,
     ) -> None:
         self._coordinator = coordinator
         self._entry = entry
-        self._attr_device_info = coordinator.panel_device_info
-
-    # ------------------------------------------------------------------
-    # availability
-    # ------------------------------------------------------------------
+        self._attr_device_info = coordinator.panel_device_info if device_info is None else device_info
 
     @property
     def available(self) -> bool:
-        if self._available_offline:
-            return True
-        return self._coordinator.connection_state == CONN_STATE_CONNECTED
-
-    # ------------------------------------------------------------------
-    # dispatcher wiring
-    # ------------------------------------------------------------------
+        return self._available_offline or self._coordinator.connection_state == CONN_STATE_CONNECTED
 
     def _signals(self) -> Iterable[str]:
-        """Return the dispatcher signal names this entity listens to.
-
-        The connection-update signal is always added on top of these,
-        so subclasses don't need to include it.
-
-        Override in subclasses; default is no extra signals.
-        """
+        """Return full signal names in addition to the connection update."""
         return ()
 
     async def async_added_to_hass(self) -> None:
-        for signal in self._signals():
+        connection = f"{SIGNAL_CONNECTION_UPDATE}_{self._entry.entry_id}"
+        for signal in (*self._signals(), connection):
             self.async_on_remove(
-                async_dispatcher_connect(
-                    self.hass, signal, self.async_write_ha_state,
-                )
+                async_dispatcher_connect(self.hass, signal, self.async_write_ha_state)
             )
-        # Always update on connection-state transitions so availability
-        # / cached-state attributes refresh promptly.
-        self.async_on_remove(
-            async_dispatcher_connect(
-                self.hass,
-                f"{SIGNAL_CONNECTION_UPDATE}_{self._entry.entry_id}",
-                self.async_write_ha_state,
-            )
+
+
+class DscNeoZoneBase(DscNeoEntity):
+    """Link zone sensors and controls to the same device and zone updates."""
+
+    def __init__(
+        self, coordinator: DscNeoCoordinator, entry: ConfigEntry, zone_number: int,
+    ) -> None:
+        super().__init__(
+            coordinator, entry, device_info=zone_device(coordinator, entry.entry_id, zone_number),
         )
+        self.zone_number = zone_number
+
+    def _signals(self) -> tuple[str, ...]:
+        return (f"{SIGNAL_ZONE_UPDATE}_{self._entry.entry_id}_{self.zone_number}",)
