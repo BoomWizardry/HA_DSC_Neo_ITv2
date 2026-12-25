@@ -1,12 +1,5 @@
-# Runtime dependency of the integration itself
-pycryptodome>=3.20
+-r requirements-protocol.txt
 
-# Test tooling
-pytest>=8.0
-pytest-asyncio>=0.23
-pytest-cov>=5.0
-
-# Home Assistant test harness. Pin to a release matching the HA version
-# declared in hacs.json / the CI matrix. Protocol-layer tests under
-# tests/protocol/ run without this package installed.
-pytest-homeassistant-custom-component
+# Tested on Python 3.13 with Home Assistant 2026.2.3.
+# Review this pin when updating the HA test environment.
+pytest-homeassistant-custom-component==0.13.316

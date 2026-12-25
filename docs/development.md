@@ -27,12 +27,13 @@ HA_DSC_Neo_ITv2/
 ├── tests/
 │   ├── protocol/              no Home Assistant needed
 │   └── components/            needs pytest-homeassistant-custom-component
-├── hacs.json  pytest.ini  ruff.toml  requirements-test.txt
+├── hacs.json  pytest.ini  ruff.toml
+├── requirements-protocol.txt  requirements-test.txt
 └── .github/workflows/
 ```
 
 **Rule: nothing under `dsc_itv2/` may import `homeassistant`.** That boundary is
-what makes the protocol layer testable without an event loop or an HA install,
+what makes the protocol layer testable without an HA installation,
 and what would let it be split out to PyPI later. The same rule applies to
 `zone_definitions.py`, `zone_attributes.py` and `wireless_profiles.py`, which are pure
 lookup tables. `tests/protocol/test_layering.py` enforces all of it.
@@ -46,36 +47,60 @@ The protocol CI job installs no Home Assistant at all and runs
 ```bash
 git clone https://github.com/LawPaul/HA_DSC_Neo_ITv2
 cd HA_DSC_Neo_ITv2
-python3 -m venv .venv
+```
+
+Choose one environment. Run the commands from the repository root in a fresh
+shell. The full suite includes the protocol tests.
+
+### Full suite (Python 3.13)
+
+```bash
+python3.13 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements-test.txt
+python -m pip install --upgrade pip
+python -m pip install -r requirements-test.txt
+python -c "import homeassistant, pytest_homeassistant_custom_component"
+python -m pytest -q
 ```
 
-`pytest-homeassistant-custom-component` pulls in the whole of Home Assistant and
-is large. If you only want to work on the protocol layer:
+The pinned test harness installs Home Assistant 2026.2.3. The minimum HA version
+in `hacs.json` is a separate runtime compatibility setting. Without the harness,
+pytest can omit the entire component directory. Check component collection with
+`python -m pytest --collect-only -q tests/components` before relying on a full run.
+
+### Protocol and metadata only (Python 3.12 or 3.13)
 
 ```bash
-pip install pytest pytest-asyncio pycryptodome
-pytest tests/protocol
+python3.13 -m venv .venv-protocol
+source .venv-protocol/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements-protocol.txt
+python -m pytest tests/protocol tests/test_metadata.py -q
 ```
 
-## Running tests
+Use `python3.12` in the first command for the other CI version. This environment
+includes `pytest-cov` for coverage and `pytest-socket` for the `socket_enabled`
+fixture. The server tests use a temporary loopback listener.
+
+## Running focused checks
 
 ```bash
-pytest                    # everything
-pytest tests/protocol     # protocol layer only, no HA required
-pytest tests/components   # Home Assistant integration tests
-pytest -m protocol        # by marker
-pytest --cov=custom_components/dsc_neo_itv2 --cov-report=term-missing
+python -m pytest -m protocol
+python -m pytest -m ha  # full environment only
+python -m pytest --cov=custom_components/dsc_neo_itv2 --cov-report=term-missing
 ```
 
-`tests/components/` is skipped automatically when
-`pytest-homeassistant-custom-component` is not installed, so a bare
-`pytest` still works in a minimal environment.
+For release validation, record the commit, `python --version` and
+`python -m pip list --format=freeze` for each environment alongside the test
+results outside the checkout. The harness pin alone does not freeze all packages.
 
 ## Linting
 
+Install Ruff separately in the active environment. CI runs the lint check.
+Formatting is a separate local check.
+
 ```bash
+python -m pip install ruff
 ruff check .
 ruff format --check .
 ```
@@ -119,7 +144,7 @@ fixtures in `tests/components/conftest.py` provide:
 | `mock_config_entry` | a `MockConfigEntry` with plausible credentials |
 | `mock_coordinator` | a coordinator double with zones/partitions/trouble populated |
 
-Do not hit the network in tests. Bind probes and the ITv2 server are patched.
+Keep tests offline. Use mocks for panel traffic and loopback for local socket tests.
 
 ## Adding a message type
 
