@@ -12,78 +12,58 @@ from zone_attributes import (
     decode_physical_attributes,
 )
 
+# Keep the expected bit positions independent of the production enums.
+FUNCTIONAL = {
+    "Audible": 0x01,
+    "PulsedOrSteady": 0x02,
+    "DoorChime": 0x04,
+    "Bypassable": 0x08,
+    "ForceArmable": 0x10,
+    "SwingerShutdown": 0x20,
+    "TransmissionDelay": 0x40,
+    "BurglaryVerified": 0x80,
+}
+PHYSICAL = {
+    "NormallyClosedLoop": 0x01,
+    "SingleEOLResistor": 0x02,
+    "DoubleEOLResistor": 0x04,
+    "FastLoopResponse": 0x08,
+    "TwoWayAudio": 0x10,
+    "HoldupVerified": 0x20,
+}
+REPORTING = {
+    "Alarm": 0x01,
+    "AlarmRestore": 0x02,
+    "Tamper": 0x04,
+    "TamperRestore": 0x08,
+    "Fault": 0x10,
+    "FaultRestore": 0x20,
+}
+
 
 @pytest.mark.parametrize(
-    ("decode", "flag_cls"),
+    ("flag_cls", "expected"),
     [
-        (decode_functional_attributes, ZoneFunctionalAttribute),
-        (decode_physical_attributes, ZonePhysicalAttribute),
-        (decode_event_reporting, ZoneEventReporting),
+        (ZoneFunctionalAttribute, FUNCTIONAL),
+        (ZonePhysicalAttribute, PHYSICAL),
+        (ZoneEventReporting, REPORTING),
     ],
 )
-def test_zero_decodes_to_no_flags(decode, flag_cls):
-    assert decode(0) == []
+def test_declared_flags_match_expected_bits(flag_cls, expected):
+    # IntFlag iteration omits aliases and composite members.
+    assert {name: member.value for name, member in flag_cls.__members__.items()} == expected
 
 
 @pytest.mark.parametrize(
-    ("decode", "flag_cls"),
+    ("decode", "flags"),
     [
-        (decode_functional_attributes, ZoneFunctionalAttribute),
-        (decode_physical_attributes, ZonePhysicalAttribute),
-        (decode_event_reporting, ZoneEventReporting),
+        (decode_functional_attributes, FUNCTIONAL),
+        (decode_physical_attributes, PHYSICAL),
+        (decode_event_reporting, REPORTING),
     ],
 )
-def test_each_single_bit_decodes_to_its_own_name(decode, flag_cls):
-    for member in flag_cls:
-        assert decode(int(member)) == [member.name]
-
-
-@pytest.mark.parametrize(
-    ("decode", "flag_cls"),
-    [
-        (decode_functional_attributes, ZoneFunctionalAttribute),
-        (decode_physical_attributes, ZonePhysicalAttribute),
-        (decode_event_reporting, ZoneEventReporting),
-    ],
-)
-def test_every_defined_bit_is_reported_when_all_are_set(decode, flag_cls):
-    all_bits = 0
-    for member in flag_cls:
-        all_bits |= int(member)
-    assert set(decode(all_bits)) == {m.name for m in flag_cls}
-
-
-def test_functional_attributes_combine():
-    assert decode_functional_attributes(0x09) == ["Audible", "Bypassable"]
-
-
-def test_physical_attributes_combine():
-    decoded = decode_physical_attributes(
-        int(ZonePhysicalAttribute.NormallyClosedLoop) | int(ZonePhysicalAttribute.TwoWayAudio)
-    )
-    assert decoded == ["NormallyClosedLoop", "TwoWayAudio"]
-
-
-def test_event_reporting_combines():
-    decoded = decode_event_reporting(
-        int(ZoneEventReporting.Alarm) | int(ZoneEventReporting.Tamper)
-    )
-    assert decoded == ["Alarm", "Tamper"]
-
-
-@pytest.mark.parametrize(
-    "decode",
-    [decode_functional_attributes, decode_physical_attributes, decode_event_reporting],
-)
-def test_undefined_bits_are_ignored_rather_than_raising(decode):
-    assert isinstance(decode(0xFF), list)
-
-
-@pytest.mark.parametrize(
-    "flag_cls",
-    [ZoneFunctionalAttribute, ZonePhysicalAttribute, ZoneEventReporting],
-)
-def test_flag_values_are_distinct_single_bits(flag_cls):
-    values = [int(m) for m in flag_cls]
-    assert len(values) == len(set(values))
-    assert all(v and not (v & (v - 1)) for v in values)
+def test_every_byte_decodes_only_defined_flags_in_bit_order(decode, flags):
+    # Includes zero, individual flags, and unknown bits alone or mixed with known ones.
+    for byte in range(256):
+        expected = [name for name, bit in flags.items() if byte & bit]
+        assert decode(byte) == expected, f"input 0x{byte:02X}"
