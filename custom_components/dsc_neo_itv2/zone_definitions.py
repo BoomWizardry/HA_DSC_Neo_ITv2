@@ -82,6 +82,22 @@ class ZoneDefinition(IntEnum):
 # physical switch to arm/disarm); they don't represent sensors and
 # shouldn't get a ``binary_sensor`` entity.
 
+# Intrusion zone definitions with automatic burglary reporting. Other
+# 24-hour zones (medical, panic, CO, etc.) need their own evidence.
+BURGLARY_DEFINITIONS: frozenset[int] = frozenset({
+    ZoneDefinition.Delay1,
+    ZoneDefinition.Delay2,
+    ZoneDefinition.Instant,
+    ZoneDefinition.Interior,
+    ZoneDefinition.InteriorStayAway,
+    ZoneDefinition.DelayStayAway,
+    ZoneDefinition.InstantStayAway,
+    ZoneDefinition.InteriorDelay,
+    ZoneDefinition.DayZone,
+    ZoneDefinition.NightZone,
+    ZoneDefinition.Burglary24Hour,
+})
+
 FIRE_DEFINITIONS: frozenset[int] = frozenset({
     ZoneDefinition.Delayed24HourFire,
     ZoneDefinition.Standard24HourFire,

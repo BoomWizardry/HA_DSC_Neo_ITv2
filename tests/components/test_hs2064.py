@@ -520,7 +520,7 @@ def test_registered_status_entities_across_reconnect(panel):
     panel.connection_state = dsc.CONN_STATE_CONNECTED
     status(panel, 4, "050100")
     assert control.alarm_state == alarms.AlarmControlPanelState.TRIGGERED
-    assert summaries()[:2] == ("alarm", "alarm")
+    assert summaries()[:2] == ("alarm", None)
     panel.connection_state = dsc.CONN_STATE_DISCONNECTED
     assert all(not entity.available for entity in entities)
     panel.partitions.clear()
@@ -577,7 +577,8 @@ def test_status_summaries_keep_early_alarm_evidence(panel):
     panel._apply_alarm_memory(part, True)
     panel._recompute_alarm(part)
     assert counts.DscNeoPartitionSystemStatusSensor(panel, entry, 1).native_value == "alarm"
-    assert counts.DscNeoPartitionBurglaryStatusSensor(panel, entry, 1).native_value == "alarm"
+    assert counts.DscNeoPartitionBurglaryStatusSensor(panel, entry, 1).native_value is None
+    panel.zone_partition_assignment = {1: [1]}
     panel.zone_definitions = {1: 8}
     panel._touch_zone(1).is_alarm = True
     panel._recompute_alarm(part)
@@ -681,3 +682,97 @@ def test_partition_attribute_counts_require_zone_coverage(panel):
     assert control.extra_state_attributes["bypassed_zone_count"] == 1
     panel._zone_snapshots.clear()
     assert control.extra_state_attributes["open_zone_count"] is None
+
+
+def partition_alarm_events(panel):
+    return [
+        (data["partition"], data["active"], data["kind"])
+        for event, data in (call.args for call in panel.hass.bus.async_fire.call_args_list)
+        if event == dsc.EVENT_PARTITION_ALARM
+    ]
+
+
+@pytest.mark.parametrize("fire_partition", [1, 2])
+def test_alarm_kind_uses_only_assigned_zones(panel, fire_partition):
+    other = 3 - fire_partition
+    panel.zone_partition_assignment = {fire_partition: [1], other: [2]}
+    panel.zone_definitions = {1: 8, 2: 17}
+    panel._update_zones(dsc.ModuleZoneStatus(1, 2, 1, bytes([32, 32])))
+    status(panel, fire_partition, "020100")
+    status(panel, other, "050100")
+    assert panel.partitions[fire_partition].is_fire_alarm
+    assert not panel.partitions[fire_partition].is_burglary_alarm
+    assert panel.partitions[other].is_burglary_alarm
+    assert not panel.partitions[other].is_fire_alarm
+    status(panel, other, "050000")
+    assert panel.partitions[fire_partition].is_in_alarm
+    assert partition_alarm_events(panel) == [
+        (fire_partition, True, "fire"), (other, True, "burglary"), (other, False, "restored"),
+    ]
+
+
+def test_shared_fire_zone_needs_each_partition_to_report_alarm(panel):
+    panel.zone_partition_assignment = {1: [1], 2: [1]}
+    panel.zone_definitions = {1: 8}
+    panel._update_zones(dsc.ModuleZoneStatus(1, 1, 1, bytes([32])))
+    status(panel, 1, "020100")
+    status(panel, 2, "020000")
+    assert not panel.partitions[2].is_in_alarm
+    assert partition_alarm_events(panel) == [(1, True, "fire")]
+    status(panel, 2, "020100")
+    assert partition_alarm_events(panel) == [(1, True, "fire"), (2, True, "fire")]
+
+
+@pytest.mark.parametrize("assignment,definition,flags", [
+    ({}, 8, 32), ({1: []}, 8, 32), ({2: [1]}, 8, 32),
+    ({1: [1]}, 46, 32), ({1: [1]}, 255, 32), ({1: [1]}, 8, 64),
+])
+def test_unclassified_partition_alarm_stays_triggered(panel, assignment, definition, flags):
+    panel.zone_partition_assignment = assignment
+    panel.zone_definitions = {1: definition}
+    entry = SimpleNamespace(entry_id="test", data={})
+    control = alarms.DscNeoPartitionEntity(panel, entry, 1)
+    panel._update_zones(dsc.ModuleZoneStatus(1, 1, 1, bytes([flags])))
+    status(panel, 1, "020100")
+    status(panel, 1, "020100")
+    assert control.alarm_state == alarms.AlarmControlPanelState.TRIGGERED
+    assert control.extra_state_attributes["is_in_alarm"] is True
+    for key in ("is_fire_alarm", "is_burglary_alarm"):
+        assert control.extra_state_attributes[key] is None
+    assert sensors.DscNeoPartitionFireAlarm(panel, entry, 1).is_on is None
+    assert sensors.DscNeoPartitionBurglaryAlarm(panel, entry, 1).is_on is None
+    assert counts.DscNeoPartitionFireStatusSensor(panel, entry, 1).native_value is None
+    assert counts.DscNeoPartitionBurglaryStatusSensor(panel, entry, 1).native_value is None
+    status(panel, 1, "020000")
+    assert sensors.DscNeoPartitionFireAlarm(panel, entry, 1).is_on is False
+    assert sensors.DscNeoPartitionBurglaryAlarm(panel, entry, 1).is_on is False
+    assert partition_alarm_events(panel) == [(1, True, "unknown"), (1, False, "restored")]
+
+
+def test_simultaneous_assigned_alarms_keep_both_flags(panel):
+    panel.zone_partition_assignment = {1: [1, 2]}
+    panel.zone_definitions = {1: 8, 2: 3}
+    panel._update_zones(dsc.ModuleZoneStatus(1, 2, 1, bytes([32, 32])))
+    status(panel, 1, "050100")
+    assert panel.partitions[1].is_fire_alarm
+    assert panel.partitions[1].is_burglary_alarm
+    assert partition_alarm_events(panel) == [(1, True, "fire")]
+
+
+def test_multiple_partition_alarms_without_zone_evidence(panel):
+    """Keypad-style scenario. No source or alarm type is present in the input."""
+    panel.zone_partition_assignment = {1: [1], 3: [2]}
+    panel.zone_definitions = {1: 8, 2: 17}
+    status(panel, 1, "020100")
+    status(panel, 4, "020100")
+    assert partition_alarm_events(panel) == [(1, True, "unknown"), (3, True, "unknown")]
+    assert panel.partitions[1].is_in_alarm and panel.partitions[3].is_in_alarm
+
+
+def test_alarm_memory_rise_without_zone_evidence_keeps_general_alarm(panel):
+    status(panel, 1, "050000")
+    status(panel, 1, "051000")
+    assert panel.partitions[1].is_in_alarm
+    assert panel.partitions[1].alarm_kind_unknown
+    status(panel, 1, "020000")
+    assert partition_alarm_events(panel) == [(1, True, "unknown"), (1, False, "restored")]

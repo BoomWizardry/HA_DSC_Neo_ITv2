@@ -27,7 +27,10 @@ def test_disarm_clears_delays_and_latched_alarm(hass: HomeAssistant):
     partition.arming_mode = int(ArmingMode.AwayArm)
     partition.is_entry_delay = True
     partition.entry_delay_seconds = 30
-    # Alarm in memory rose while connected: latched as a burglary alarm.
+    # An assigned intrusion zone identifies the cause of the latched alarm.
+    coordinator.zone_definitions = {1: 3}
+    coordinator.zone_partition_assignment = {1: [1]}
+    coordinator._touch_zone(1).is_alarm = True
     coordinator._apply_alarm_memory(partition, False)
     coordinator._apply_alarm_memory(partition, True)
     coordinator._recompute_alarm(partition)

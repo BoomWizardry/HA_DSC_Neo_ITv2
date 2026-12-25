@@ -524,7 +524,7 @@ class _PartitionAlarmSensor(_DscNeoPartitionSubstateBase):
         if self._state_value():
             return True
         part = self._coordinator.partitions.get(self.partition_number)
-        if part is None or not part.alarm_status_received:
+        if part is None or not part.alarm_status_received or part.alarm_kind_unknown:
             return None
         return False
 
@@ -555,7 +555,7 @@ class DscNeoPartitionFireAlarm(_PartitionAlarmSensor):
 
 
 class DscNeoPartitionBurglaryAlarm(_PartitionAlarmSensor):
-    """On when the partition is in alarm and the cause is not a fire zone."""
+    """On when the partition is in alarm and an assigned intrusion zone is active."""
     _kind = "burglary_alarm"
     _label = "Burglary alarm"
     _attr_translation_key = "partition_burglary_alarm"

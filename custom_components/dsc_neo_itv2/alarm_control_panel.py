@@ -185,6 +185,8 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
         ]
         members = self._coordinator.zone_count_members(self.partition_number)
 
+        kind_known = part.alarm_status_received and not part.alarm_kind_unknown
+
         def flag(value: bool, received: bool) -> bool | None:
             # Positive events can precede the snapshot that confirms a clear.
             return value if received or value else None
@@ -196,8 +198,8 @@ class DscNeoPartitionEntity(AlarmControlPanelEntity):
             "is_entry_delay": flag(part.is_entry_delay, part.snapshot_received),
             "is_exit_delay": flag(part.is_exit_delay, part.snapshot_received),
             "is_in_alarm": flag(part.is_in_alarm, part.alarm_status_received),
-            "is_burglary_alarm": flag(part.is_burglary_alarm, part.alarm_status_received),
-            "is_fire_alarm": flag(part.is_fire_alarm, part.alarm_status_received),
+            "is_burglary_alarm": flag(part.is_burglary_alarm, kind_known),
+            "is_fire_alarm": flag(part.is_fire_alarm, kind_known),
             "is_fire_pre_alert": flag(part.is_fire_pre_alert, part.pre_alert_status_received),
             "is_alarm_in_memory": flag(part.is_alarm_in_memory, part.memory_known),
             "is_trouble": flag(part.is_trouble, part.alarm_status_received),

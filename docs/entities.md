@@ -324,6 +324,26 @@ The integration fires these on the HA event bus:
 | `dsc_neo_itv2_fire_pre_alert` | fire-alarm verification window opens |
 | `dsc_neo_itv2_user_activity` | per-user keypad activity |
 
+### Partition alarm types
+
+For alerts covering every partition alarm, filter `dsc_neo_itv2_partition_alarm`
+on `active: true`. An automation filtering only on `kind: burglary` can miss
+an alarm when its cause is unknown. A restoration still sends `active: false`
+and `kind: restored`.
+
+The integration infers fire and burglary from active zones explicitly assigned
+to the alarming partition. A shared zone can contribute to each assigned
+partition that reports an alarm. Both flags can be on. In that case the
+single activation event uses `kind: fire`.
+
+If neither type is supported by zone evidence, the partition stays triggered,
+the event uses `kind: unknown` and both type-specific alarm sensors show
+Unknown. This can happen when the assignment map is missing, a zone report
+arrives later, or a keypad alarm has no reported zone. Later partition
+reports can update the flags without sending a second activation event.
+
+### Arm events
+
 Arm events and user activity events with `action: arm` include `arm_phase`.
 Both reports remain available because the panel can select a different final mode.
 For example, a Stay request can finish as Night. The values are:

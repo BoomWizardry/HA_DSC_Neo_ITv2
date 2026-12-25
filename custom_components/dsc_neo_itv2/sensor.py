@@ -326,7 +326,7 @@ class DscNeoPartitionFireStatusSensor(_PartitionSensorBase):
                 return "trouble"
             if z is None or z.is_alarm or not self._coordinator.has_zone_snapshot(zn):
                 pending = True
-        if pending or part is None or not part.pre_alert_status_received:
+        if pending or part is None or part.alarm_kind_unknown or not part.pre_alert_status_received:
             return None
         return "ok"
 
@@ -354,6 +354,8 @@ class DscNeoPartitionBurglaryStatusSensor(_PartitionSensorBase):
     def native_value(self) -> str | None:
         part = self._coordinator.partitions.get(self.partition_number)
         if part is None:
+            return None
+        if part.alarm_kind_unknown:
             return None
         if part.is_burglary_alarm:
             return "alarm"

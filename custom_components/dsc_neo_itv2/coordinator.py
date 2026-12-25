@@ -112,7 +112,7 @@ from .repairs import (
 )
 from .storage import CachedPanelConfig, PanelConfigStore
 from .wireless_profiles import decode_wireless_prefix
-from .zone_definitions import is_fire_zone
+from .zone_definitions import BURGLARY_DEFINITIONS, FIRE_DEFINITIONS
 
 _LOGGER = logging.getLogger(__name__)
 _TIMING = logging.getLogger(f"{__package__}.timing")
@@ -169,7 +169,7 @@ class PartitionState:
     alarm_latched: bool = False        # Alarm in memory turned on while connected
     memory_known: bool = False         # first Alarm-in-memory value seen (a restore)
     is_fire_alarm: bool = False        # inferred from active fire zones
-    is_burglary_alarm: bool = False    # inferred when in alarm and not fire
+    is_burglary_alarm: bool = False    # inferred from active intrusion zones
     is_alarm_in_memory: bool = False
     is_entry_delay: bool = False
     is_exit_delay: bool = False
@@ -185,6 +185,10 @@ class PartitionState:
     exit_delay_seconds: int = 0
     entry_delay_seconds: int = 0
     last_user_id: int | None = None
+
+    @property
+    def alarm_kind_unknown(self) -> bool:
+        return self.is_in_alarm and not (self.is_fire_alarm or self.is_burglary_alarm)
 
 
 @dataclass
@@ -3066,19 +3070,16 @@ class DscNeoCoordinator:
         """Derive is_in_alarm and fire/burglary; fire EVENT_PARTITION_ALARM on change."""
         old_in_alarm = part.is_in_alarm
         part.is_in_alarm = part.alarm_bit or part.alarm_latched
-        # Fire vs burglary inference: if any fire zone currently has its
-        # alarm bit set, this is a fire alarm; otherwise treat as
-        # burglary. Best-effort - the status bytes don't distinguish.
+        # Only explicit membership is evidence. The display fallback for
+        # partition 1 can include zones belonging to other partitions.
+        active_definitions = set()
         if part.is_in_alarm:
-            fire_active = any(
-                z.is_alarm and is_fire_zone(self.zone_definitions.get(zn, 0))
-                for zn, z in self.zones.items()
-            )
-            part.is_fire_alarm = fire_active
-            part.is_burglary_alarm = not fire_active
-        else:
-            part.is_fire_alarm = False
-            part.is_burglary_alarm = False
+            for number in self.zone_partition_assignment.get(part.number, ()):
+                zone = self.zones.get(number)
+                if zone and zone.is_alarm:
+                    active_definitions.add(self.zone_definitions.get(number, 0))
+        part.is_fire_alarm = not FIRE_DEFINITIONS.isdisjoint(active_definitions)
+        part.is_burglary_alarm = not BURGLARY_DEFINITIONS.isdisjoint(active_definitions)
         if part.is_in_alarm != old_in_alarm:
             self._fire_event(EVENT_PARTITION_ALARM, {
                 "partition": part.number,
@@ -3086,6 +3087,7 @@ class DscNeoCoordinator:
                 "kind": (
                     "fire" if part.is_fire_alarm
                     else "burglary" if part.is_burglary_alarm
+                    else "unknown" if part.is_in_alarm
                     else "restored"
                 ),
             })
