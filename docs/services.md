@@ -36,8 +36,11 @@ data:
   bypass: true
 ```
 
-24-hour and keyswitch zones cannot be bypassed by the panel; the equivalent
-switch entity is not created for them.
+The switch and dashboard card exclude 24-hour and keyswitch zones and
+respect an explicitly disabled Bypass Enabled attribute. This direct action
+sends the request independently of those UI filters. Panel programming and
+user permissions can restrict the operation. [DSC's reference manual](https://docs.johnsoncontrols.com/dsc/r/DSC/en-US/PowerSeries-Neo-HS2016/HS2016-4/HS3032/HS2064/HS2064-E/HS2128/HS2129-E-Alarm-Controller-Reference-Manual/1.2/Programming/Programming-Descriptions/Zone-Setup/Assign-zone-attributes/Bypass-Enabled)
+says bypass must stay disabled for fire zones.
 
 ## `dsc_neo_itv2.quick_exit`
 

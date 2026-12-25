@@ -222,3 +222,21 @@ async def test_one_time_request_rechecks_target(coordinator, case):
     with pytest.raises(RuntimeError, match="state changed"):
         await coord.async_bypass_zone(2, 7, True, user_code="0123")
     connection.send_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize("source", ["card", "switch"])
+async def test_bypass_control_rechecks_after_configuration_read(coordinator, source):
+    coord, connection = coordinator
+    coord.zone_partition_assignment = {2: [7]}
+    coord.zone_definitions = {7: 3}
+    coord.zone_attributes_functional = {7: 8}
+    coord._touch_partition(2).arm_state_received = True
+    coord._update_zones(ModuleZoneStatus(7, 1, 1, bytes(1)))
+    kwargs = {"user_code": "0123"} if source == "card" else {"from_switch": True}
+    async with coord._bypass_lock:
+        task = asyncio.create_task(coord.async_bypass_zone(2, 7, True, **kwargs))
+        await asyncio.sleep(0)
+        coord.zone_attributes_functional[7] = 0
+    with pytest.raises(RuntimeError, match="eligible"):
+        await task
+    connection.send_message.assert_not_awaited()

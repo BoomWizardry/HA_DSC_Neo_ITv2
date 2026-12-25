@@ -252,8 +252,12 @@ Enum sensors evaluate highest-severity-first, so `alarm` always wins.
 
 ### Zone bypass
 
-One per enabled zone that is neither a keyswitch nor a 24-hour zone
-(24-hour zones cannot be bypassed by the panel).
+Home Assistant excludes keyswitch and 24-hour zones, including fire zones,
+from the bypass switch and dashboard card. This is an integration policy.
+If zone attribute 4 (Bypass Enabled) is explicitly off, the switch becomes
+unavailable and the card rejects the request. When that attribute is unknown,
+the controls retain their existing zone type checks. A refresh preserves
+existing entity IDs and preferences when a zone changes type.
 
 | Property | Value |
 |---|---|

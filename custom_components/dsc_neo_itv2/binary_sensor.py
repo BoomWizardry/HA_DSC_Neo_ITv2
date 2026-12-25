@@ -264,9 +264,12 @@ class DscNeoZoneEntity(_ZoneSensor):
         # cache says this zone is disabled (e.g. it was set to NullZone
         # at the keypad and then "Reload panel config" was pressed) OR
         # the panel itself is currently disconnected.
-        if not self._coordinator.is_zone_enabled(self.zone_number):
-            return False
-        return self._coordinator.connection_state == CONN_STATE_CONNECTED
+        coord = self._coordinator
+        return (
+            coord.connection_state == CONN_STATE_CONNECTED
+            and coord.is_zone_enabled(self.zone_number)
+            and not is_keyswitch(coord.zone_definitions.get(self.zone_number, 0))
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

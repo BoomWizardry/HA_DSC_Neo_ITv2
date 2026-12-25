@@ -27,6 +27,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 
 from .alarm_trace import AlarmTrace, TraceStep
+from .bypass_policy import allows_bypass_control
 from .const import (
     COMMAND_OUTPUT_PGM_TYPES,
     CONF_USER_PIN,
@@ -559,6 +560,7 @@ class DscNeoCoordinator:
 
     async def async_bypass_zone(
         self, partition: int, zone: int, bypass: bool, *, user_code: str | None = None,
+        from_switch: bool = False,
     ) -> None:
         """Write a bypass inside the normal user bypass menu ([*][1]).
 
@@ -585,6 +587,15 @@ class DscNeoCoordinator:
                 zone, bypass,
             )
         async with self._bypass_lock:
+            # A full read may have changed eligibility while a control waited.
+            # The explicit bypass_zone service has its own contract.
+            if (from_switch or user_code is not None) and (
+                not self.is_zone_enabled(zone)
+                or not allows_bypass_control(
+                    self.zone_definitions.get(zone), self.zone_attributes_functional.get(zone),
+                )
+            ):
+                raise RuntimeError("Zone is no longer eligible for bypass controls")
             if user_code is not None:
                 part = self.partitions.get(partition)
                 if (
@@ -1022,11 +1033,10 @@ class DscNeoCoordinator:
                 self.zone_attributes_physical.pop(zone, None)
                 self.zone_event_reporting.pop(zone, None)
 
-        options_changed = False
         for (primary, zone), data in answered:
-            if primary in (2, 307):
-                options_changed |= self._update_zone_options(primary, zone, data)
-        if self.has_panel_config and (changed or options_changed):
+            if primary in (2, 307) and self._update_zone_options(primary, zone, data):
+                changed.add(zone)
+        if self.has_panel_config and changed:
             # A targeted read does not establish freshness of the full map.
             await self._save_cache_now()
             for zone in changed:

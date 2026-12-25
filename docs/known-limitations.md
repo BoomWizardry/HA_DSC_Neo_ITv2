@@ -37,8 +37,9 @@
 
 ## Entities
 
-- 24-hour and keyswitch zones get no bypass switch. The panel refuses to
-  bypass them.
+- The integration excludes 24-hour and keyswitch zones from its bypass
+  controls. A switch also becomes unavailable when the panel explicitly
+  reports that bypass is disabled for its zone.
 - Command-output buttons require PGM programming data from an installer-code
   panel read for automatic filtering. Without cached PGM data or an installer code all four
   generic buttons remain enabled because availability cannot be inspected.

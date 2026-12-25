@@ -5,11 +5,9 @@ entity. Turning the switch on tells the panel to bypass the zone for
 the next arm cycle (and stays on until either an arm/disarm cycle
 clears it on the panel side or the user toggles it off explicitly).
 
-24-hour and keyswitch zones are intentionally excluded:
-  * 24-hour zones (fire, gas, panic, ...) can't be bypassed via the
-    standard ``[*][1]`` flow and shouldn't be exposed as bypass
-    targets in HA.
-  * Keyswitch zones are control inputs, not sensors.
+The integration excludes 24-hour and keyswitch zones from this control.
+A known disabled bypass attribute makes the switch unavailable while
+preserving the user's registry preferences.
 
 Bypass state is sourced from ``ZoneState.is_bypassed`` (panel-pushed,
 not stored locally) so the UI always reflects the panel's truth.
@@ -27,6 +25,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .bypass_policy import allows_bypass_control
 from .const import (
     CONN_STATE_CONNECTED,
     SIGNAL_CONNECTION_UPDATE,
@@ -35,7 +34,6 @@ from .const import (
 )
 from .coordinator import DscNeoCoordinator
 from .devices import zone_device
-from .zone_definitions import is_24_hour_zone, is_keyswitch
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -49,14 +47,10 @@ async def async_setup_entry(
     seen_zones: set[int] = set()
 
     def _eligible(zone_no: int) -> bool:
-        if not coordinator.is_zone_enabled(zone_no):
-            return False
-        definition = coordinator.zone_definitions.get(zone_no, 0)
-        if is_keyswitch(definition):
-            return False
-        if is_24_hour_zone(definition):
-            return False
-        return True
+        # Register by type so later attribute changes can reactivate the switch.
+        return coordinator.is_zone_enabled(zone_no) and allows_bypass_control(
+            coordinator.zone_definitions.get(zone_no), None,
+        )
 
     @callback
     def _on_new_zone(zone_no: int) -> None:
@@ -113,11 +107,16 @@ class DscNeoZoneBypassSwitch(SwitchEntity):
         zone = self._coordinator.zones.get(self.zone_number)
         return bool(zone and zone.is_bypassed)
 
+    def _eligible(self) -> bool:
+        coord = self._coordinator
+        return coord.is_zone_enabled(self.zone_number) and allows_bypass_control(
+            coord.zone_definitions.get(self.zone_number),
+            coord.zone_attributes_functional.get(self.zone_number),
+        )
+
     @property
     def available(self) -> bool:
-        if not self._coordinator.is_zone_enabled(self.zone_number):
-            return False
-        return self._coordinator.connection_state == CONN_STATE_CONNECTED
+        return self._coordinator.connection_state == CONN_STATE_CONNECTED and self._eligible()
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -138,6 +137,8 @@ class DscNeoZoneBypassSwitch(SwitchEntity):
     async def _set_bypass(self, bypass: bool) -> None:
         # Resolve at click time because a config reload can move a zone.
         coord = self._coordinator
+        if not self._eligible():
+            raise HomeAssistantError("Zone is no longer eligible for the bypass switch")
         partitions = [
             number for number, zones in coord.zone_partition_assignment.items()
             if self.zone_number in zones and coord.is_partition_enabled(number)
@@ -150,7 +151,7 @@ class DscNeoZoneBypassSwitch(SwitchEntity):
             )
         try:
             await coord.async_bypass_zone(
-                partition=partitions[0], zone=self.zone_number, bypass=bypass,
+                partition=partitions[0], zone=self.zone_number, bypass=bypass, from_switch=True,
             )
         except RuntimeError as exc:
             raise HomeAssistantError(str(exc)) from exc

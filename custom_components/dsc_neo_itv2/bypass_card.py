@@ -9,9 +9,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 import voluptuous as vol
 
+from .bypass_policy import allows_bypass_control
 from .const import CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL, DOMAIN
 from .panel import _debug_logging_on
-from .zone_definitions import is_24_hour_zone, is_keyswitch
 
 
 @websocket_api.websocket_command({
@@ -53,7 +53,9 @@ async def ws_zone_bypass(
     zones = coord.zone_partition_assignment.get(partition, [])
     zone = next((z for z in zones if target.unique_id == f"{entry.entry_id}_zone_{z}"), None)
     definition = coord.zone_definitions.get(zone) if zone is not None else None
-    if zone is None or not definition or is_24_hour_zone(definition) or is_keyswitch(definition):
+    if zone is None or not definition or not allows_bypass_control(
+        definition, coord.zone_attributes_functional.get(zone),
+    ):
         connection.send_error(msg["id"], "invalid_zone", "Check zone type and partition assignment.")
         return
     if code is None:

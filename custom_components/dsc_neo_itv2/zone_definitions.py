@@ -105,9 +105,8 @@ FIRE_DEFINITIONS: frozenset[int] = frozenset({
     ZoneDefinition.FireSupervisory,
 })
 
-# 24-hour zones are always live: they can't be bypassed via the normal
-# arm/disarm cycle and shouldn't appear in the "bypass before arming"
-# UI. Includes fire, gas/CO, panic/holdup, medical, supervisory, etc.
+# Keep 24-hour zones out of the bypass UI regardless of panel programming.
+# Includes fire, gas/CO, panic/holdup, medical, supervisory, etc.
 TWENTY_FOUR_HOUR_DEFINITIONS: frozenset[int] = frozenset({
     ZoneDefinition.Delayed24HourFire,
     ZoneDefinition.Standard24HourFire,
@@ -211,7 +210,7 @@ def is_fire_zone(definition: int) -> bool:
 
 
 def is_24_hour_zone(definition: int) -> bool:
-    """True if the definition is always-live (24-hour) and not bypassable.
+    """True if the definition is always-live (24-hour).
 
     Used to filter zones out of the bypass UI and to mark them as
     relevant regardless of partition arm state.

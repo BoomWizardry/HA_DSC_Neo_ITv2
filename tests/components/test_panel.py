@@ -97,6 +97,7 @@ def panel(hass: HomeAssistant, mock_config_entry):
     coordinator.connection_state = "connected"
     coordinator.partitions = {1: _Partition()}
     coordinator.zone_definitions = {1: 1, 6: 3, 20: 0}
+    coordinator.zone_attributes_functional = {}
     coordinator.zone_labels = {1: "Zone 1 Agter Deur", 6: "Alice Slaapkamer 6"}
     coordinator.partition_enabled = {1: True, 2: False}
 
@@ -1341,6 +1342,7 @@ def second_panel(hass, panel, mock_config_entry):
     coord.connection_state = "connected"
     coord.partitions = {1: _Partition()}
     coord.zone_definitions = dict(panel.zone_definitions)
+    coord.zone_attributes_functional = {}
     coord.zone_labels = dict(panel.zone_labels)
     coord.partition_enabled = dict(panel.partition_enabled)
     coord.async_read_sections = AsyncMock(return_value=[])
@@ -1412,4 +1414,16 @@ async def test_bypass_card_resolves_own_panel_with_duplicate_zone(
     await client.send_json_auto_id({**bypass_target, "entity_id": entity.entity_id, "code": "0123"})
     assert (await client.receive_json())["success"]
     other.async_bypass_zone.assert_awaited_once_with(1, 6, True, user_code="0123")
+    panel.async_bypass_zone.assert_not_awaited()
+
+
+async def test_card_rechecks_bypass_attribute(hass, hass_ws_client, panel, bypass_target):
+    client = await hass_ws_client(hass)
+    panel.zone_attributes_functional[6] = 8
+    await client.send_json_auto_id(dict(bypass_target))
+    assert (await client.receive_json())["success"]
+    panel.zone_attributes_functional[6] = 0
+    for extra in ({}, {"code": "0123"}):
+        await client.send_json_auto_id({**bypass_target, **extra})
+        assert (await client.receive_json())["error"]["code"] == "invalid_zone"
     panel.async_bypass_zone.assert_not_awaited()
