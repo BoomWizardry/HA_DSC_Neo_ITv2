@@ -96,13 +96,18 @@ results outside the checkout. The harness pin alone does not freeze all packages
 
 ## Linting and formatting
 
-Install Ruff separately in the active environment. CI runs the lint check
-across the repository.
+Install the same Ruff version as CI in the active environment. CI lints
+the whole repository.
 
 ```bash
-python -m pip install ruff
+python -m pip install ruff==0.17.8
 ruff check .
 ```
+
+CI checks formatting for Python files added by a pull request or a push to
+`main`. Edits to existing files and Git-detected renames are excluded.
+Manual runs and first pushes check Python files added since `v1.2.0`.
+The check never rewrites files.
 
 Use Ruff's formatter on new Python files. The repository's `ruff.toml`
 sets a 100-character target and Python 3.12 syntax. For existing files,
