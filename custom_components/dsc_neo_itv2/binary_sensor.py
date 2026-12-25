@@ -253,7 +253,8 @@ class DscNeoZoneEntity(DscNeoZoneBase, BinarySensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         zone = self._coordinator.zones.get(self.zone_number)
         if zone is None:
-            return {}
+            bypass = self._coordinator.zone_bypass_state(self.zone_number)
+            return {} if bypass is None else {"zone_number": self.zone_number, "is_bypassed": bypass}
         definition = self._coordinator.zone_definitions.get(self.zone_number, 0)
         prefix = self._coordinator.wireless_prefixes.get(self.zone_number)
         profile = profile_from_dls_prefix(prefix)

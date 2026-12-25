@@ -302,6 +302,8 @@ class DscNeoCoordinator:
 
         self.zones: dict[int, ZoneState] = {}
         self._zone_snapshots: set[int] = set()
+        # A map can precede zone discovery. Its bits do not establish zone existence.
+        self._pending_bypasses: dict[int, bool] = {}
         self.partitions: dict[int, PartitionState] = {}
         self.zone_labels: dict[int, str] = {}
         self.partition_labels: dict[int, str] = {}
@@ -596,11 +598,10 @@ class DscNeoCoordinator:
         async with self._bypass_lock:
             # A queued toggle depends on the state seen in the original session.
             if toggle:
-                current = self.zones.get(zone)
+                current = self.zone_bypass_state(zone)
                 if (
                     self._active_conn is not original_conn
-                    or current is None or not current.bypass_reported
-                    or current.is_bypassed == bypass
+                    or current is None or current == bypass
                 ):
                     raise RuntimeError("Zone bypass state changed. Check the switch and retry.")
             # A full read may have changed eligibility while a control waited.
@@ -1083,6 +1084,33 @@ class DscNeoCoordinator:
             return
         self._schedule_zone_status_refresh("disarmed" if disarmed else "partition bypass changed")
 
+    def _apply_bypass_map(self, mask: int) -> None:
+        """Apply a complete bitmap without discovering zones from its padding."""
+        self._disarm_checks.clear()
+        previous, self._pending_bypasses = self._pending_bypasses, {}
+        for number in range(1, min(self.max_zones or 128, 128) + 1):
+            active = bool(mask & (1 << (number - 1)))
+            zone = self.zones.get(number)
+            if zone is None:
+                if not self.is_zone_enabled(number):
+                    continue
+                self._confirm_bypass_report(number, active)
+                self._pending_bypasses[number] = active
+                if previous.get(number) != active:
+                    # Existing entities survive reconnect. No discovery or count update.
+                    async_dispatcher_send(
+                        self.hass, f"{SIGNAL_ZONE_UPDATE}_{self.entry_id}_{number}",
+                    )
+                continue
+            if (
+                not zone.bypass_reported
+                or zone.is_bypassed != active
+                or bool(zone.raw_status & ZoneStatusFlags.Bypass) != active
+            ):
+                self._apply_bypass_delta(number, active)
+            else:
+                self._confirm_bypass_report(number, active)
+
     def _apply_bypass_delta(self, number: int, active: bool) -> None:
         zone = self._touch_zone(number)
         zone.bypass_reported = True
@@ -1463,6 +1491,15 @@ class DscNeoCoordinator:
         """Whether a complete zone record arrived during this connection."""
         return zone_no in self._zone_snapshots
 
+    def zone_bypass_state(self, number: int) -> bool | None:
+        """Return the latest bypass report without creating a zone."""
+        zone = self.zones.get(number)
+        if zone is not None:
+            return zone.is_bypassed if zone.bypass_reported else None
+        if self.max_zones and number > self.max_zones:
+            return None
+        return self._pending_bypasses.get(number)
+
     @callback
     def zone_count_members(self, partition_no: int) -> list[int] | None:
         """Return countable members only after complete current-session records."""
@@ -1490,6 +1527,12 @@ class DscNeoCoordinator:
         zone = self.zones.get(zone_no)
         if zone is None:
             zone = ZoneState(number=zone_no, label=self.zone_labels.get(zone_no))
+            pending = self._pending_bypasses.pop(zone_no, None)
+            if pending is not None and zone_no <= (self.max_zones or 128):
+                zone.bypass_reported = True
+                zone.is_bypassed = pending
+                if pending:
+                    zone.raw_status |= int(ZoneStatusFlags.Bypass)
             self.zones[zone_no] = zone
             # Only surface as a new HA entity if the zone is enabled.
             if self.is_zone_enabled(zone_no):
@@ -2497,6 +2540,7 @@ class DscNeoCoordinator:
             # that's loaded from cache and survives reconnects.
             self.zones.clear()
             self._zone_snapshots.clear()
+            self._pending_bypasses.clear()
             self.trouble = TroubleState()
             self._timing_start = None
             self._clear_map_at = None
@@ -2662,20 +2706,7 @@ class DscNeoCoordinator:
             if mask is None:
                 _LOGGER.debug("Unmapped bypass bitmap (%d bytes)", len(msg.raw_body))
                 return
-            self._disarm_checks.clear()
-            # Do not create phantom zones or mark partial data as a full snapshot.
-            for number, zone in list(self.zones.items()):
-                if not 1 <= number <= min(self.max_zones or 128, 128):
-                    continue
-                active = bool(mask & (1 << (number - 1)))
-                if (
-                    not zone.bypass_reported
-                    or zone.is_bypassed != active
-                    or bool(zone.raw_status & ZoneStatusFlags.Bypass) != active
-                ):
-                    self._apply_bypass_delta(number, active)
-                else:
-                    self._confirm_bypass_report(number, active)
+            self._apply_bypass_map(mask)
             return
         if isinstance(msg, ModuleStatusDoorChimeStatus):
             mask = msg.chime_mask()

@@ -289,9 +289,14 @@ the bypass flag reported by the panel. Sending a request alone does not
 confirm a change.
 
 The integration listens for bypass reports before sending a write. It
-uses individual reports and recognized 128-zone bypass maps. A disarm
-without a map, an unresolved partition mismatch, or an unconfirmed
-write can trigger a delayed zone read. Startup sync and periodic
+uses individual reports and recognized 128-zone bypass maps. A map that
+arrives before the first zone report updates existing bypass switches.
+The integration retains those bits for the current connection only. A map
+alone cannot create a zone, establish whether it is open or count toward
+zone synchronization.
+
+A disarm without a map, an unresolved partition mismatch, or an
+unconfirmed write can trigger a delayed zone read. Startup sync and periodic
 partition checks remain enabled. A complete all-clear bypass map can
 also satisfy the next disarm within 250 ms when it arrives first.
 An intervening zone snapshot, bypass update or arming invalidates it.

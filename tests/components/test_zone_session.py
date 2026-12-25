@@ -170,3 +170,96 @@ async def test_queued_toggle_requires_original_session_and_state(
         await task
     original.send_message.assert_not_awaited()
     live_panel._active_conn.send_message.assert_not_awaited()
+
+
+def report(coord, msg):
+    coord._dispatch_event(
+        coord._active_conn, dsc.Notification(int(msg.COMMAND), type(msg).__name__, b"", msg)
+    )
+
+
+def bypass_map(mask):
+    return dsc.ModuleStatusZoneBypassStatus(b"\x01\x00" + mask.to_bytes(16, "little"))
+
+
+@pytest.mark.parametrize("active", [False, True])
+async def test_map_before_zone_updates_existing_entities(hass, live_panel, active):
+    coord = live_panel
+    coord._dispatch_event(connection(), dsc.Connected("second", 2, 5, 63))
+    report(coord, bypass_map(int(active)))
+    await hass.async_block_till_done()
+    assert not coord.zones
+    assert not coord.has_zone_snapshot(1)
+    assert hass.states.get(ZONE).state == "unknown"
+    assert hass.states.get(BYPASS).state == ("on" if active else "off")
+    assert hass.states.get(ZONE).attributes["is_bypassed"] is active
+
+    report(coord, dsc.NotificationLifestyleZoneStatus(1, 1))
+    await hass.async_block_till_done()
+    assert coord.zones[1].bypass_reported
+    assert coord.zones[1].is_bypassed is active
+    assert not coord.has_zone_snapshot(1)
+    assert hass.states.get(ZONE).state == "on"
+    assert hass.states.get(BYPASS).state == ("on" if active else "off")
+
+    report(coord, dsc.SingleZoneBypassStatus(1, int(not active)))
+    await hass.async_block_till_done()
+    assert hass.states.get(BYPASS).state == ("off" if active else "on")
+    coord._active_conn.send_message.assert_not_awaited()
+
+
+async def test_early_map_precedence_and_session_scope(hass, live_panel):
+    coord = live_panel
+    coord._dispatch_event(connection(), dsc.Connected("second", 2, 5, 63))
+    coord.has_panel_config = False
+    coord.max_zones = 64
+    report(coord, bypass_map(0))
+    report(coord, bypass_map((1 << 64) | (1 << 63) | 3))
+    report(coord, dsc.ModuleStatusZoneBypassStatus(b"\x01" + bytes(16)))
+    assert not coord.zones
+    report(coord, dsc.NotificationLifestyleZoneStatus(64, 0))
+    assert coord.zones[64].is_bypassed
+    report(coord, dsc.NotificationLifestyleZoneStatus(65, 0))
+    assert not coord.zones[65].bypass_reported
+    coord._update_zones(dsc.ModuleZoneStatus(1, 1, 1, b"\x00"))
+    await hass.async_block_till_done()
+    assert hass.states.get(BYPASS).state == "off"
+    coord._dispatch_event(connection(), dsc.Connected("third", 2, 5, 63))
+    report(coord, dsc.NotificationLifestyleZoneStatus(2, 1))
+    assert not coord.zones[2].bypass_reported
+    await hass.async_block_till_done()
+    assert hass.states.get(BYPASS).state == "unknown"
+
+
+async def test_map_can_confirm_toggle_before_zone_discovery(hass, live_panel):
+    coord = live_panel
+    conn = connection()
+    coord._dispatch_event(conn, dsc.Connected("second", 2, 5, 63))
+    report(coord, bypass_map(1))
+    await hass.async_block_till_done()
+    writes = []
+
+    async def respond(msg):
+        if isinstance(msg, SingleZoneBypassWrite):
+            writes.append(msg.bypass_state)
+            report(coord, bypass_map(0))
+
+    conn.send_message.side_effect = respond
+    await hass.services.async_call("switch", "toggle", {"entity_id": BYPASS}, blocking=True)
+    await hass.async_block_till_done()
+    assert writes == [0]
+    assert hass.states.get(BYPASS).state == "off"
+    assert hass.states.get(ZONE).state == "unknown"
+    assert not coord.zones
+
+
+async def test_invalid_or_outdated_map_cannot_establish_bypass(hass, live_panel):
+    coord = live_panel
+    old = coord._active_conn
+    coord._dispatch_event(connection(), dsc.Connected("second", 2, 5, 63))
+    msg = bypass_map(1)
+    coord._dispatch_event(old, dsc.Notification(int(msg.COMMAND), type(msg).__name__, b"", msg))
+    report(coord, dsc.ModuleStatusZoneBypassStatus(bytes(18)))
+    await hass.async_block_till_done()
+    assert hass.states.get(BYPASS).state == "unknown"
+    assert not coord.zones
