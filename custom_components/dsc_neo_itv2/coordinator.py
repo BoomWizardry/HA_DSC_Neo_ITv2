@@ -109,6 +109,7 @@ from .repairs import (
     clear_all_trouble_issues,
     clear_auth_failed_issue,
     is_auth_failure_reason,
+    report_enrollment_change,
     set_auth_failed_issue,
     sync_trouble_issues,
 )
@@ -1223,6 +1224,10 @@ class DscNeoCoordinator:
             error = "read_failed"
         if request_id == self._reload_id:
             self._set_reload_status("failed" if error else "completed", error)
+        if error is None:
+            for zone, changed in self.enrollment_changed.items():
+                if changed:
+                    report_enrollment_change(self.hass, self.entry_id, zone)
 
     # ---- helpers ----
 

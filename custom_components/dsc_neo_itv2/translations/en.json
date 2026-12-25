@@ -251,6 +251,10 @@
     }
   },
   "issues": {
+    "wireless_enrollment_changed": {
+      "title": "Wireless enrollment changed for zone {zone}",
+      "description": "The panel reported a different wireless enrollment record for zone {zone}. Check that the expected detector is assigned to this zone and review any automations that use it. A record change alone does not confirm a physical replacement. You can ignore this notice after checking the zone."
+    },
     "trouble_communications": {
       "title": "DSC Neo: Communications trouble",
       "description": "The panel is reporting a Communications trouble (Trouble 11 - typically TLM, FTC, Cellular, or Ethernet). Check the relevant communicator path; see the panel's `[*][2]` menu for the specific sub-item."

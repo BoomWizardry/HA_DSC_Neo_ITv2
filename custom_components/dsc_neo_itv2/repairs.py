@@ -153,3 +153,27 @@ def is_auth_failure_reason(reason: str) -> bool:
         or "panel rejected opensession" in lowered
         or "panel rejected our requestaccess" in lowered
     )
+
+
+def _enrollment_issue_id(entry_id: str, zone: int) -> str:
+    return f"{entry_id}_wireless_enrollment_{zone}"
+
+
+def report_enrollment_change(hass: HomeAssistant, entry_id: str, zone: int) -> None:
+    """A dismissal applies to the previous observation only."""
+    issue_id = _enrollment_issue_id(entry_id, zone)
+    ir.async_delete_issue(hass, DOMAIN, issue_id)
+    ir.async_create_issue(
+        hass, DOMAIN, issue_id,
+        is_fixable=False,
+        is_persistent=True,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="wireless_enrollment_changed",
+        translation_placeholders={"zone": str(zone)},
+    )
+
+
+def clear_enrollment_issues(hass: HomeAssistant, entry_id: str) -> None:
+    """Remove persistent notices only when the entry itself is removed."""
+    for zone in range(1, 129):
+        ir.async_delete_issue(hass, DOMAIN, _enrollment_issue_id(entry_id, zone))

@@ -32,6 +32,7 @@ from .dsc_itv2.enums import ArmingMode
 from .dsc_itv2.messages import ModuleControlActivateFAP
 from .dsc_itv2.session import ConnectionSettings
 from .panel import async_register_panel, async_register_websocket, async_remove_panel
+from .repairs import clear_enrollment_issues
 from .storage import PanelConfigStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -206,8 +207,9 @@ async def _async_update_listener(hass: HomeAssistant, entry: DscNeoConfigEntry) 
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> None:
-    """Remove only this entry's discovery cache. Keep user-created snapshots."""
+    """Remove this entry's discovery cache and enrollment notices. Keep user-created snapshots."""
     await PanelConfigStore(hass, entry.entry_id).async_clear()
+    clear_enrollment_issues(hass, entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> bool:

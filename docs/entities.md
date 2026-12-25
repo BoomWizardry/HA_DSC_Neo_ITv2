@@ -151,6 +151,12 @@ local configuration cache. The comparison result resets when the integration
 loads. A cached reconnect does not perform a new comparison. If saving the
 cache fails, the new baseline may only be available in memory.
 
+A successful **Reload panel config** creates one warning per changed zone in
+**Settings → System → Repairs**. Check the detector assignment and any related
+automations, then choose **Ignore**. The notice survives restarts. An unchanged
+read leaves it alone, and a later change in that zone opens a fresh warning.
+Removing the integration entry clears its enrollment notices.
+
 Attributes: `zone_number`, `label`, `zone_definition`, `zone_type`,
 `is_fire_zone`, `is_24_hour_zone`, `is_tamper`, `is_trouble`, `is_low_battery`,
 `is_alarm`, `is_bypassed`, `raw_status` (hex).

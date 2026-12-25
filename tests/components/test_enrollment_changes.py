@@ -5,10 +5,13 @@ import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+from homeassistant.helpers import issue_registry as ir
 import pytest
 
+from custom_components.dsc_neo_itv2 import async_remove_entry
 from custom_components.dsc_neo_itv2 import coordinator as dsc
 from custom_components.dsc_neo_itv2.binary_sensor import DscNeoZoneEntity
+from custom_components.dsc_neo_itv2.const import DOMAIN
 from custom_components.dsc_neo_itv2.diagnostics import async_get_config_entry_diagnostics
 
 EMPTY = bytes(8)
@@ -18,10 +21,10 @@ OTHER_FAMILY = (140).to_bytes(2, "little") + ORIGINAL[2:]
 
 
 @pytest.fixture
-def make_panel():
+def make_panel(hass):
     """Use a fresh coordinator and in-memory store for each simulated restart."""
     def create(snapshot=None):
-        panel = dsc.DscNeoCoordinator(Mock(), "test", Mock(), "127.0.0.1", 0)
+        panel = dsc.DscNeoCoordinator(hass, "test", Mock(), "127.0.0.1", 0)
         panel.installer_code = "1234"
         panel._store = AsyncMock()
         if snapshot is not None:
@@ -212,3 +215,50 @@ async def test_comparison_history_is_private_and_slot_specific(make_panel, caplo
     assert not restored.enrollment_changed
     await refresh(restored, SAME_FAMILY, SAME_FAMILY)
     assert restored.enrollment_changed == {1: False, 2: False}
+
+
+def enrollment_notices(hass):
+    return [
+        issue for issue in ir.async_get(hass).issues.values()
+        if issue.domain == DOMAIN and issue.translation_key == "wireless_enrollment_changed"
+    ]
+
+
+async def test_notice_only_for_confirmed_change(hass, make_panel):
+    panel = make_panel()
+    await refresh(panel, ORIGINAL, ORIGINAL)
+    await refresh(panel, SAME_FAMILY, SAME_FAMILY, complete=False)
+    await refresh(panel, None, SAME_FAMILY)
+    await refresh(panel, b"bad", ORIGINAL)
+    assert not enrollment_notices(hass)
+    await refresh(panel, SAME_FAMILY, ORIGINAL)
+    notice, = enrollment_notices(hass)
+    assert notice.translation_placeholders == {"zone": "1"}
+    assert notice.severity == ir.IssueSeverity.WARNING
+    assert notice.is_persistent and not notice.is_fixable
+    assert notice.data is None
+    ir.async_ignore_issue(hass, DOMAIN, notice.issue_id, True)
+    restored = make_panel(snapshot(panel))
+    await refresh(restored, SAME_FAMILY, ORIGINAL)
+    await refresh(restored, None, OTHER_FAMILY)
+    ignored, = enrollment_notices(hass)
+    assert ignored.dismissed_version is not None
+    await refresh(restored, EMPTY, ORIGINAL)
+    updated, = enrollment_notices(hass)
+    assert updated.issue_id == notice.issue_id
+    assert updated.dismissed_version is None
+
+
+async def test_notices_scoped_to_entry_and_zone(hass, make_panel):
+    first, second = make_panel(), make_panel()
+    second.entry_id = "other"
+    for panel in (first, second):
+        await refresh(panel, ORIGINAL, ORIGINAL)
+        await refresh(panel, OTHER_FAMILY, EMPTY)
+    assert len(enrollment_notices(hass)) == 4
+    await async_remove_entry(hass, SimpleNamespace(entry_id=first.entry_id))
+    remaining = enrollment_notices(hass)
+    assert len(remaining) == 2
+    assert all(issue.issue_id.startswith("other_") for issue in remaining)
+    await async_remove_entry(hass, SimpleNamespace(entry_id=second.entry_id))
+    assert not enrollment_notices(hass)
