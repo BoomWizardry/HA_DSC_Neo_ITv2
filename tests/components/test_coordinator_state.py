@@ -314,3 +314,24 @@ def test_debug_omits_undecoded_enrollment(hass, caplog, command):
     assert "private-error" not in caplog.text
     assert marker.hex(" ") not in caplog.text
     assert marker.decode() not in caplog.text
+
+
+@pytest.mark.parametrize("level", ["WARNING", "DEBUG"])
+@pytest.mark.parametrize("bundled", [False, True])
+def test_zone_alarm_log_omits_payload(hass, caplog, level, bundled):
+    coordinator = _coordinator(hass)
+    coordinator._active_conn = MagicMock()
+    caplog.set_level(level, logger="custom_components.dsc_neo_itv2.coordinator")
+    raw = bytes([2, 11, 23])
+    reply = messages.ModuleStatusZoneAlarmStatus(raw_body=raw)
+    msg = messages.MultipleMessagePacket((reply,)) if bundled else reply
+    command, body = messages.encode_message(msg)
+    coordinator._dispatch_event(
+        coordinator._active_conn, Notification(command, type(msg).__name__, body, msg),
+    )
+
+    assert coordinator.zones[11].is_alarm and coordinator.zones[23].is_alarm
+    assert "Zone alarm status (0x0840" in caplog.text
+    assert raw.hex(" ") not in caplog.text
+    assert raw.hex() not in caplog.text
+    assert repr(raw) not in caplog.text

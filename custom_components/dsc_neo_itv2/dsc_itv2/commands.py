@@ -246,6 +246,7 @@ METADATA_ONLY_COMMANDS = frozenset({
     Command.Connection_Device_Enrolment,
     Command.Connection_Encapsulated_Command_for_Multiple_Packets,
     Command.ModuleStatus_Command_Request,
+    Command.ModuleStatus_Zone_Alarm_Status,
     Command.Configuration_Access_Code_Wrapper,
     Command.Response_Access_Code,
     Command.Notification_Access_Code_Update,

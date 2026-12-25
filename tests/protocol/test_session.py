@@ -471,3 +471,19 @@ async def test_watchdog_interrupts_blocked_ack_write():
     writer.drain.assert_awaited_once()
     writer.transport.abort.assert_called_once()
     assert not conn.is_open
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+def test_zone_alarm_log_omits_payload(bundled, caplog):
+    codec, panel, _ = run_handshake()
+    caplog.set_level("DEBUG", logger=session.__name__)
+    raw = bytes([2, 11, 23])
+    reply = messages.ModuleStatusZoneAlarmStatus(raw_body=raw)
+    msg = messages.MultipleMessagePacket((reply,)) if bundled else reply
+    events = codec.feed(panel.frame(msg))
+    event = next(e for e in events if isinstance(e, Notification))
+    assert event.decoded == msg
+    assert event.command_name in caplog.text
+    assert raw.hex() not in caplog.text
+    assert raw.hex(" ") not in caplog.text
+    assert repr(raw) not in caplog.text

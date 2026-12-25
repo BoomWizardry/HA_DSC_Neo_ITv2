@@ -67,8 +67,10 @@ emits per-packet detail and will fill your log quickly on a busy panel. Turn it
 off once you have what you need.
 
 The packet logs omit the session ID and show only metadata for installer
-section replies, enrollment messages and bundled packets. Other messages
-can still include raw data and decoded values. Review logs before sharing.
+section replies, enrollment messages, zone alarm reports (`0x0840`) and
+bundled packets. Zone alarm warnings include the payload length only.
+Other messages can still include raw data and decoded values. Review logs
+before sharing.
 
 ## Diagnostics
 

@@ -3084,14 +3084,14 @@ class DscNeoCoordinator:
     def _handle_zone_alarm_status(self, msg: ModuleStatusZoneAlarmStatus) -> None:
         """ModuleStatus_Zone_Alarm_Status (0x0840): body format unverified.
 
-        Logged as a warning so a real alarm captures the payload. Upstream
-        #9 reads it as ``[count][zone]...``; that is applied to the zones'
+        Log only the size, even when unpacking a bundled notification.
+        Upstream #9 reads it as ``[count][zone]...``; that is applied to the zones'
         alarm flags only when the body has exactly that shape. Partition
         alarm state comes from _apply_alarm_memory / the status bit.
         """
         raw = bytes(getattr(msg, "raw_body", b"") or b"")
         (_LOGGER.warning if any(raw) else _LOGGER.debug)(
-            "Zone alarm status (0x0840, unverified format): %s", raw.hex(" "),
+            "Zone alarm status (0x0840, unverified format) bytes=%d", len(raw),
         )
         max_zone = self.max_zones or 255
         if not raw or raw[0] != len(raw) - 1 or not all(1 <= z <= max_zone for z in raw[1:]):
