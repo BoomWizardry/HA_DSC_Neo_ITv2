@@ -1,11 +1,14 @@
-"""Home Assistant zone state while a replacement session synchronizes."""
+"""Home Assistant state updates from panel session events."""
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from homeassistant.helpers.entity_platform import async_get_platforms
 import pytest
 
 from custom_components.dsc_neo_itv2 import coordinator as dsc
+from custom_components.dsc_neo_itv2.binary_sensor import DscNeoTroubleGroupEntity
+from custom_components.dsc_neo_itv2.const import DOMAIN
 from custom_components.dsc_neo_itv2.switch import DscNeoZoneBypassSwitch
 
 ZONE = "binary_sensor.dsc_neo_zone_001"
@@ -29,6 +32,7 @@ async def live_panel(hass, mock_config_entry, monkeypatch):
         coord._dispatch_event(connection(), dsc.Connected("first", 2, 5, 63))
         coord._update_zones(dsc.ModuleZoneStatus(1, 1, 1, b"\x81"))
 
+    monkeypatch.setattr(DscNeoTroubleGroupEntity, "_attr_entity_registry_enabled_default", True)
     monkeypatch.setattr(DscNeoZoneBypassSwitch, "_attr_entity_registry_enabled_default", True)
     monkeypatch.setattr(dsc.DscNeoCoordinator, "async_start", start)
     mock_config_entry.add_to_hass(hass)
@@ -71,3 +75,39 @@ async def test_partial_zone_reports_are_independent(hass, live_panel):
     await check(dsc.NotificationLifestyleZoneStatus(1, 0), "off", "on")
     await check(dsc.NotificationLifestyleZoneStatus(1, 1), "on", "on")
     await check(dsc.SingleZoneBypassStatus(1, 0), "on", "off")
+
+
+async def test_entities_use_dispatcher_without_polling(hass, live_panel):
+    entities = {
+        entity.unique_id: entity
+        for platform in async_get_platforms(hass, DOMAIN)
+        for entity in platform.entities.values()
+    }
+
+    def state(suffix):
+        entity = entities[f"{live_panel.entry_id}_{suffix}"]
+        return hass.states.get(entity.entity_id)
+
+    assert state("connection").state == "on"
+    assert state("trouble_any").state == "unknown"
+    assert state("trouble_group_02").state == "unknown"
+    live_panel._update_partition_status(dsc.ModulePartitionStatus(1, b"\x05\x00\x00"))
+    live_panel._update_system_trouble(dsc.ModuleStatusSystemTroubleStatusNew(group_bytes=(0, 1)))
+    await hass.async_block_till_done()
+    assert state("partition_1").state == "armed_away"
+    assert state("partition_1").attributes["open_zone_count"] == 1
+    assert state("trouble_any").state == state("trouble_group_02").state == "on"
+
+    live_panel._update_zones(dsc.ModuleZoneStatus(1, 1, 1, b"\x00"))
+    live_panel._update_system_trouble(dsc.ModuleStatusSystemTroubleStatusNew(group_bytes=(0,) * 12))
+    await hass.async_block_till_done()
+    assert state("partition_1").attributes["open_zone_count"] == 0
+    assert state("trouble_any").state == state("trouble_group_02").state == "off"
+
+    live_panel._dispatch_event(live_panel._active_conn, dsc.Closed("test"))
+    await hass.async_block_till_done()
+    assert state("connection").state == "off"
+    for suffix in ("partition_1", "trouble_any", "trouble_group_02", "zone_1", "zone_1_bypass"):
+        assert state(suffix).state == "unavailable"
+
+    assert not [entity.entity_id for entity in entities.values() if entity.should_poll]

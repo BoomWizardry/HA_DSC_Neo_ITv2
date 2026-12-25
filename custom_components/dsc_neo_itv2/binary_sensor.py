@@ -168,6 +168,7 @@ def _enrolled(coord: DscNeoCoordinator, number: int) -> bool:
 class _ZoneSensor(BinarySensorEntity):
     """Subscribe only to this zone and connection changes."""
 
+    _attr_should_poll = False
     _attr_has_entity_name = True
     _entry: ConfigEntry
     zone_number: int
@@ -192,7 +193,6 @@ class _ZoneSensor(BinarySensorEntity):
 class DscNeoZoneDiagnostic(_ZoneSensor):
     """Independent trouble flag on an enrolled wireless zone."""
 
-    _attr_should_poll = False
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(
@@ -317,6 +317,7 @@ class DscNeoZoneEntity(_ZoneSensor):
 class DscNeoConnectionSensor(BinarySensorEntity):
     """Connectivity indicator: on = panel is currently connected."""
 
+    _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -358,6 +359,7 @@ class DscNeoConnectionSensor(BinarySensorEntity):
 class _DscNeoTroubleBase(BinarySensorEntity):
     """Common plumbing for system-trouble binary_sensors."""
 
+    _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_entity_category = EntityCategory.DIAGNOSTIC

@@ -169,14 +169,15 @@ State it maintains:
 | `panel_firmware`, `panel_session_id`, `panel_datetime` | from handshake / notifications |
 | `max_zones`, `max_partitions`, `max_users` | panel capabilities |
 
-Dispatcher signals (each suffixed with the entry id):
+Entities update through dispatcher signals without periodic Home Assistant
+entity polling. The coordinator still runs the panel heartbeat and scheduled
+status reads. The sensor platform uses `DscNeoEntity` for subscriptions.
+Other platforms register their own listeners.
 
-`dsc_neo_itv2_zone_update`, `_partition_update`, `_connection_update`,
-`_new_zone`, `_trouble_update`.
-
-Entity platforms subscribe on `async_added_to_hass()` via the shared
-`DscNeoEntity` base and add newly discovered zones/partitions dynamically on
-`_connection_update`.
+Signals include the config entry ID. Zone and partition updates also include
+the relevant number. A zone change wakes both the individual zone and
+partition aggregates. A new session sends a connection update even when it
+replaces a live connection, so entities can discard stale readings immediately.
 
 ## Reconnect and failure handling
 

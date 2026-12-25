@@ -90,6 +90,7 @@ async def async_setup_entry(
 class DscNeoPartitionEntity(AlarmControlPanelEntity):
     """One HA alarm-control-panel entity per panel partition."""
 
+    _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_translation_key = "partition"
     _attr_supported_features = (
