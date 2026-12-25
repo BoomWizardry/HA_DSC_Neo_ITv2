@@ -1,7 +1,8 @@
-"""Alarm-specific evidence for the passive diagnostic recorder."""
+"""Alarm, recovery and read-only session evidence for the passive diagnostic recorder."""
 
 from __future__ import annotations
 
+from enum import StrEnum, auto
 from typing import TYPE_CHECKING, Any
 
 from .diagnostic_recorder import DiagnosticRecorder
@@ -13,10 +14,30 @@ if TYPE_CHECKING:
     from .coordinator import DscNeoCoordinator
 
 
+class TraceStep(StrEnum):
+    """Fixed labels only. Never pass request data or exception text."""
+
+    STALE_NOTIFICATION_IGNORED = auto()
+    DISARM_CHECK_QUEUED = auto()
+    RECOVERY_CANCEL_REQUESTED = auto()
+    RECOVERY_SKIPPED = auto()
+    RECOVERY_OFFLINE = auto()
+    RECOVERY_SENT = auto()
+    RECOVERY_FAILED = auto()
+    PROGRAMMING_BEGIN = auto()
+    ENTER_SENT = auto()
+    READ_BODY_RETURNED = auto()
+    EXIT_SENT = auto()
+    EXIT_OFFLINE = auto()
+    SESSION_CLEANUP = auto()
+    REQUEST_INTERRUPTED = auto()
+    REPLY_TIMEOUT = auto()
+
+
 class AlarmTrace(DiagnosticRecorder):
     """Observe alarm classification without retaining packets or identifiers."""
 
-    FORMAT = "dsc_neo_itv2.alarm-trace/1"
+    FORMAT = "dsc_neo_itv2.alarm-trace/2"
 
     def _zone(self, panel: DscNeoCoordinator, number: int) -> dict[str, Any]:
         definition = panel.zone_definitions.get(number)
@@ -42,6 +63,20 @@ class AlarmTrace(DiagnosticRecorder):
     ) -> dict[str, Any] | None:
         # Only these inputs may appear. No repr, raw packets, labels or user data.
         row: dict[str, Any] = {}
+        if isinstance(msg, TraceStep):
+            # Compact markers avoid duplicating unrelated alarm snapshots.
+            row["event"] = msg.value
+            if msg in (
+                TraceStep.SESSION_CLEANUP,
+                TraceStep.REQUEST_INTERRUPTED,
+                TraceStep.REPLY_TIMEOUT,
+            ):
+                row["waiters_pending"] = bool(panel._msg_waiters or panel._section_waiters)
+            if msg is TraceStep.SESSION_CLEANUP:
+                row["captures_released"] = (
+                    panel._section_capture is None and panel._response_capture is None
+                )
+            return row
         if msg is None:
             row["event"] = "initial" if initial else "connection"
             if panel.connection_state not in {"connected", "disconnected", "failed", "handshaking"}:

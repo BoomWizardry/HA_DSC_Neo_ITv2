@@ -26,7 +26,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 
-from .alarm_trace import AlarmTrace
+from .alarm_trace import AlarmTrace, TraceStep
 from .const import (
     COMMAND_OUTPUT_PGM_TYPES,
     CONF_USER_PIN,
@@ -674,6 +674,7 @@ class DscNeoCoordinator:
             self._section_capture = []
             self._response_capture = []
             try:
+                self.recorder.capture(self, TraceStep.PROGRAMMING_BEGIN)
                 conn = self._require_connected()
                 pause = CONFIG_SESSION_GAP - (time.monotonic() - self._last_config_exit)
                 if pause > 0:
@@ -685,18 +686,24 @@ class DscNeoCoordinator:
                     read_write=0,   # ReadOnlyMode: never writes
                 ))
                 try:
+                    self.recorder.capture(self, TraceStep.ENTER_SENT)
                     await asyncio.sleep(0.5)
                     yield conn, self._section_capture, self._response_capture
+                    self.recorder.capture(self, TraceStep.READ_BODY_RETURNED)
                 finally:
                     if conn.is_open:
                         await conn.send_message(ConfigurationExit(
                             command_sequence=0, partition=1,
                         ))
+                        self.recorder.capture(self, TraceStep.EXIT_SENT)
+                    else:
+                        self.recorder.capture(self, TraceStep.EXIT_OFFLINE)
                     self._last_config_exit = time.monotonic()
             finally:
                 self._last_session_codes = list(self._response_capture or [])
                 self._section_capture = None
                 self._response_capture = None
+                self.recorder.capture(self, TraceStep.SESSION_CLEANUP)
 
     async def _read_sections_session(
         self,
@@ -800,32 +807,43 @@ class DscNeoCoordinator:
         """Register before sending. Only a missing reply should return None."""
         future = asyncio.get_running_loop().create_future()
         self._msg_waiters[reply_type] = future
+        outcome = TraceStep.REQUEST_INTERRUPTED
         try:
             await conn.send_message(request)
             try:
-                return await asyncio.wait_for(future, timeout)
+                reply = await asyncio.wait_for(future, timeout)
             except TimeoutError:
+                outcome = TraceStep.REPLY_TIMEOUT
                 return None
+            outcome = None
+            return reply
         finally:
             if self._msg_waiters.get(reply_type) is future:
                 del self._msg_waiters[reply_type]
+            if outcome is not None:
+                self.recorder.capture(self, outcome)
 
     async def _control_read(self, conn: Any, control: asyncio.Future[SectionReadResponse],
                             timeout: float) -> None:
         """Require a reply to the installer session's control read."""
         address = (1, 1)
         self._section_waiters[address] = control
+        outcome = TraceStep.REQUEST_INTERRUPTED
         try:
             await conn.send_message(SectionRead(
                 command_sequence=0, section_address=address, count=1,
             ))
             try:
                 await asyncio.wait_for(control, timeout)
+                outcome = None
             except TimeoutError as err:
+                outcome = TraceStep.REPLY_TIMEOUT
                 raise RuntimeError("no_answer") from err
         finally:
             if self._section_waiters.get(address) is control:
                 del self._section_waiters[address]
+            if outcome is not None:
+                self.recorder.capture(self, outcome)
 
     async def async_read_config(
         self,
@@ -991,6 +1009,7 @@ class DscNeoCoordinator:
             if cleared is not None and time.monotonic() - cleared <= PRE_DISARM_MAP_WINDOW:
                 return
             self._disarm_checks.add(number)
+            self.recorder.capture(self, TraceStep.DISARM_CHECK_QUEUED)
         elif self._bypass_mismatch(number):
             self._bypass_checks.add(number)
         else:
@@ -1022,6 +1041,7 @@ class DscNeoCoordinator:
         disarms, self._disarm_checks = self._disarm_checks, set()
         self._zone_refresh_task = None
         if conn is None or conn is not self._active_conn or not conn.is_open:
+            self.recorder.capture(self, TraceStep.RECOVERY_OFFLINE)
             return
         pending = self._bypass_confirmation
         if not (
@@ -1030,6 +1050,7 @@ class DscNeoCoordinator:
             or disarms
             or any(self._bypass_mismatch(number) for number in checks)
         ):
+            self.recorder.capture(self, TraceStep.RECOVERY_SKIPPED)
             return
         max_zones = self.max_zones or 128
         self._timing("TX recovery read")
@@ -1045,7 +1066,10 @@ class DscNeoCoordinator:
                 ),
             )
         except Exception:  # pragma: no cover (best-effort)
+            self.recorder.capture(self, TraceStep.RECOVERY_FAILED)
             _LOGGER.debug("Zone status re-read failed", exc_info=True)
+        else:
+            self.recorder.capture(self, TraceStep.RECOVERY_SENT)
 
     async def async_command_output(
         self,
@@ -2310,7 +2334,8 @@ class DscNeoCoordinator:
             self._clear_arm_timers()
             # A sleeping refresh must not consume the next session's checks.
             if self._zone_refresh_task is not None:
-                self._zone_refresh_task.cancel()
+                if self._zone_refresh_task.cancel():
+                    self.recorder.capture(self, TraceStep.RECOVERY_CANCEL_REQUESTED)
                 self._zone_refresh_task = None
             self.discovery_ready.clear()
             self._active_conn = conn
@@ -2358,9 +2383,10 @@ class DscNeoCoordinator:
         # A previous socket can drain even after its replacement disconnects.
         # Handshake failures may arrive without an owner, notifications may not.
         if conn is not self._active_conn:
-            if isinstance(event, Notification) or (
-                self._active_conn is not None and self._active_conn.is_open
-            ):
+            if isinstance(event, Notification):
+                self.recorder.capture(self, TraceStep.STALE_NOTIFICATION_IGNORED)
+                return
+            if self._active_conn is not None and self._active_conn.is_open:
                 return
         if isinstance(event, Closed):
             self._update_connection_state(CONN_STATE_DISCONNECTED)

@@ -52,7 +52,13 @@ async def test_late_clear_after_replacement_disconnects(panel):
         yield dsc.Connected("C", 2, 5, 63)
         yield clear
 
+    panel.recorder.start(panel)
     await panel._handle_connection(connection(original))
+    panel.recorder.stop()
+    rows = panel.recorder.export()["events"]
+    panel.recorder.clear()
+    assert rows[-1]["event"] == "stale_notification_ignored"
+    assert set(rows[-1]) == {"event", "ms"}
     assert panel.connection_state == dsc.CONN_STATE_DISCONNECTED
     assert panel._active_conn is None
     assert panel.partitions[1].is_in_alarm
@@ -77,6 +83,7 @@ async def test_replacement_disarm_gets_its_own_recovery_read(panel, monkeypatch)
         panel._dispatch_event(conn, report(dsc.NotificationArmDisarm(1, 0, 0, 0)))
         return conn
 
+    panel.recorder.start(panel)
     old = connect_and_disarm("A")
     await asyncio.sleep(0)  # A's recovery task has started its delay.
     current = connect_and_disarm("B")
@@ -89,6 +96,12 @@ async def test_replacement_disarm_gets_its_own_recovery_read(panel, monkeypatch)
     assert isinstance(request.request, dsc.ModuleZoneStatus)
     assert request.command_sequence == 65
     assert not panel._disarm_checks
+    panel.recorder.stop()
+    rows = panel.recorder.export()["events"]
+    panel.recorder.clear()
+    assert [r["event"] for r in rows if r["event"].startswith(("disarm_", "recovery_"))] == [
+        "disarm_check_queued", "recovery_cancel_requested", "disarm_check_queued", "recovery_sent",
+    ]
 
 
 def alarm_list(*zones):

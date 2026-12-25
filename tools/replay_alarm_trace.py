@@ -6,6 +6,23 @@ from pathlib import Path
 import re
 
 EVENTS = {"initial", "connection", "partition", "zones", "memory", "disarm", "list"}
+STEPS = {
+    "stale_notification_ignored",
+    "disarm_check_queued",
+    "recovery_cancel_requested",
+    "recovery_skipped",
+    "recovery_offline",
+    "recovery_sent",
+    "recovery_failed",
+    "programming_begin",
+    "enter_sent",
+    "read_body_returned",
+    "exit_sent",
+    "exit_offline",
+    "session_cleanup",
+    "request_interrupted",
+    "reply_timeout",
+}
 REASONS = {"stopped", "timeout", "error", "limit"}
 
 
@@ -27,7 +44,8 @@ def kind(alarm, fire, burglary):
 
 def replay(trace):
     """Compare recorded decisions with the evidence available after each update."""
-    require(trace["format"] == "dsc_neo_itv2.alarm-trace/1")
+    version = trace["format"]
+    require(version in {"dsc_neo_itv2.alarm-trace/1", "dsc_neo_itv2.alarm-trace/2"})
     require(trace["reason"] in REASONS)
     rows = trace["events"]
     require(isinstance(rows, list) and len(rows) <= 256)
@@ -38,6 +56,17 @@ def replay(trace):
         ms, event = row["ms"], row["event"]
         require(type(ms) is int and previous <= ms <= 300000)
         previous = ms
+        if event in STEPS:
+            require(index > 0 and version == "dsc_neo_itv2.alarm-trace/2")
+            line = f"+{ms:6d} ms  {event}"
+            if event in {"session_cleanup", "request_interrupted", "reply_timeout"}:
+                require(type(row["waiters_pending"]) is bool)
+                line += f" waiters_pending={row['waiters_pending']}"
+            if event == "session_cleanup":
+                require(type(row["captures_released"]) is bool)
+                line += f" captures_released={row['captures_released']}"
+            lines.append(line)
+            continue
         require(event in EVENTS and (event == "initial") == (index == 0))
         evidence = {}
         require(isinstance(row["active_zones"], list))
@@ -49,7 +78,11 @@ def replay(trace):
             for member in zone["members"]:
                 evidence.setdefault(alias(member, "p"), set()).add(category)
         require(isinstance(row["partitions"], dict))
-        lines.append(f"+{ms:6d} ms  {event}")
+        line = f"+{ms:6d} ms  {event}"
+        if event in {"initial", "connection"}:
+            require(row["connection"] in {"connected", "disconnected", "handshaking", "failed"})
+            line += f" {row['connection']}"
+        lines.append(line)
         for pid, state in row["partitions"].items():
             name = names.setdefault(alias(pid, "p"), f"P{len(names) + 1}")
             require(state["alarm_bit"] is None or type(state["alarm_bit"]) is bool)

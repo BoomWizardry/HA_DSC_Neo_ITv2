@@ -1230,8 +1230,8 @@ class DscNeoPanel extends HTMLElement {
         <p style="margin:0;line-height:1.5" class="muted">Reads installer settings from the panel and shows them like the keypad's installer menu. The panel must be disarmed. Nothing is written to the panel.</p>
         ${choice}
         <section style="border-block:1px solid var(--divider-color);padding:12px 0">
-          <strong>Alarm trace</strong>
-          <p class="muted">Passive recording works even while armed. No installer code needed.
+          <strong>Diagnostic trace</strong>
+          <p class="muted">Records alarm updates, recovery reads and maintenance steps. Recording works even while armed and needs no installer code.
           Stops after 5 minutes or when full. Cleared 15 minutes after stopping.
           Keep downloaded files private.</p>
           <div id="alarmTrace" aria-live="polite"></div>

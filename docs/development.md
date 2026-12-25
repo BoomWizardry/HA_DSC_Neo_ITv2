@@ -163,7 +163,7 @@ panel firmware we've never seen must not be able to kill the session.
 
 The coordinator uses one opt-in `DiagnosticRecorder` per entry. The current
 implementation, `AlarmTrace`, defines the versioned export format and selects
-the fields needed for [alarm analysis](troubleshooting.md#capture-an-alarm-timeline).
+the fields needed for [diagnostic analysis](troubleshooting.md#capture-a-diagnostic-timeline).
 The shared recorder handles timing, aliases, limits and disposal.
 
 For a new investigation, define the question and the minimum evidence first.

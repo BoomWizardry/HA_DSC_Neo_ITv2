@@ -327,6 +327,7 @@ async def test_interrupted_send_releases_waiter(coordinator, phase, error):
         await send(message)
 
     connection.send_message.side_effect = interrupt
+    coord.recorder.start(coord)
     with pytest.raises(error, match="send interrupted"):
         if phase == "status":
             await coord.async_status_requests(requests)
@@ -336,8 +337,16 @@ async def test_interrupted_send_releases_waiter(coordinator, phase, error):
     assert not coord._section_waiters
     assert not coord._msg_waiters
     assert not coord._bypass_lock.locked()
+    coord.recorder.stop()
+    rows = coord.recorder.export()["events"]
+    coord.recorder.clear()
+    interrupted = next(r for r in rows if r["event"] == "request_interrupted")
+    assert interrupted["waiters_pending"] is False
+    assert "send interrupted" not in str(rows)
     if phase != "status":
         assert isinstance(_sent(connection)[-1], ConfigurationExit)
+        assert rows[-1]["event"] == "session_cleanup"
+        assert rows[-1]["captures_released"]
 
 
 async def test_status_timeout_preserves_replacement_waiter(coordinator):
@@ -352,9 +361,14 @@ async def test_status_timeout_preserves_replacement_waiter(coordinator):
         coord._msg_waiters[reply_type] = replacement
 
     connection.send_message.side_effect = replace_waiter
+    coord.recorder.start(coord)
     assert await coord.async_status_requests(requests, timeout=0) == [None]
     assert coord._msg_waiters.get(reply_type) is replacement
     assert not replacement.done()
+    coord.recorder.stop()
+    last = coord.recorder.export()["events"][-1]
+    coord.recorder.clear()
+    assert last["event"] == "reply_timeout" and last["waiters_pending"]
 
 
 async def test_config_requests_match_replies_by_type(coordinator):
@@ -554,3 +568,25 @@ async def test_zero_and_timeout_remain_distinct(coordinator):
     data = await coord.async_read_sections("5555", reads, timeout=0.05)
     assert data == [b"\x00", None]
     assert not coord._section_waiters
+
+
+async def test_trace_tracks_consecutive_programming_sessions(coordinator):
+    coord, connection = coordinator
+    coord.recorder.start(coord)
+    try:
+        for _ in range(2):
+            await coord.async_read_sections("5555", [((1, 6), 1)], timeout=0.2)
+        coord.recorder.stop()
+        rows = coord.recorder.export()["events"][1:]
+        assert [row["event"] for row in rows] == [
+            "programming_begin", "enter_sent", "read_body_returned", "exit_sent", "session_cleanup",
+        ] * 2
+        for row in rows:
+            expected = {"event", "ms"}
+            if row["event"] == "session_cleanup":
+                expected.update({"captures_released", "waiters_pending"})
+                assert row["captures_released"] and not row["waiters_pending"]
+            assert set(row) == expected
+        assert len(_sent(connection)) == 8
+    finally:
+        coord.recorder.clear()

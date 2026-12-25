@@ -214,10 +214,10 @@ before showing OK. An active fire-zone alarm flag blocks OK while the
 partition alarm classification is pending. Without zone definitions the
 integration cannot identify fire zones. Check the panel for confirmation.
 
-## Capture an alarm timeline
+## Capture a diagnostic timeline
 
 An administrator can open **DSC Panel**, select the panel and choose **Start
-recording** under **Alarm trace**. Leave the installer code blank. Recording
+recording** under **Diagnostic trace**. Leave the installer code blank to start recording. Recording
 observes updates already arriving at Home Assistant and sends no panel commands.
 The DSC Panel page must be enabled. Recording continues if you leave the page.
 
@@ -232,6 +232,21 @@ categories and their partition memberships under fresh random aliases. It omits
 codes, labels, user IDs, addresses, real zone and partition numbers and raw
 packets. Activity patterns and relationships can still be sensitive. Keep files
 private and outside the checkout.
+
+For maintenance checks, start recording before an authorised read-only session.
+Return to the landing page after ending the session to stop and download.
+The trace includes recovery and programming steps without request contents,
+session identifiers, responses or error text. It can show a discarded stale
+notification, cancellation of a delayed refresh, or a recovery send. A send
+records local transmission only. Confirm actual panel state separately.
+
+The reader accepts both the original alarm format and the extended format.
+`read_body_returned` means the read routine returned, even if some answers were
+missing. `session_cleanup` reports whether local captures were released.
+`waiters_pending` covers all registered reply handlers, including legitimate
+replacements. A pending handler alone does not establish a leak. Interruptions
+and timeouts are marked for status, configuration and installer control requests.
+Individual section reads are omitted to avoid filling the buffer.
 
 From the repository root, run the offline comparison with Python 3.
 

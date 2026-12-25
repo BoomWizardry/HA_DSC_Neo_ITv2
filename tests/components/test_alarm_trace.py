@@ -196,3 +196,46 @@ async def test_recorder_supports_an_independent_format(device):
         assert device.recorder.status()["state"] == "idle"
     finally:
         recorder.clear()
+
+
+async def test_replay_versions_and_marker_allowlist(device):
+    from custom_components.dsc_neo_itv2.alarm_trace import TraceStep
+    from tools.replay_alarm_trace import STEPS
+
+    assert {mark.value for mark in TraceStep} == STEPS
+    recorder = device.recorder
+    recorder.start(device)
+    recorder.capture(device, "private text")
+    for mark in TraceStep:
+        recorder.capture(device, mark)
+    recorder.stop()
+    trace = recorder.export()
+    assert len(trace["events"]) == len(STEPS) + 1
+    assert trace["format"] == "dsc_neo_itv2.alarm-trace/2"
+    assert any("captures_released=True" in line for line in replay(trace))
+    trace["format"] = "dsc_neo_itv2.alarm-trace/1"
+    with pytest.raises(ValueError):
+        replay(trace)
+    trace["events"] = trace["events"][:1]
+    assert "initial disconnected" in replay(trace)[0]
+
+
+@pytest.mark.parametrize("fails", [True, False])
+async def test_disarm_refresh_trace(device, monkeypatch, fails):
+    monkeypatch.setattr(dsc, "ZONE_REFRESH_DELAY", 0)
+    conn = Mock(is_open=True, send_message=AsyncMock())
+    if fails:
+        conn.send_message.side_effect = ConnectionError("private reason")
+    device._active_conn = conn
+    device.recorder.start(device)
+    device._check_partition_bypass(1, disarmed=True)
+    await device._zone_refresh_task
+    device.recorder.stop()
+    rows = device.recorder.export()["events"]
+    assert [row["event"] for row in rows] == [
+        "initial",
+        "disarm_check_queued",
+        "recovery_failed" if fails else "recovery_sent",
+    ]
+    assert "private" not in json.dumps(rows)
+    conn.send_message.assert_awaited_once()
