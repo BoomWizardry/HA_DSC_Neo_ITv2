@@ -8,6 +8,7 @@ import pytest
 
 from custom_components.dsc_neo_itv2 import alarm_control_panel as alarms
 from custom_components.dsc_neo_itv2 import binary_sensor as sensors
+from custom_components.dsc_neo_itv2 import button as buttons
 from custom_components.dsc_neo_itv2 import coordinator as dsc
 from custom_components.dsc_neo_itv2 import sensor as counts
 from custom_components.dsc_neo_itv2.diagnostics import async_get_config_entry_diagnostics
@@ -46,6 +47,8 @@ async def test_initial_wireless_discovery(panel, cached, forced, expected):
     else:
         read.assert_not_awaited()
     assert not panel._force_reload_config
+    if not forced:
+        assert panel.reload_status == "idle"
 
 
 @pytest.mark.parametrize("late", [True, False])
@@ -244,14 +247,20 @@ async def test_manual_refresh_preserves_map_until_complete(panel, failure):
     panel._active_conn = conn
     with (
         patch.object(dsc.asyncio, "sleep"),
-        patch.object(panel, "_save_cache_now") as save,
+        patch.object(panel, "_save_cache_now", return_value=True) as save,
+        patch.object(dsc, "refresh_child"),
         patch.object(panel, "async_prune_stale_entities") as prune,
     ):
         if failure == "cancel":
             with pytest.raises(asyncio.CancelledError):
-                await panel._reload_pull(conn)
+                await panel._reload_pull(conn, panel._reload_id)
         else:
-            await panel._reload_pull(conn)
+            await panel._reload_pull(conn, panel._reload_id)
+        expected_error = {
+            "disconnect": "disconnected", "cancel": "cancelled", "success": None,
+        }.get(failure, "incomplete_configuration")
+        assert panel.reload_status == ("completed" if failure == "success" else "failed")
+        assert panel.reload_error == expected_error
         assert panel._pending_config is None
         assert len(exits) == int(conn.is_open)
         assert panel.has_panel_config
@@ -914,7 +923,7 @@ async def test_zone_options_after_full_refresh(panel, definition, attributes, re
         patch.object(dsc, "refresh_child"),
         patch.object(panel, "_read_wireless_prefixes", return_value={}),
     ):
-        await panel._reload_pull(conn)
+        await panel._reload_pull(conn, panel._reload_id)
     panel._store.async_save.assert_awaited_once()
     assert _zone_options(panel, 1) == expected
     deliver((2, 1), b"\x0b\x0c")
@@ -986,3 +995,78 @@ async def test_only_full_config_advances_fetch_time(panel, discovery):
             await panel._save_label_cache_after_delay()
         clock.assert_called_once()
         assert save.await_args.args[0].fetched_at == fetched
+
+
+async def test_reload_button_queued_until_capabilities(panel):
+    button = buttons.DscNeoReloadConfigButton(panel, SimpleNamespace(entry_id="test"))
+    assert button.extra_state_attributes["reload_status"] == "idle"
+    assert not await panel.async_reload_panel_config()
+    assert not panel._force_reload_config
+    assert panel.reload_status == "idle"
+    panel.installer_code = "1234"
+    panel.has_panel_config = True
+    await button.async_press()
+    assert button.extra_state_attributes["reload_status"] == "queued"
+    assert not panel._tasks
+    conn = panel._active_conn = SimpleNamespace(is_open=True, send_message=AsyncMock())
+    with patch.object(dsc.asyncio, "sleep"), patch.object(panel, "_read_panel_config", return_value=None) as read:
+        await panel._initial_state_pull(conn)
+        read.assert_not_awaited()
+        assert panel.reload_status == "queued"
+        panel.max_zones = panel.max_partitions = 1
+        await panel._initial_state_pull(conn)
+        read.assert_awaited_once()
+        assert button.extra_state_attributes["reload_status"] == "completed"
+        assert button.extra_state_attributes["reload_error"] is None
+        assert not panel._force_reload_config
+
+
+async def test_reload_tracks_latest_request(panel):
+    panel.hass.async_create_background_task = asyncio.create_task
+    panel.installer_code = "1234"
+    panel.max_zones = panel.max_partitions = 1
+    panel._active_conn = SimpleNamespace(is_open=True, peer_addr=("localhost", 0))
+    with patch.object(panel, "_read_panel_config", side_effect=RuntimeError("private detail")):
+        assert await panel.async_reload_panel_config()
+        await asyncio.gather(*panel._tasks)
+    assert (panel.reload_status, panel.reload_error) == ("failed", "read_failed")
+    with patch.object(panel, "_read_panel_config", return_value=None):
+        assert await panel.async_reload_panel_config()
+        assert (panel.reload_status, panel.reload_error) == ("running", None)
+        panel._active_conn = None
+        assert await panel.async_reload_panel_config()
+        await asyncio.gather(*panel._tasks)
+    assert panel.reload_status == "queued"
+    assert panel._force_reload_config
+
+
+async def test_reload_button_publishes_cache_failure(hass):
+    with patch.object(dsc, "PanelConfigStore"):
+        panel = dsc.DscNeoCoordinator(hass, "test", Mock(), "127.0.0.1", 0)
+    panel.max_zones = panel.max_partitions = 1
+    panel.installer_code = "1234"
+    panel.partition_enabled = {1: True}
+    panel._active_conn = SimpleNamespace(is_open=True, peer_addr=("localhost", 0), send_message=AsyncMock())
+    panel._store.async_save = AsyncMock(side_effect=OSError("private detail"))
+    button = buttons.DscNeoReloadConfigButton(panel, SimpleNamespace(entry_id="test"))
+    button.hass = hass
+    updates = []
+
+    @dsc.callback
+    def capture():
+        attrs = button.extra_state_attributes
+        updates.append((attrs["reload_status"], attrs["reload_error"]))
+
+    with (
+        patch.object(button, "async_write_ha_state", capture),
+        patch.object(dsc.asyncio, "sleep"),
+        patch.object(panel, "_request_panel_sections"),
+        patch.object(panel, "_commit_panel_sections", return_value=True),
+        patch.object(panel, "async_prune_stale_entities"),
+    ):
+        await button.async_added_to_hass()
+        await button.async_press()
+        await asyncio.gather(*panel._tasks)
+        button._call_on_remove_callbacks()
+    assert updates[0] == ("running", None)
+    assert updates[-1] == ("failed", "cache_save_failed")

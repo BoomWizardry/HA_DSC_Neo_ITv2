@@ -108,12 +108,13 @@ activate_fap:
 reload_panel_config:
   name: Reload panel config
   description: >
-    Re-read installer-mode-only data (zone definitions, partition
+    Request a background refresh of installer-mode-only data (zone definitions, partition
     enables, labels) from the panel and update the HA cache. Briefly
     enters installer programming mode on the panel. The keypad will
     show "Installer Programming" for a few seconds. Use after you've
     changed zone or partition programming on the keypad so HA can
-    learn about the change without re-installing the integration.
+    learn about the change without re-installing the integration. Offline requests
+    wait for reconnection. Check reload_status on the Reload panel config button.
   fields:
     entry_id:
       name: Config entry

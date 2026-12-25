@@ -32,6 +32,7 @@ from .const import (
     CONN_STATE_CONNECTED,
     PGM_TYPE_NAMES,
     SIGNAL_CONNECTION_UPDATE,
+    SIGNAL_RELOAD_UPDATE,
 )
 from .coordinator import DscNeoCoordinator
 from .devices import partition_device
@@ -124,6 +125,8 @@ class DscNeoReloadConfigButton(ButtonEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
+            "reload_status": self._coordinator.reload_status,
+            "reload_error": self._coordinator.reload_error,
             "last_fetched_at": self._coordinator.panel_config_fetched_at,
             "enabled_zones": sum(
                 1 for d in self._coordinator.zone_definitions.values() if d != 0
@@ -132,6 +135,14 @@ class DscNeoReloadConfigButton(ButtonEntity):
                 1 for e in self._coordinator.partition_enabled.values() if e
             ),
         }
+
+    async def async_added_to_hass(self) -> None:
+        for signal in (SIGNAL_RELOAD_UPDATE, SIGNAL_CONNECTION_UPDATE):
+            self.async_on_remove(
+                async_dispatcher_connect(
+                    self.hass, f"{signal}_{self._entry.entry_id}", self.async_write_ha_state,
+                )
+            )
 
     async def async_press(self) -> None:
         ok = await self._coordinator.async_reload_panel_config()

@@ -118,6 +118,21 @@ The panel's packed date/time format only encodes years 2000-2063.
 Re-read installer-only programming (zone definitions, partition enables, labels,
 PGM types) and refresh the cache.
 
+The action returns when the request is accepted. Check the **Reload panel config**
+button in Developer Tools → States for the latest manual request from either
+the button or the action. Its `reload_status` starts at `idle` each time the
+integration loads. Automatic discovery leaves it alone.
+
+- `queued` waits for a connection and panel capabilities. A pending request
+  can run on reconnect, but does not survive reloading the integration.
+- `running` means the background read has been scheduled or is in progress.
+- `completed` means the required configuration was read and cached. Optional
+  data may still be missing.
+- `failed` sets `reload_error` to `disconnected`, `incomplete_configuration`,
+  `cancelled`, `missing_installer_code`, `read_failed` or `cache_save_failed`.
+  A failed cache save can leave fresh data in memory only. The next accepted
+  request clears the error.
+
 A full refresh replaces optional zone attributes and event reporting settings
 with the bytes received during that refresh. Missing bytes remain unknown,
 even when the zone type is unchanged. A reported zero is a known value.

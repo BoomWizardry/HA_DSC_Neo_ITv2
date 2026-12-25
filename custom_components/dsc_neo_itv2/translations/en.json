@@ -163,7 +163,7 @@
     },
     "reload_panel_config": {
       "name": "Reload panel config",
-      "description": "Re-read installer-mode-only data (zone definitions, partition enables, labels) from the panel and update the cache. Briefly enters installer programming mode on the panel.",
+      "description": "Request a background refresh using installer programming mode. Offline requests wait for reconnection. Check reload_status on the Reload panel config button for the result.",
       "fields": {
         "entry_id": {
           "name": "Config entry",

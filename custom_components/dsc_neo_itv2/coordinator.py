@@ -48,6 +48,7 @@ from .const import (
     SIGNAL_CONNECTION_UPDATE,
     SIGNAL_NEW_ZONE,
     SIGNAL_PARTITION_UPDATE,
+    SIGNAL_RELOAD_UPDATE,
     SIGNAL_TROUBLE_UPDATE,
     SIGNAL_ZONE_UPDATE,
     SIGNAL_ZONES_CHANGED,
@@ -391,6 +392,9 @@ class DscNeoCoordinator:
         # Set to True by async_reload_panel_config() to force the next
         # _initial_state_pull to re-enter installer mode even if cached.
         self._force_reload_config: bool = False
+        self._reload_id = 0
+        self.reload_status = "idle"
+        self.reload_error: str | None = None
 
         # Reconnect-storm dampening: log a summary instead of N warnings
         # if the panel keeps reconnecting and failing within a short
@@ -1169,54 +1173,48 @@ class DscNeoCoordinator:
             self.hass, f"{SIGNAL_CONNECTION_UPDATE}_{self.entry_id}",
         )
 
+    def _set_reload_status(self, status: str, error: str | None = None) -> None:
+        self.reload_status = status
+        self.reload_error = error
+        async_dispatcher_send(self.hass, f"{SIGNAL_RELOAD_UPDATE}_{self.entry_id}")
+
     async def async_reload_panel_config(self) -> bool:
-        """Force a fresh installer-mode read on the next initial-pull.
-
-        Wired to the "Reload Panel Config" button entity. Triggers an
-        immediate pull if the panel is currently connected; otherwise
-        the next reconnect will pick up the flag.
-
-        Returns True if a fresh read was started, False if it can't
-        run right now (no installer code, not connected).
-        """
+        """Accept a background or queued read. Reject only if no code is configured."""
         if not self.installer_code:
-            _LOGGER.warning(
-                "Reload-panel-config requested but no installer code configured",
-            )
+            _LOGGER.warning("Reload-panel-config requested but no installer code configured")
             return False
-        self._force_reload_config = True
+        self._reload_id += 1
         conn = self._active_conn
-        if conn is None or not conn.is_open:
-            _LOGGER.info(
-                "Reload-panel-config queued; will run on next panel connection",
-            )
-            return True
-        # Run a pull right now in a background task.
-        self._spawn(
-            self._reload_pull(conn),
-            name=f"dsc-reload-{conn.peer_addr[0]}",
+        self._force_reload_config = not (
+            conn and conn.is_open and self.max_zones and self.max_partitions
         )
+        if self._force_reload_config:
+            self._set_reload_status("queued")
+            if conn is None or not conn.is_open:
+                _LOGGER.info("Reload-panel-config queued; will run on next panel connection")
+                return True
+            pull = self._initial_state_pull(conn)
+        else:
+            self._set_reload_status("running")
+            pull = self._reload_pull(conn, self._reload_id)
+        self._spawn(pull, name=f"dsc-reload-{conn.peer_addr[0]}")
         return True
 
-    async def _reload_pull(self, conn: ITv2Connection) -> None:
-        """One-shot installer-mode re-read triggered by the reload button."""
+    async def _reload_pull(self, conn: ITv2Connection, request_id: int) -> None:
+        """Report only the most recent request, even if an older read finishes later."""
         try:
-            if not (self.max_zones and self.max_partitions):
-                _LOGGER.warning("Manual reload needs panel capabilities, requesting them first")
-                await self._initial_state_pull(conn)
-                return
-            _LOGGER.info("Manual reload: reading panel configuration")
-            self._force_reload_config = False
-            await self._read_panel_config(
-                conn,
-                self.max_zones,
-                self.max_partitions,
-                read_wireless=True,
+            error = await self._read_panel_config(
+                conn, self.max_zones, self.max_partitions, read_wireless=True,
             )
         except asyncio.CancelledError:
+            if request_id == self._reload_id:
+                self._set_reload_status("failed", "cancelled")
             raise
-        except Exception:  # pragma: no cover (best-effort)
+        except Exception:
             _LOGGER.exception("Manual reload failed")
+            error = "read_failed"
+        if request_id == self._reload_id:
+            self._set_reload_status("failed" if error else "completed", error)
 
     # ---- helpers ----
 
@@ -1732,13 +1730,17 @@ class DscNeoCoordinator:
                 and (not self.has_panel_config or self._force_reload_config)
             )
             if should_read_config and self.max_zones and self.max_partitions:
-                self._force_reload_config = False
-                try:
-                    await self._read_panel_config(
-                        conn, max_zones, max_partitions, read_wireless=True,
-                    )
-                except Exception:  # pragma: no cover (best-effort)
-                    _LOGGER.exception("Installer-mode config read failed")
+                if self._force_reload_config:
+                    self._force_reload_config = False
+                    self._set_reload_status("running")
+                    await self._reload_pull(conn, self._reload_id)
+                else:
+                    try:
+                        await self._read_panel_config(
+                            conn, max_zones, max_partitions, read_wireless=True,
+                        )
+                    except Exception:  # pragma: no cover (best-effort)
+                        _LOGGER.exception("Installer-mode config read failed")
             elif self.has_panel_config:
                 _LOGGER.info(
                     "Using cached panel config (fetched %s); skipping installer-mode read",
@@ -1866,8 +1868,8 @@ class DscNeoCoordinator:
     async def _read_panel_config(
         self, conn: ITv2Connection, max_zones: int, max_partitions: int,
         *, read_wireless: bool = False,
-    ) -> None:
-        """Read installer-mode-only data and cache it.
+    ) -> str | None:
+        """Read and cache installer data. Return a safe error code on failure.
 
         Reads:
           * [001][zone]: zone type byte (0 = NullZone)
@@ -1882,11 +1884,11 @@ class DscNeoCoordinator:
         Requires :attr:`installer_code`.
         """
         if not self.installer_code:
-            return
+            return "missing_installer_code"
 
         async with self._bypass_lock:
             if self._active_conn is not conn or not conn.is_open:
-                return
+                return "disconnected"
             replies: dict[tuple[int, int], SectionReadResponse | None] = {}
             prefixes: dict[int, str] = {}
             self._pending_config = replies
@@ -1915,14 +1917,15 @@ class DscNeoCoordinator:
 
             if self._active_conn is not conn or not conn.is_open:
                 _LOGGER.warning("Panel disconnected during config read, discarding partial data")
-                return
+                return "disconnected"
             if self._commit_panel_sections(replies, max_zones, max_partitions):
                 # A missing optional reply leaves that zone unidentified. Never
                 # carry a previous device over to a potentially reassigned slot.
                 self.wireless_prefixes = {
                     z: prefix for z, prefix in prefixes.items() if self.zone_definitions.get(z)
                 }
-                await self._publish_panel_config()
+                return await self._publish_panel_config()
+            return "incomplete_configuration"
 
     async def _read_wireless_prefixes(
         self, conn: ITv2Connection, zones: list[int], *, timeout: float = 2.0,
@@ -2121,7 +2124,7 @@ class DscNeoCoordinator:
         self.assignment_encoding = "lsb-first-v1"
         return True
 
-    async def _publish_panel_config(self) -> None:
+    async def _publish_panel_config(self) -> str | None:
         n_enabled_zones = sum(1 for d in self.zone_definitions.values() if d != 0)
         n_enabled_parts = sum(1 for e in self.partition_enabled.values() if e)
         if n_enabled_zones > 0 or n_enabled_parts > 0:
@@ -2131,7 +2134,7 @@ class DscNeoCoordinator:
                 n_enabled_zones, n_enabled_parts,
             )
             # Only a validated full read establishes the configuration fetch time.
-            await self._save_cache_now(refresh_timestamp=True)
+            saved = await self._save_cache_now(refresh_timestamp=True)
             # Drop entities for any zone/partition that was previously enabled
             # but is now disabled in the freshly-read panel config.
             self.async_prune_stale_entities()
@@ -2156,11 +2159,13 @@ class DscNeoCoordinator:
                     self.hass,
                     f"{SIGNAL_PARTITION_UPDATE}_{self.entry_id}_{partition_no}",
                 )
+            return None if saved else "cache_save_failed"
         else:
             _LOGGER.warning(
                 "Panel config read returned no data: installer code may be wrong, "
                 "or panel didn't accept ConfigurationEnter. Falling back to all-zones mode.",
             )
+            return "incomplete_configuration"
 
     @callback
     def _apply_cached_config(self, cached: CachedPanelConfig) -> None:
@@ -2290,7 +2295,7 @@ class DscNeoCoordinator:
             _LOGGER.info("Pruned %d stale entity registry entries", removed)
         return removed
 
-    async def _save_cache_now(self, *, refresh_timestamp: bool = False) -> None:
+    async def _save_cache_now(self, *, refresh_timestamp: bool = False) -> bool:
         """Persist a snapshot without dating older programming as newly fetched."""
         cached = CachedPanelConfig(
             fetched_at=self.panel_config_fetched_at,
@@ -2329,12 +2334,14 @@ class DscNeoCoordinator:
             self.panel_config_fetched_at = cached.fetched_at
         if self.discovering:
             # async_adopt persists this fetch time under the permanent entry.
-            return
+            return True
         try:
             await self._store.async_save(cached)
             _LOGGER.debug("Panel config cache saved")
+            return True
         except Exception:  # pragma: no cover (best-effort)
             _LOGGER.exception("Failed to save panel config cache")
+            return False
 
     # ---- accept / connection event loop ----
 
