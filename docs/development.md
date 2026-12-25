@@ -45,7 +45,7 @@ The protocol CI job installs no Home Assistant at all and runs
 ## Setup
 
 ```bash
-git clone https://github.com/LawPaul/HA_DSC_Neo_ITv2
+git clone https://github.com/BoomWizardry/HA_DSC_Neo_ITv2.git
 cd HA_DSC_Neo_ITv2
 ```
 
@@ -198,6 +198,15 @@ and offline reader aligned with the format. Test with synthetic data, including
 privacy checks. Once the question is resolved, review temporary fields and
 capture calls for removal and keep regression tests for the behaviour.
 
+## Design references
+
+The [panel maintenance design](e7-panel-maintenance.md) and original catalog
+notes document assumptions and open questions. Check the current implementation
+before using a proposed setting. The notes cover [communications](catalog-notes/comms.md),
+[keypads and wireless devices](catalog-notes/keypads-wireless.md),
+[partitions](catalog-notes/partitions.md), [outputs](catalog-notes/pgm.md)
+and [system settings](catalog-notes/system.md).
+
 ## Releasing
 
 1. Bump `version` in `custom_components/dsc_neo_itv2/manifest.json`.
@@ -208,7 +217,9 @@ capture calls for removal and keep regression tests for the behaviour.
 
 ## Contributing
 
-Issues and pull requests: <https://github.com/LawPaul/HA_DSC_Neo_ITv2>
+For this fork, [report issues](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/issues)
+and [submit pull requests](https://github.com/BoomWizardry/HA_DSC_Neo_ITv2/pulls)
+to BoomWizardry. See the [original projects and credits](../README.md#attribution-and-licence).
 
 Please run `pytest` and `ruff check .` before opening a PR, and **never include
 real Integration IDs, access keys, PINs or unredacted captures** in code,

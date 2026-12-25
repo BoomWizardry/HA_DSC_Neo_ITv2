@@ -24,10 +24,9 @@
 ## Panel-config reads
 
 - Reading zone definitions, partition assignment and PGM types requires
-  briefly entering installer programming mode. Keypads display "Installer
-  Programming" for a few seconds, and some configurations suspend reporting
-  during that window. This is why it only runs on demand and on first setup,
-  never on a schedule.
+  installer programming. A short read may leave no visible keypad indication.
+  See [when configuration reads occur](configuration.md#stored-panel-configuration)
+  before requesting a refresh.
 - Without cached configuration or an installer code, zones use `opening` and
   the integration cannot hide disabled zones.
 - PGM probing stops at PGM 32 (`MAX_PGM_TO_PROBE`). The protocol maximum is 164,

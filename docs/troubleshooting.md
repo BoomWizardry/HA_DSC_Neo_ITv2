@@ -35,7 +35,8 @@ enable the optional `sensor.<panel>_connection_state` diagnostic.
 | Bypass switch missing or unavailable | 24-hour or keyswitch zone, or bypass disabled | Check the zone type and attribute 4 in [002]. Use **Reload panel config** after programming changes. |
 | Command-output button missing | Installer-code discovery found no matching PGM | Program the PGM in `[009]`, then reload panel config |
 | Command output does nothing | PGM programmed but not wired, or wrong partition | Check `[009][N]` type and `[007][N]` partition |
-| Keypads show "Installer Programming" briefly | A panel-config read is running | Expected. Only happens on demand or first setup |
+| **Reload panel config** is unavailable | No installer code is stored | Check [configuration without a stored code](configuration.md#without-an-installer-code). |
+| Unsure whether a manual refresh finished | The keypad may stay quiet | Check [reload status and errors](services.md#dsc_neo_itv2reload_panel_config) in Developer Tools → States. |
 | Panel time drifts | Neo panels drift | Automate `dsc_neo_itv2.set_date_time` nightly |
 | Entities orphaned after re-programming | Stale registry entries | Reload panel config. Pruning runs automatically afterwards |
 

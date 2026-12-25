@@ -30,11 +30,11 @@ registered controls use numbered IDs such as
 `alarm_control_panel.dsc_neo_partition_01`. Home Assistant resolves naming
 collisions. Use the actual registered entity ID for dashboards.
 
-Every entity sets `_attr_has_entity_name = True` and `should_poll = False`;
-state arrives via dispatcher signals from the coordinator, never by polling.
+The coordinator sends updates to entities through dispatcher signals.
+It also requests status from the panel to reconcile missing reports.
 
-Unless noted with **available offline**, an entity is `unavailable` whenever the
-panel connection state is not `connected`.
+Most controls require an active connection. The [reload button](#reload-panel-config)
+can queue a request offline when an installer code is configured.
 
 ## Defaults for new entities
 
@@ -302,9 +302,10 @@ replace a complete zone record. Other trouble layouts remain unmapped.
 
 ### Command outputs
 
-With installer-code data, one per command output that has a matching programmed
-PGM on the enabled partition (`[*][7][1..4]`). Without an installer code, all
-four generic controls are exposed.
+The integration uses cached PGM programming to select command outputs
+for each enabled partition (`[*][7][1..4]`). Clearing the installer code
+preserves this filtering. With neither cached PGM types nor an installer
+code, all four generic controls are available.
 
 | Property | Value |
 |---|---|
@@ -321,10 +322,6 @@ partition.
 - Multiple matches -> generic `Command output k`.
 - No matches -> no entity is created for that output.
 
-This filtering requires the installer-code panel read. Without an installer
-code, all four generic command-output buttons remain enabled so users can still
-trigger a known output manually.
-
 Icon: `mdi:smoke-detector-variant` for Sensor Reset (PGM type 103), otherwise
 `mdi:electric-switch`.
 
@@ -340,7 +337,9 @@ Attributes: `partition`, `output`, `matching_pgms` (list of
 | Category | config |
 | Available | only when an installer code is configured |
 
-Attributes: `last_fetched_at`, `enabled_zones`, `enabled_partitions`.
+Check `reload_status` and `reload_error` for the latest manual request.
+The button also reports `last_fetched_at`, `enabled_zones` and
+`enabled_partitions`. See [reload states and errors](services.md#dsc_neo_itv2reload_panel_config).
 
 ## Events
 

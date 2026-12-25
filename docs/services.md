@@ -4,9 +4,9 @@ Every service takes `entry_id`: the config entry to act on. In the UI this is a
 config-entry picker; in YAML it is the entry id string. Field schemas live in
 [`services.yaml`](../custom_components/dsc_neo_itv2/services.yaml).
 
-Services raise `HomeAssistantError` when the panel rejects the command or the
-connection is down, and `ServiceValidationError` when `entry_id` doesn't
-resolve to a loaded DSC Neo entry.
+An unknown or unloaded `entry_id` raises `ServiceValidationError`.
+Most actions require an active connection and can raise `HomeAssistantError`.
+A configuration reload can queue while disconnected.
 
 ## `dsc_neo_itv2.bypass_zone`
 
@@ -155,9 +155,9 @@ Use a full refresh after replacing hardware, even with the same zone type.
 
 Raises `HomeAssistantError` if no installer code is configured for the entry.
 
-> Briefly enters installer programming mode. Keypads will display *Installer
-> Programming* for a few seconds. Run it after changing zone or partition
-> programming so Home Assistant learns about the change without a reinstall.
+> This read enters installer programming. A keypad may show no visible change.
+> Follow the [configuration refresh precautions](configuration.md#stored-panel-configuration)
+> and check the button’s status to confirm completion.
 
 ## `dsc_neo_itv2.arm_with_stored_pin`
 

@@ -1,7 +1,8 @@
 # E7: Panel maintenance (design)
 
-Status: **phase 1 (read-only) done and released in 1.1.0** (phases 1 to 1f, every menu checked on the panel, 2026-12-12); writing to the panel is phase 2. This document
-is the design for the next steps. Decided with the user on 2026-12-12; review before building.
+This design record follows the original read-only implementation through
+1.1.0. It includes superseded proposals and ideas for future writes. For
+current behaviour, see the [DSC Panel guide](configuration.md#dsc-panel-sidebar-page-read-only).
 
 ## 1. Goal
 
