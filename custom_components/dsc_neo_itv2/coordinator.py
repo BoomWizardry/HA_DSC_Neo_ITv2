@@ -57,7 +57,14 @@ from .const import (
 )
 from .devices import partition_device, refresh_child, zone_device
 from .dsc_itv2.commands import METADATA_ONLY_COMMANDS, Command
-from .dsc_itv2.enums import ArmingMode, ProgrammingLeadInOutType, ProgrammingMode, ZoneStatusFlags
+from .dsc_itv2.enums import (
+    ArmingMode,
+    PartitionReadyStatus,
+    PartitionStatus1,
+    ProgrammingLeadInOutType,
+    ProgrammingMode,
+    ZoneStatusFlags,
+)
 from .dsc_itv2.messages import (
     TROUBLE_GROUP_LABELS,
     CommandError,
@@ -177,6 +184,19 @@ class ZoneState:
     bypass_reported: bool = False
 
 
+# Notifications use sequential codes, snapshots use the low five status bits.
+_READY_NOTIFICATION = {
+    PartitionReadyStatus.ReadyToArm: "ready",
+    PartitionReadyStatus.ReadyToForceArm: "ready_to_force_arm",
+    PartitionReadyStatus.NotReadyToArm: "not_ready",
+}
+_READY_SNAPSHOT = {
+    PartitionStatus1.ReadyToArm: "ready",
+    PartitionStatus1.ReadyToForceArm: "ready_to_force_arm",
+    PartitionStatus1.NotReadyToArm: "not_ready",
+}
+
+
 @dataclass
 class PartitionState:
     number: int
@@ -194,6 +214,7 @@ class PartitionState:
     exit_ended_at: float | None = _status_field(default=None, kw_only=True)
     arming_mode: int = 0
     is_ready: bool = False
+    readiness: str = _status_field(default="unknown", kw_only=True)
     is_in_alarm: bool = False          # alarm_bit or alarm_latched
     alarm_bit: bool = False            # ModulePartitionStatus status2 & 0x01
     alarm_latched: bool = False        # Alarm in memory turned on while connected
@@ -2830,8 +2851,8 @@ class DscNeoCoordinator:
             return
         if isinstance(msg, NotificationPartitionReadyStatus):
             part = self._touch_partition(msg.partition_number)
-            # ReadyToArm = 1, ReadyToForceArm = 2; anything else = not ready
-            part.is_ready = msg.status in (1, 2)
+            part.readiness = _READY_NOTIFICATION.get(msg.status, "unknown")
+            part.is_ready = part.readiness in ("ready", "ready_to_force_arm")
             self.recorder.capture(self, msg)
             self._send_partition_signal(part.number)
             return
@@ -3178,6 +3199,8 @@ class DscNeoCoordinator:
         part = self._touch_partition(msg.partition)
         part.quiet_since = None
         part.last_user_id = msg.user_id
+        # An arm/disarm transition supersedes the last explicit readiness report.
+        part.readiness = "unknown"
         self._flush_arm_event(part.number)
         ended, part.exit_ended_at = part.exit_ended_at, None
         if msg.arm_mode == int(ArmingMode.Disarm):
@@ -3323,7 +3346,8 @@ class DscNeoCoordinator:
             part.arming_mode = int(mode_map.get(mode_value, ArmingMode.AwayArm))
         else:
             part.arming_mode = int(ArmingMode.Disarm)
-        part.is_ready       = mode_value in (0x02, 0x04)
+        part.readiness = _READY_SNAPSHOT.get(mode_value, "unknown")
+        part.is_ready = part.readiness in ("ready", "ready_to_force_arm")
         part.is_walk_test   = (mode_value == 0x10)
         # Top three bits of status1 are timing flags
         if s1 & 0x20:

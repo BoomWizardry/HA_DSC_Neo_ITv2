@@ -574,7 +574,7 @@ class DscNeoPartitionEntryDelay(_DscNeoPartitionSubstateBase):
 
 
 class DscNeoPartitionReadyToArm(_DscNeoPartitionSubstateBase):
-    """On when the partition is ready to arm (no open zones)."""
+    """On for both ordinary and force-arm readiness."""
     _kind = "ready"
     _label = "Ready to arm"
     _attr_translation_key = "partition_ready"

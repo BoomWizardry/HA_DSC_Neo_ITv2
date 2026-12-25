@@ -280,6 +280,15 @@
     "alarm_control_panel": {
       "partition": {
         "state_attributes": {
+          "readiness": {
+            "name": "Arming readiness",
+            "state": {
+              "ready": "Ready",
+              "ready_to_force_arm": "Ready to force arm",
+              "not_ready": "Not ready",
+              "unknown": "Unknown"
+            }
+          },
           "is_ready": {
             "name": "Ready"
           },

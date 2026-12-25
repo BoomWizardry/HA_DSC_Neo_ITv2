@@ -83,6 +83,14 @@ The partition exposes `partition_number`, `label`, `is_ready`, `is_entry_delay`,
 `is_fire_pre_alert`, `is_alarm_in_memory`, `is_trouble`, `is_programming_mode`
 and `is_door_chime_enabled`. Missing status bytes can leave flags unknown.
 
+The `readiness` attribute reports the panel’s most recent explicit arming readiness.
+Both `ready` and `ready_to_force_arm` keep `is_ready` true and the Ready sensor on.
+During `ready_to_force_arm`, the panel can begin arming with an eligible zone open.
+This does not guarantee arming will complete. An explicit not-ready report gives
+`not_ready`. The value is `unknown` before the first report of a session, after
+an arm/disarm notification, or when the panel reports a mode without readiness
+information. The integration never infers readiness from zone attributes.
+
 The `is_programming_mode` attribute and optional Installer programming sensor
 follow both the partition status bit and installer entry and exit notifications.
 During remote programming, a fresh status report can still show the bit clear.

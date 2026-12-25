@@ -1070,3 +1070,72 @@ async def test_reload_button_publishes_cache_failure(hass):
         button._call_on_remove_callbacks()
     assert updates[0] == ("running", None)
     assert updates[-1] == ("failed", "cache_save_failed")
+
+
+@pytest.mark.parametrize(
+    ("notice", "snapshot", "expected", "ready"),
+    [
+        (1, "02", "ready", True),
+        (2, "04", "ready_to_force_arm", True),
+        (3, "08", "not_ready", False),
+        (0, "00", "unknown", False),
+        (255, "1f", "unknown", False),
+    ],
+)
+def test_partition_readiness_sources(panel, notice, snapshot, expected, ready):
+    entry = SimpleNamespace(entry_id="test", data={})
+    control = alarms.DscNeoPartitionEntity(panel, entry, 3)
+    sensor = sensors.DscNeoPartitionReadyToArm(panel, entry, 3)
+    status(panel, 4, "02 00 10")
+    msg = dsc.NotificationPartitionReadyStatus(3, notice)
+    panel._handle_notification(dsc.Notification(msg.COMMAND, "ready", b"", msg))
+    assert control.extra_state_attributes["readiness"] == expected
+    assert control.extra_state_attributes["is_ready"] is ready
+    assert sensor._state_value() is ready
+    status(panel, 4, "08")
+    status(panel, 4, snapshot)
+    assert control.extra_state_attributes["readiness"] == expected
+    assert control.extra_state_attributes["is_ready"] is ready
+    assert sensor._state_value() is ready
+
+
+def test_readiness_transitions_and_new_session(panel):
+    entry = SimpleNamespace(entry_id="test", data={})
+    control = alarms.DscNeoPartitionEntity(panel, entry, 1)
+    old = panel._active_conn = Mock(is_open=True)
+    msg = dsc.NotificationPartitionReadyStatus(1, 2)
+    notice = dsc.Notification(msg.COMMAND, "ready", b"", msg)
+    panel._dispatch_event(old, notice)
+    assert control.extra_state_attributes["readiness"] == "ready_to_force_arm"
+    status(panel, 1, "")
+    assert control.extra_state_attributes["readiness"] == "ready_to_force_arm"
+    status(panel, 1, "22 00 00")
+    assert control.extra_state_attributes["readiness"] == "ready"
+    status(panel, 1, "05 00 10")
+    assert control.extra_state_attributes["readiness"] == "unknown"
+    panel._dispatch_event(old, notice)
+    current = Mock(is_open=True, peer_addr=("localhost", 0))
+    with (
+        patch.object(dsc, "clear_auth_failed_issue"),
+        patch.object(panel, "_spawn", side_effect=lambda coro, **kwargs: coro.close()),
+    ):
+        panel._dispatch_event(current, dsc.Connected("new", 2, 5, 63))
+    panel._dispatch_event(old, notice)
+    assert control.extra_state_attributes["readiness"] == "unknown"
+    panel._touch_partition(1)
+    assert control.extra_state_attributes["readiness"] == "unknown"
+
+
+def test_readiness_disarm_and_bundled_updates(panel):
+    control = alarms.DscNeoPartitionEntity(panel, SimpleNamespace(entry_id="test", data={}), 1)
+    status(panel, 1, "04")
+    panel._handle_arm_disarm(dsc.NotificationArmDisarm(1, dsc.ArmingMode.Disarm, 1, 0))
+    assert control.extra_state_attributes["readiness"] == "unknown"
+    for code, expected in [(2, "ready_to_force_arm"), (1, "ready")]:
+        batch = dsc.MultipleMessagePacket((
+            dsc.NotificationPartitionReadyStatus(1, code),
+            dsc.NotificationLifestyleZoneStatus(17, int(code == 2)),
+        ))
+        panel._handle_notification(dsc.Notification(batch.COMMAND, "bundle", b"", batch))
+        assert control.extra_state_attributes["readiness"] == expected
+        assert control.extra_state_attributes["is_ready"] is True

@@ -165,7 +165,7 @@ class DscNeoPartitionEntity(DscNeoEntity, AlarmControlPanelEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         part = self._coordinator.partitions.get(self.partition_number)
         if part is None:
-            return {}
+            return {"readiness": "unknown"}
         # Zone membership comes from the decoded partition-zone assignment
         # table (sections [201]..[208]) when available; otherwise falls
         # back to "partition 1 owns every zone, others own none".
@@ -195,6 +195,7 @@ class DscNeoPartitionEntity(DscNeoEntity, AlarmControlPanelEntity):
             "partition_number": self.partition_number,
             "label": part.label,
             "is_ready": flag(part.is_ready, part.snapshot_received),
+            "readiness": part.readiness,
             "is_entry_delay": flag(part.is_entry_delay, part.snapshot_received),
             "is_exit_delay": flag(part.is_exit_delay, part.snapshot_received),
             "is_in_alarm": flag(part.is_in_alarm, part.alarm_status_received),
