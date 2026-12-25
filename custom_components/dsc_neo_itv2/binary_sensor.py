@@ -265,9 +265,9 @@ class DscNeoZoneEntity(_ZoneSensor):
         )
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         zone = self._coordinator.zones.get(self.zone_number)
-        return bool(zone and zone.is_open)
+        return zone.is_open if zone and zone.open_reported else None
 
     @property
     def available(self) -> bool:
@@ -307,7 +307,7 @@ class DscNeoZoneEntity(_ZoneSensor):
             "is_trouble": zone.is_trouble,
             "is_low_battery": zone.is_low_battery if reported or zone.battery_reported else None,
             "is_alarm": zone.is_alarm,
-            "is_bypassed": zone.is_bypassed,
+            "is_bypassed": zone.is_bypassed if zone.bypass_reported else None,
             "is_delinquent": bool(zone.raw_status & ZoneStatusFlags.Delinquency) if reported else None,
             "is_alarm_in_memory": bool(zone.raw_status & ZoneStatusFlags.AlarmMemory) if reported else None,
             "raw_status": f"0x{zone.raw_status:02X}",

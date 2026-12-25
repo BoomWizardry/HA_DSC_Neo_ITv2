@@ -113,9 +113,9 @@ class DscNeoZoneBypassSwitch(SwitchEntity):
         self.entity_id = f"switch.dsc_neo_zone_{zone_number:03d}_bypass"
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         zone = self._coordinator.zones.get(self.zone_number)
-        return bool(zone and zone.is_bypassed)
+        return zone.is_bypassed if zone and zone.bypass_reported else None
 
     def _eligible(self) -> bool:
         coord = self._coordinator

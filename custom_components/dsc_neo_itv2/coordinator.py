@@ -150,6 +150,8 @@ class ZoneState:
     raw_status: int = 0
     tamper_reported: bool = False
     battery_reported: bool = False
+    open_reported: bool = False
+    bypass_reported: bool = False
 
 
 @dataclass
@@ -1071,6 +1073,7 @@ class DscNeoCoordinator:
 
     def _apply_bypass_delta(self, number: int, active: bool) -> None:
         zone = self._touch_zone(number)
+        zone.bypass_reported = True
         zone.is_bypassed = active
         mask = int(ZoneStatusFlags.Bypass)
         zone.raw_status = (zone.raw_status & ~mask) | (mask if active else 0)
@@ -1273,8 +1276,8 @@ class DscNeoCoordinator:
         await self._save_cache_now()
 
     @callback
-    def _update_connection_state(self, new_state: str) -> None:
-        if new_state == self.connection_state:
+    def _update_connection_state(self, new_state: str, *, new_session: bool = False) -> None:
+        if new_state == self.connection_state and not new_session:
             return
         self.connection_state = new_state
         self.recorder.capture(self)
@@ -2492,9 +2495,8 @@ class DscNeoCoordinator:
             self.max_zones = 0
             self.max_partitions = 0
             self.max_users = 0
-            if self.connection_state == CONN_STATE_CONNECTED:
-                self.recorder.capture(self)  # A new owner replaced a live session.
-            self._update_connection_state(CONN_STATE_CONNECTED)
+            # A new owner invalidates entity states even if the old session was still live.
+            self._update_connection_state(CONN_STATE_CONNECTED, new_session=True)
             # A clean handshake means whatever credential issue was
             # previously surfaced (if any) is resolved.
             clear_auth_failed_issue(self.hass, self.entry_id)
@@ -2626,10 +2628,9 @@ class DscNeoCoordinator:
             # 1 = open, 0xFF = unknown.
             zone = self._touch_zone(msg.zone_number)
             old_open = zone.is_open
-            if msg.status == 1:
-                zone.is_open = True
-            elif msg.status == 0:
-                zone.is_open = False
+            if msg.status in (0, 1):
+                zone.open_reported = True
+                zone.is_open = bool(msg.status)
             self._send_zone_signal(zone.number)
             if zone.is_open != old_open:
                 self._fire_event(EVENT_ZONE_CHANGE, {
@@ -2655,7 +2656,11 @@ class DscNeoCoordinator:
                 if not 1 <= number <= min(self.max_zones or 128, 128):
                     continue
                 active = bool(mask & (1 << (number - 1)))
-                if zone.is_bypassed != active or bool(zone.raw_status & ZoneStatusFlags.Bypass) != active:
+                if (
+                    not zone.bypass_reported
+                    or zone.is_bypassed != active
+                    or bool(zone.raw_status & ZoneStatusFlags.Bypass) != active
+                ):
                     self._apply_bypass_delta(number, active)
                 else:
                     self._confirm_bypass_report(number, active)
@@ -3097,6 +3102,7 @@ class DscNeoCoordinator:
             old_open = zone.is_open
             old_alarm = zone.is_alarm
             zone.raw_status = raw
+            zone.open_reported = zone.bypass_reported = True
             zone.is_open        = bool(raw & ZoneStatusFlags.Open)
             zone.is_tamper      = bool(raw & ZoneStatusFlags.Tamper)
             zone.is_trouble     = bool(raw & ZoneStatusFlags.Fault)
