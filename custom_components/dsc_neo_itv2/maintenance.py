@@ -59,8 +59,3 @@ def zone_title(zone: int, label: str) -> str:
     if re.match(rf"zone\s*0*{zone}\b", label, re.IGNORECASE):
         return label
     return f"Zone {zone} {label}".rstrip()
-
-
-def function_key_label(value: int) -> str:
-    name = FUNCTION_KEY_NAMES.get(value)
-    return f"{value:02d} {name}" if name else f"{value:02d} (not in the keypad sheet)"

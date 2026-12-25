@@ -224,14 +224,8 @@ def is_keyswitch(definition: int) -> bool:
 
 
 def is_sensor_zone(definition: int) -> bool:
-    """True if the definition is a real sensor (not a keyswitch / null).
-
-    Caller should still consider definition == 0 (NullZone) separately
-    via ``is_zone_enabled()`` on the coordinator.
-    """
-    if definition == 0:
-        return False
-    return definition not in KEYSWITCH_DEFINITIONS
+    """Exclude null and keyswitch definitions while retaining unknown nonzero types."""
+    return definition != 0 and not is_keyswitch(definition)
 
 
 def definition_name(definition: int) -> str:

@@ -217,8 +217,10 @@ class TroubleState:
     def any_active(self) -> bool:
         return any(v != 0 for v in self.groups.values())
 
-    def is_group_active(self, group_id: int) -> bool:
-        return bool(self.groups.get(group_id, 0))
+    def is_group_active(self, group_id: int) -> bool | None:
+        """An omitted group has no confirmed trouble state."""
+        value = self.groups.get(group_id)
+        return bool(value) if value is not None else None
 
 
 # Typed config entry alias. With ``ConfigEntry[DscNeoCoordinator]`` HA's

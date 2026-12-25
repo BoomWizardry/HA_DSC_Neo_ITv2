@@ -98,6 +98,17 @@ def test_keypad_function_keys_follow_the_keypad_number():
     assert key4.describe(key4.decode(b"\x16")) == "22 [*][7][2] Command Output 2"
 
 
+@pytest.mark.parametrize(("value", "label"), [
+    (2, "02 Instant Stay Arm"),
+    (5, "05 [*][9] No-Entry Arm"),
+    (63, "63 Partition Select 3"),
+    (50, "50 (unknown)"),
+])
+def test_function_key_labels(value, label):
+    key = _setting("fkey_1")
+    assert key.describe_in(key.decode(bytes([value])), {}) == label
+
+
 def test_missing_data_decodes_to_none():
     assert _setting("zone_type").decode(None) is None
     assert _setting("settle_delay").decode(bytes([15])) is None

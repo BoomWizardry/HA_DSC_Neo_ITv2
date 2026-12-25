@@ -386,8 +386,7 @@ class DscNeoTroubleGroupEntity(_DscNeoTroubleBase):
 
     @property
     def is_on(self) -> bool | None:
-        val = self._coordinator.trouble.groups.get(self._group_id)
-        return bool(val) if val is not None else None
+        return self._coordinator.trouble.is_group_active(self._group_id)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

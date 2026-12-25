@@ -6,9 +6,16 @@ from custom_components.dsc_neo_itv2.binary_sensor import (
     DscNeoTroubleAnyEntity,
     DscNeoTroubleGroupEntity,
 )
-from custom_components.dsc_neo_itv2.coordinator import DscNeoCoordinator
+from custom_components.dsc_neo_itv2.coordinator import DscNeoCoordinator, TroubleState
 from custom_components.dsc_neo_itv2.dsc_itv2.messages import ModuleStatusSystemTroubleStatusNew
 from custom_components.dsc_neo_itv2.repairs import sync_trouble_issues
+
+
+def test_group_activity_requires_a_report():
+    trouble = TroubleState(groups={1: 0, 2: 0x80})
+    assert trouble.is_group_active(1) is False
+    assert trouble.is_group_active(2) is True
+    assert trouble.is_group_active(3) is None
 
 
 async def test_trouble_coverage(hass, mock_config_entry):

@@ -20,7 +20,6 @@ from custom_components.dsc_neo_itv2.dsc_itv2.messages import (
 )
 from custom_components.dsc_neo_itv2.dsc_itv2.session import ConnectionSettings
 from custom_components.dsc_neo_itv2.maintenance import (
-    function_key_label,
     zone_title,
     zone_type_label,
 )
@@ -59,13 +58,6 @@ def test_zone_type_labels(value, label):
 ])
 def test_zone_titles_do_not_double_the_zone_number(zone, label, title):
     assert zone_title(zone, label) == title
-
-
-def test_function_key_labels():
-    assert function_key_label(2) == "02 Instant Stay Arm"
-    assert function_key_label(5) == "05 [*][9] No-Entry Arm"
-    assert function_key_label(63) == "63 Partition Select 3"
-    assert function_key_label(50) == "50 (not in the keypad sheet)"
 
 
 # --------------------------------------------------------------------------
