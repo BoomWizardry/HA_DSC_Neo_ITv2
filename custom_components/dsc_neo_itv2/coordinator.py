@@ -113,7 +113,7 @@ from .repairs import (
     sync_trouble_issues,
 )
 from .storage import CachedPanelConfig, PanelConfigStore
-from .wireless_profiles import decode_wireless_prefix
+from .wireless_profiles import decode_wireless_prefix, enrollment_fingerprint
 from .zone_definitions import BURGLARY_DEFINITIONS, FIRE_DEFINITIONS
 
 _LOGGER = logging.getLogger(__name__)
@@ -329,6 +329,8 @@ class DscNeoCoordinator:
         # Map: zone_number -> zone_definition byte (0 = NullZone = disabled).
         self.zone_definitions: dict[int, int] = {}
         self.wireless_prefixes: dict[int, str] = {}
+        self._enrollment_fingerprints: dict[int, str] = {}
+        self.enrollment_changed: dict[int, bool] = {}
         # Map: partition_number -> bool (True = enabled, False = disabled).
         self.partition_enabled: dict[int, bool] = {}
         # Map: partition_number -> sorted list of zone numbers assigned to it,
@@ -1176,6 +1178,12 @@ class DscNeoCoordinator:
     def _set_reload_status(self, status: str, error: str | None = None) -> None:
         self.reload_status = status
         self.reload_error = error
+        if status == "failed" and error != "cache_save_failed":
+            # A failed read cannot confirm a previous change. Keep the baseline.
+            previous = self.enrollment_changed
+            self.enrollment_changed = {}
+            for zone in previous:
+                async_dispatcher_send(self.hass, f"{SIGNAL_ZONE_UPDATE}_{self.entry_id}_{zone}")
         async_dispatcher_send(self.hass, f"{SIGNAL_RELOAD_UPDATE}_{self.entry_id}")
 
     async def async_reload_panel_config(self) -> bool:
@@ -1890,7 +1898,7 @@ class DscNeoCoordinator:
             if self._active_conn is not conn or not conn.is_open:
                 return "disconnected"
             replies: dict[tuple[int, int], SectionReadResponse | None] = {}
-            prefixes: dict[int, str] = {}
+            observations: dict[int, tuple[str, str]] = {}
             self._pending_config = replies
             try:
                 await conn.send_message(ConfigurationEnter(
@@ -1907,7 +1915,7 @@ class DscNeoCoordinator:
                             if (reply := replies.get((1, z))) and reply.section_data
                             and reply.section_data[0]
                         ]
-                        prefixes = await self._read_wireless_prefixes(conn, zones)
+                        observations = await self._read_enrollments(conn, zones)
                 finally:
                     if conn.is_open:
                         await conn.send_message(ConfigurationExit(command_sequence=0, partition=1))
@@ -1919,19 +1927,31 @@ class DscNeoCoordinator:
                 _LOGGER.warning("Panel disconnected during config read, discarding partial data")
                 return "disconnected"
             if self._commit_panel_sections(replies, max_zones, max_partitions):
-                # A missing optional reply leaves that zone unidentified. Never
-                # carry a previous device over to a potentially reassigned slot.
-                self.wireless_prefixes = {
-                    z: prefix for z, prefix in prefixes.items() if self.zone_definitions.get(z)
-                }
+                self._apply_enrollments(observations)
                 return await self._publish_panel_config()
             return "incomplete_configuration"
 
-    async def _read_wireless_prefixes(
+    def _apply_enrollments(self, observations: dict[int, tuple[str, str]]) -> None:
+        """Publish only current profiles, retaining comparison history for missed slots."""
+        previous = self._enrollment_fingerprints
+        self._enrollment_fingerprints = {
+            z: value for z, value in previous.items() if self.zone_definitions.get(z)
+        }
+        self.wireless_prefixes = {}
+        self.enrollment_changed = {}
+        for zone, (prefix, fingerprint) in observations.items():
+            if not self.zone_definitions.get(zone):
+                continue
+            self.wireless_prefixes[zone] = prefix
+            if zone in previous:
+                self.enrollment_changed[zone] = previous[zone] != fingerprint
+            self._enrollment_fingerprints[zone] = fingerprint
+
+    async def _read_enrollments(
         self, conn: ITv2Connection, zones: list[int], *, timeout: float = 2.0,
-    ) -> dict[int, str]:
-        """Read optional identity records within the locked installer session."""
-        prefixes = {}
+    ) -> dict[int, tuple[str, str]]:
+        """Stage family and fingerprint until the required map passes validation."""
+        observations = {}
         loop = asyncio.get_running_loop()
         for zone in zones:
             if not conn.is_open or self._active_conn is not conn:
@@ -1949,10 +1969,12 @@ class DscNeoCoordinator:
                     break
             finally:
                 self._section_waiters.pop(address, None)
-            prefix = decode_wireless_prefix(bytes(reply.section_data or b""))
+            record = bytes(reply.section_data or b"")
+            prefix = decode_wireless_prefix(record)
             if prefix is not None:
-                prefixes[zone] = prefix
-        return prefixes
+                previous = self._enrollment_fingerprints.get(zone)
+                observations[zone] = (prefix, enrollment_fingerprint(record, previous))
+        return observations
 
     async def _request_panel_sections(
         self, conn: ITv2Connection, max_zones: int, max_partitions: int,
@@ -2179,6 +2201,11 @@ class DscNeoCoordinator:
         self.zone_definitions = {int(k): v for k, v in cached.zone_definitions.items()}
         self.partition_enabled = {int(k): v for k, v in cached.partition_enabled.items()}
         self.assignment_encoding = cached.assignment_encoding
+        self.enrollment_changed = {}
+        self._enrollment_fingerprints = {
+            int(k): v for k, v in cached.enrollment_fingerprints.items()
+            if self.zone_definitions.get(int(k))
+        }
         self.wireless_prefixes = {
             int(k): v for k, v in cached.wireless_prefixes.items() if self.zone_definitions.get(int(k))
         }
@@ -2300,6 +2327,9 @@ class DscNeoCoordinator:
         cached = CachedPanelConfig(
             fetched_at=self.panel_config_fetched_at,
             assignment_encoding=self.assignment_encoding,
+            enrollment_fingerprints={
+                str(z): v for z, v in self._enrollment_fingerprints.items() if self.zone_definitions.get(z)
+            },
             wireless_prefixes={
                 str(z): v for z, v in self.wireless_prefixes.items() if self.zone_definitions.get(z)
             },

@@ -5,6 +5,8 @@ Never infer enrollment from a settings reply, zone definition or loop type.
 """
 
 from dataclasses import dataclass, replace
+import hashlib
+import secrets
 from typing import Literal
 
 
@@ -65,3 +67,11 @@ def decode_wireless_prefix(record: bytes | None) -> str | None:
     if not 1 <= prefix <= 999:
         return None
     return f"{prefix:03d}"
+
+
+def enrollment_fingerprint(record: bytes, previous: str | None) -> str:
+    """Compare validated records only within one slot, including confirmed empty slots."""
+    # A random salt per slot prevents linking identical records across caches.
+    # Keep it with the digest so the next refresh can reproduce the comparison.
+    salt = bytes.fromhex(previous[:32]) if previous else secrets.token_bytes(16)
+    return salt.hex() + hashlib.sha256(salt + record).hexdigest()

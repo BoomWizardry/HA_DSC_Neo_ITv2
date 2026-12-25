@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import datetime as _dt
 import logging
+import re
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -60,6 +61,8 @@ class CachedPanelConfig:
     # None covers both older reversed maps and correct unmarked v1.1.1 maps.
     assignment_encoding: str | None = None
     wireless_prefixes: dict[str, str] = field(default_factory=dict)
+    # Per-slot salt and digest of the last valid enrollment, even after a timeout.
+    enrollment_fingerprints: dict[str, str] = field(default_factory=dict, repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +81,7 @@ class CachedPanelConfig:
             "pgm_partition_assignment": self.pgm_partition_assignment,
             "assignment_encoding": self.assignment_encoding,
             "wireless_prefixes": self.wireless_prefixes,
+            "enrollment_fingerprints": self.enrollment_fingerprints,
             "fetched_at": self.fetched_at,
         }
 
@@ -86,7 +90,14 @@ class CachedPanelConfig:
         prefixes = data.get("wireless_prefixes")
         if not isinstance(prefixes, dict):
             prefixes = {}
+        fingerprints = data.get("enrollment_fingerprints")
+        if not isinstance(fingerprints, dict):
+            fingerprints = {}
         return cls(
+            enrollment_fingerprints={
+                str(k): v for k, v in fingerprints.items()
+                if str(k) in _ZONE_KEYS and isinstance(v, str) and re.fullmatch(r"[0-9a-f]{96}", v)
+            },
             wireless_prefixes={
                 str(k): v for k, v in prefixes.items()
                 if str(k) in _ZONE_KEYS

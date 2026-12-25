@@ -281,6 +281,7 @@ class DscNeoZoneEntity(_ZoneSensor):
         return {
             "zone_number": zone.number,
             "wireless_enrollment": profile.enrollment,
+            "wireless_enrollment_changed": self._coordinator.enrollment_changed.get(self.zone_number),
             "wireless_prefix": prefix if profile.enrollment == "enrolled" else None,
             "wireless_family": profile.family or None,
             "label": zone.label,

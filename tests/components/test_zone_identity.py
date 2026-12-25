@@ -28,7 +28,7 @@ def zone_entity():
     coordinator = SimpleNamespace(
         has_zone_snapshot=lambda number: False,
         zones={12: ZoneState(number=12, label="Front door")},
-        zone_definitions={12: 1}, zone_labels={}, wireless_prefixes={}, panel_device_info={},
+        zone_definitions={12: 1}, zone_labels={}, wireless_prefixes={}, enrollment_changed={}, panel_device_info={},
     )
     entity = DscNeoZoneEntity(coordinator, SimpleNamespace(entry_id="panel"), 12)
     return entity, coordinator

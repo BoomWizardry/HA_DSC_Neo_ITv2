@@ -133,6 +133,24 @@ expose a three-digit `wireless_prefix`. The `wireless_family` attribute
 is populated for recognised families. A manual **Reload panel config**
 refreshes these attributes. Serial numbers are omitted.
 
+After replacing or enrolling a detector, use **Reload panel config**.
+The experimental `wireless_enrollment_changed` attribute compares the full
+enrollment record with the last valid record for that zone, even when both
+devices belong to the same family. No additional panel reads are scheduled.
+
+- `true` means the record changed, including a confirmed empty slot becoming
+  populated or the reverse. Check `wireless_enrollment` for the current state.
+  A change alone cannot prove that a physical device was replaced.
+- `false` means the two records match.
+- `null` means there is no comparison. The first valid read establishes a
+  baseline. A failed read, missing reply or invalid record leaves the last
+  confirmed baseline intact. A timeout can leave later zones unobserved.
+
+Only a salted fingerprint per enabled zone is saved for comparison in the
+local configuration cache. The comparison result resets when the integration
+loads. A cached reconnect does not perform a new comparison. If saving the
+cache fails, the new baseline may only be available in memory.
+
 Attributes: `zone_number`, `label`, `zone_definition`, `zone_type`,
 `is_fire_zone`, `is_24_hour_zone`, `is_tamper`, `is_trouble`, `is_low_battery`,
 `is_alarm`, `is_bypassed`, `raw_status` (hex).

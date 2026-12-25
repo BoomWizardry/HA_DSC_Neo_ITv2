@@ -637,7 +637,7 @@ async def test_wireless_cache_omits_serials_and_invalid_replies(panel):
     conn = SimpleNamespace(is_open=True, send_message=send)
     panel._active_conn = conn
     panel.zone_definitions = {1: 1, 3: 12, 9: 42, 10: 0}
-    panel.wireless_prefixes = await panel._read_wireless_prefixes(conn, list(records))
+    panel._apply_enrollments(await panel._read_enrollments(conn, list(records)))
     assert panel.wireless_prefixes == {1: "000", 9: "320"}
     assert not panel._section_waiters
     with patch.object(panel._store, "async_save", new_callable=AsyncMock) as save:
@@ -653,7 +653,7 @@ async def test_wireless_cache_omits_serials_and_invalid_replies(panel):
 async def test_wireless_timeout_stops_optional_reads(panel):
     conn = SimpleNamespace(is_open=True, send_message=AsyncMock())
     panel._active_conn = conn
-    assert await panel._read_wireless_prefixes(conn, [1, 2], timeout=0) == {}
+    assert await panel._read_enrollments(conn, [1, 2], timeout=0) == {}
     conn.send_message.assert_awaited_once()
     assert not panel._section_waiters
 
@@ -921,7 +921,7 @@ async def test_zone_options_after_full_refresh(panel, definition, attributes, re
         patch.object(dsc.asyncio, "sleep"),
         patch.object(panel, "async_prune_stale_entities"),
         patch.object(dsc, "refresh_child"),
-        patch.object(panel, "_read_wireless_prefixes", return_value={}),
+        patch.object(panel, "_read_enrollments", return_value={}),
     ):
         await panel._reload_pull(conn, panel._reload_id)
     panel._store.async_save.assert_awaited_once()
