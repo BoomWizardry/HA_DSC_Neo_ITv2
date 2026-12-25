@@ -26,6 +26,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_call_later
 
+from .alarm_trace import AlarmTrace
 from .const import (
     COMMAND_OUTPUT_PGM_TYPES,
     CONF_USER_PIN,
@@ -379,6 +380,7 @@ class DscNeoCoordinator:
         self._clear_map_at: float | None = None
         self._disarm_checks: set[int] = set()
         self._zone_alarm_checks: set[int] = set()
+        self.recorder = AlarmTrace()
         self._stop_event_unsub = None
         # Persistent storage for installer-mode-derived data.
         self._store: PanelConfigStore = PanelConfigStore(hass, entry_id)
@@ -459,6 +461,7 @@ class DscNeoCoordinator:
         await self.async_stop()
 
     async def async_stop(self) -> None:
+        self.recorder.clear()
         self._clear_arm_timers()
         if self._stop_event_unsub is not None:
             self._stop_event_unsub()
@@ -1193,6 +1196,7 @@ class DscNeoCoordinator:
         if new_state == self.connection_state:
             return
         self.connection_state = new_state
+        self.recorder.capture(self)
         async_dispatcher_send(
             self.hass, f"{SIGNAL_CONNECTION_UPDATE}_{self.entry_id}",
         )
@@ -2335,6 +2339,8 @@ class DscNeoCoordinator:
             self.max_zones = 0
             self.max_partitions = 0
             self.max_users = 0
+            if self.connection_state == CONN_STATE_CONNECTED:
+                self.recorder.capture(self)  # A new owner replaced a live session.
             self._update_connection_state(CONN_STATE_CONNECTED)
             # A clean handshake means whatever credential issue was
             # previously surfaced (if any) is resolved.
@@ -2457,6 +2463,7 @@ class DscNeoCoordinator:
         if isinstance(msg, ModuleZoneStatus):
             self._clear_map_at = None
             self._update_zones(msg)
+            self.recorder.capture(self, msg)
             self._record_coverage()
             return
         if isinstance(msg, NotificationLifestyleZoneStatus):
@@ -2516,6 +2523,7 @@ class DscNeoCoordinator:
             return
         if isinstance(msg, ModulePartitionStatus):
             self._update_partition_status(msg)
+            self.recorder.capture(self, msg)
             self._record_coverage()
             return
         if isinstance(msg, NotificationPartitionReadyStatus):
@@ -2566,11 +2574,16 @@ class DscNeoCoordinator:
             part.quiet_since = None
             self._apply_alarm_memory(part, bool(msg.value))
             self._recompute_alarm(part)
+            self.recorder.capture(self, msg)
             self._send_partition_signal(part.number); return
         if isinstance(msg, ModuleStatusZoneAlarmStatus):
-            self._handle_zone_alarm_status(msg); return
+            self._handle_zone_alarm_status(msg)
+            self.recorder.capture(self, msg)
+            return
         if isinstance(msg, NotificationArmDisarm):
-            self._handle_arm_disarm(msg, starts_exit=starts_exit); return
+            self._handle_arm_disarm(msg, starts_exit=starts_exit)
+            self.recorder.capture(self, msg)
+            return
         if isinstance(msg, NotificationExitDelay):
             part = self._touch_partition(msg.partition)
             self._end_provisional_exit(msg.partition)

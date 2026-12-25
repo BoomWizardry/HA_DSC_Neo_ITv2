@@ -213,3 +213,35 @@ The fire summary also waits for status from assigned, identified fire zones
 before showing OK. An active fire-zone alarm flag blocks OK while the
 partition alarm classification is pending. Without zone definitions the
 integration cannot identify fire zones. Check the panel for confirmation.
+
+## Capture an alarm timeline
+
+An administrator can open **DSC Panel**, select the panel and choose **Start
+recording** under **Alarm trace**. Leave the installer code blank. Recording
+observes updates already arriving at Home Assistant and sends no panel commands.
+The DSC Panel page must be enabled. Recording continues if you leave the page.
+
+Choose **Stop recording**, then **Download JSON** and **Clear**. Each integration
+entry holds one trace in memory, shared by its administrators. It stops after
+five minutes, 256 events or 512 KiB of event data, whichever comes first.
+It clears 15 minutes after stopping, on integration unload or on restart.
+Clearing leaves any downloaded copies on your device.
+
+The file contains relative times, connection changes, alarm flags, active zone
+categories and their partition memberships under fresh random aliases. It omits
+codes, labels, user IDs, addresses, real zone and partition numbers and raw
+packets. Activity patterns and relationships can still be sensitive. Keep files
+private and outside the checkout.
+
+From the repository root, run the offline comparison with Python 3.
+
+```sh
+python3 tools/replay_alarm_trace.py /path/to/private/dsc-alarm-trace.json
+```
+
+The tool compares the recorded classification with what active assigned zones
+suggest after each update. P1, P2 and so on follow encounter order. A difference
+can show where evidence arrived late or went stale. It cannot establish the
+physical cause of an alarm. The tool replays snapshots without contacting Home
+Assistant or decoding packets. A short report without a known alarm bit stays
+unconfirmed unless a memory transition latched the alarm.

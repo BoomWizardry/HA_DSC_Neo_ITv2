@@ -1,0 +1,198 @@
+"""Passive alarm recording and offline comparison, using synthetic data only."""
+
+import json
+from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
+
+from custom_components.dsc_neo_itv2 import coordinator as dsc
+from custom_components.dsc_neo_itv2 import diagnostic_recorder, panel
+from tools.replay_alarm_trace import replay
+
+
+@pytest.fixture
+def device(hass, mock_config_entry):
+    mock_config_entry.add_to_hass(hass)
+    instance = dsc.DscNeoCoordinator(hass, mock_config_entry.entry_id, Mock(), "127.0.0.1", 0)
+    mock_config_entry.runtime_data = instance
+    panel.async_register_websocket(hass)
+    yield instance
+    instance.recorder.clear()
+
+
+async def request(client, device, action, entry_id=None):
+    await client.send_json_auto_id(
+        {
+            "type": "dsc_neo_itv2/panel/trace",
+            "action": action,
+            "entry_id": entry_id or device.entry_id,
+        }
+    )
+    return await client.receive_json()
+
+
+async def test_late_zone_and_download(hass, hass_ws_client, device):
+    client = await hass_ws_client(hass)
+    conn = Mock(is_open=True, send_message=AsyncMock())
+    device._active_conn = conn
+    device.zone_definitions = {17: 8}
+    device.zone_partition_assignment = {2: [17]}
+    device._touch_zone(17).label = "private-label"
+    part = dsc.ModulePartitionStatus(partition=2, partition_status=bytes([2, 1, 0]))
+    zones = dsc.ModuleZoneStatus(17, 1, 1, bytes([32]))
+    batch = dsc.MultipleMessagePacket((part, zones, part))
+    event = dsc.Notification(0, "private-name", b"private-body", batch)
+    assert (await request(client, device, "status"))["result"] == {"state": "idle", "count": 0}
+    assert (await request(client, device, "start"))["result"]["state"] == "recording"
+    for action in ("start", "download"):
+        assert (await request(client, device, action))["error"]["code"] == "trace_state"
+    device._handle_notification(event)
+    assert (await request(client, device, "stop"))["result"] == {"state": "stopped", "count": 4}
+    device._handle_notification(event)
+    trace = (await request(client, device, "download"))["result"]
+    conn.send_message.assert_not_called()
+    assert "private-" not in json.dumps(trace)
+    assert device.entry_id not in json.dumps(trace)
+    rows = trace["events"]
+    assert [r["event"] for r in rows] == ["initial", "partition", "zones", "partition"]
+    zone = rows[2]["active_zones"][0]
+    assert zone["members"] == [rows[1]["partition"]]
+    result = replay(trace)
+    assert "  P1 recorded=unknown evidence=fire" in result
+    assert "  P1 recorded=fire evidence=fire" in result
+    assert "1 partition differences" in result[-1]
+    await request(client, device, "clear")
+    assert not (await request(client, device, "download"))["success"]
+    await request(client, device, "start")
+    await request(client, device, "stop")
+    assert device.recorder.export()["events"][0]["active_zones"][0]["zone"] != zone["zone"]
+    device._active_conn = None
+    await device.async_stop()
+    assert device.recorder.status()["state"] == "idle"
+
+
+async def test_permissions(hass, hass_ws_client, device, hass_read_only_access_token):
+    client = await hass_ws_client(hass, hass_read_only_access_token)
+    for action in ("status", "start", "stop", "download", "clear"):
+        assert (await request(client, device, action))["error"]["code"] == "unauthorized"
+    admin = await hass_ws_client(hass)
+    assert not (await request(admin, device, "start", "missing"))["success"]
+    assert device.recorder.status()["state"] == "idle"
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "state"),
+    [
+        ("DURATION", 0.01, "timeout"),
+        ("MAX_ROWS", 1, "limit"),
+        ("MAX_BYTES", 1, "limit"),
+    ],
+)
+async def test_limits_and_expiry(device, monkeypatch, key, value, state):
+    monkeypatch.setattr(diagnostic_recorder, key, value)
+    trace = device.recorder
+    loop = Mock()
+    loop.time.return_value = 0
+    with patch.object(diagnostic_recorder.asyncio, "get_running_loop", return_value=loop):
+        trace.start(device)
+        if key == "DURATION":
+            delay, callback, reason = loop.call_later.call_args.args
+            assert delay == value
+            callback(reason)
+        assert trace.export()["reason"] == state
+        delay, expire = loop.call_later.call_args.args
+        assert delay == 900
+        expire()
+    assert trace.status() == {"state": "idle", "count": 0}
+
+
+async def test_failure_does_not_interrupt_dispatch(device):
+    trace = device.recorder
+    trace.start(device)
+    device.connection_state = "private-error"
+    trace.capture(device)
+    assert trace.export()["reason"] == "error"
+    assert "private-error" not in json.dumps(trace.export())
+
+
+async def test_invalid_projection(device):
+    trace = device.recorder
+    trace.start(device)
+    trace.capture(device, dsc.ModuleStatusZoneAlarmStatus(raw_body=b"private"))
+    trace.stop()
+    data = trace.export()
+    assert data["events"][1]["listed"] is None
+    data["events"][0]["event"] = "private"
+    with pytest.raises(ValueError):
+        replay(data)
+
+
+async def test_partial_reports_and_disarm_privacy(device):
+    trace = device.recorder
+    trace.start(device)
+    device._update_connection_state("connected")
+    device._handle_notification(
+        dsc.Notification(
+            0,
+            "test",
+            b"",
+            dsc.MultipleMessagePacket(
+                (
+                    dsc.ModulePartitionStatus(partition=1, partition_status=b"\x02"),
+                    dsc.ModuleZoneStatus(1, 2, 1, bytes([0])),
+                    dsc.NotificationPartitionAlarmMemory(1, 0),
+                    dsc.NotificationPartitionAlarmMemory(1, 1),
+                    dsc.NotificationArmDisarm(1, dsc.ArmingMode.Disarm, 1, 123456),
+                )
+            ),
+        )
+    )
+    trace.stop()
+    rows = trace.export()["events"]
+    assert [r["event"] for r in rows] == [
+        "initial",
+        "connection",
+        "partition",
+        "zones",
+        "memory",
+        "memory",
+        "disarm",
+    ]
+    assert not rows[2]["complete"] and rows[3]["incomplete"]
+    pid = rows[2]["partition"]
+    assert rows[-2]["partitions"][pid]["latched"]
+    assert not rows[-1]["partitions"][pid]["latched"]
+    assert "user_id" not in json.dumps(rows)
+    assert "  P1 recorded=unconfirmed evidence=unconfirmed" in replay(trace.export())
+
+
+async def test_recorder_supports_an_independent_format(device):
+    """A second investigation can reuse the lifecycle without collecting alarms."""
+
+    class ExampleRecorder(diagnostic_recorder.DiagnosticRecorder):
+        FORMAT = "example/1"
+
+        def _project(self, panel, msg, *, initial):
+            if initial:
+                return {"event": "start"}
+            if msg == "sample":
+                return {"event": "sample", "values": values}
+            return None
+
+    values = [1]
+    recorder = ExampleRecorder()
+    recorder.start(device)
+    recorder.capture(device, dsc.ModuleZoneStatus(1, 1, 1, bytes([32])))
+    recorder.capture(device, "sample")
+    values.append(2)
+    recorder.stop()
+    try:
+        data = recorder.export()
+        assert data["format"] == "example/1"
+        assert [row["event"] for row in data["events"]] == ["start", "sample"]
+        assert data["events"][1]["values"] == [1]
+        data["events"].clear()
+        assert recorder.status() == {"state": "stopped", "count": 2}
+        assert device.recorder.status()["state"] == "idle"
+    finally:
+        recorder.clear()

@@ -159,6 +159,20 @@ panel firmware we've never seen must not be able to kill the session.
 - Cite the panel manual section (`[851][422]`, `[009][N]`, ...) in comments when
   encoding panel behaviour.
 
+## Maintaining diagnostic recordings
+
+The coordinator uses one opt-in `DiagnosticRecorder` per entry. The current
+implementation, `AlarmTrace`, defines the versioned export format and selects
+the fields needed for [alarm analysis](troubleshooting.md#capture-an-alarm-timeline).
+The shared recorder handles timing, aliases, limits and disposal.
+
+For a new investigation, define the question and the minimum evidence first.
+Use a dedicated projector with an explicit field allowlist. Observe existing
+updates after processing, without issuing panel commands. Keep the UI description
+and offline reader aligned with the format. Test with synthetic data, including
+privacy checks. Once the question is resolved, review temporary fields and
+capture calls for removal and keep regression tests for the behaviour.
+
 ## Releasing
 
 1. Bump `version` in `custom_components/dsc_neo_itv2/manifest.json`.

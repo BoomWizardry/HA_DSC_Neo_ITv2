@@ -1,0 +1,95 @@
+"""Alarm-specific evidence for the passive diagnostic recorder."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from .diagnostic_recorder import DiagnosticRecorder
+from .dsc_itv2 import messages as m
+from .dsc_itv2.enums import ArmingMode
+from .zone_definitions import BURGLARY_DEFINITIONS, FIRE_DEFINITIONS
+
+if TYPE_CHECKING:
+    from .coordinator import DscNeoCoordinator
+
+
+class AlarmTrace(DiagnosticRecorder):
+    """Observe alarm classification without retaining packets or identifiers."""
+
+    FORMAT = "dsc_neo_itv2.alarm-trace/1"
+
+    def _zone(self, panel: DscNeoCoordinator, number: int) -> dict[str, Any]:
+        definition = panel.zone_definitions.get(number)
+        category = (
+            "fire"
+            if definition in FIRE_DEFINITIONS
+            else "burglary"
+            if definition in BURGLARY_DEFINITIONS
+            else "other"
+        )
+        return {
+            "zone": self._alias("z", number),
+            "category": category,
+            "members": [
+                self._alias("p", p)
+                for p, zones in panel.zone_partition_assignment.items()
+                if number in zones
+            ],
+        }
+
+    def _project(
+        self, panel: DscNeoCoordinator, msg: object, *, initial: bool
+    ) -> dict[str, Any] | None:
+        # Only these inputs may appear. No repr, raw packets, labels or user data.
+        row: dict[str, Any] = {}
+        if msg is None:
+            row["event"] = "initial" if initial else "connection"
+            if panel.connection_state not in {"connected", "disconnected", "failed", "handshaking"}:
+                raise ValueError("Unexpected connection state")
+            row["connection"] = panel.connection_state
+        elif isinstance(msg, m.ModulePartitionStatus):
+            selector = msg.partition
+            if not (1 <= selector <= 128) or selector & (selector - 1):
+                return None
+            row.update(
+                event="partition",
+                partition=self._alias("p", selector.bit_length()),
+                complete=len(msg.partition_status) >= 2,
+            )
+        elif isinstance(msg, m.NotificationPartitionAlarmMemory):
+            row.update(event="memory", partition=self._alias("p", msg.partition))
+        elif isinstance(msg, m.NotificationArmDisarm) and msg.arm_mode == ArmingMode.Disarm:
+            row.update(event="disarm", partition=self._alias("p", msg.partition))
+        elif isinstance(msg, m.ModuleStatusZoneAlarmStatus):
+            body = msg.raw_body
+            valid = (
+                bool(body)
+                and body[0] == len(body) - 1
+                and all(1 <= z <= (panel.max_zones or 255) for z in body[1:])
+            )
+            row.update(
+                event="list", listed=[self._alias("z", z) for z in body[1:]] if valid else None
+            )
+        elif isinstance(msg, m.ModuleZoneStatus):
+            size = msg.status_size_in_bytes
+            count = min(msg.zone_count, len(msg.zone_status_bytes) // size) if size > 0 else 0
+            row.update(event="zones", incomplete=count != msg.zone_count)
+        else:
+            return None
+
+        row["active_zones"] = [
+            self._zone(panel, n) for n, zone in panel.zones.items() if zone.is_alarm
+        ]
+        row["partitions"] = {
+            self._alias("p", n): {
+                "alarm_bit": p.alarm_bit if p.alarm_status_received else None,
+                "latched": p.alarm_latched,
+                "memory": p.is_alarm_in_memory if p.memory_known else None,
+                "pre_alert": p.is_fire_pre_alert if p.pre_alert_status_received else None,
+                "alarm": p.is_in_alarm,
+                "fire": p.is_fire_alarm,
+                "burglary": p.is_burglary_alarm,
+            }
+            for n, p in panel.partitions.items()
+        }
+        return row

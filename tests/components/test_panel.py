@@ -347,7 +347,7 @@ async def test_there_is_no_write_command():
     assert sorted(commands) == [
         "ws_end", "ws_info", "ws_probe", "ws_read", "ws_read_users", "ws_reveal_codes",
         "ws_snapshot", "ws_snapshot_delete", "ws_snapshot_get", "ws_snapshot_unlock",
-        "ws_snapshots", "ws_start", "ws_status", "ws_status_details",
+        "ws_snapshots", "ws_start", "ws_status", "ws_status_details", "ws_trace",
     ]
 
 

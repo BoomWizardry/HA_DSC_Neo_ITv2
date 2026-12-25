@@ -218,6 +218,40 @@ class DscNeoPanel extends HTMLElement {
 
   // ---------------------------------------------------------------- data
 
+  async _trace(action) {
+    const target = this.shadowRoot.querySelector("#alarmTrace");
+    if (!target || target.ariaBusy === "true") return;
+    const entry_id = this.s.info.entry_id;
+    target.ariaBusy = "true";
+    const buttons = target.querySelectorAll("button");
+    buttons.forEach(b => b.disabled = true);
+    try {
+      const result = await this._ws("trace", {entry_id, action});
+      if (!this.isConnected || this.s.info?.entry_id !== entry_id) return;
+      if (action === "download") {
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob([JSON.stringify(result)], {type:"application/json"}));
+        link.download = "dsc-alarm-trace.json";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+        return;
+      }
+      const {state, count} = result;
+      const labels = {idle:"Off", recording:"Recording", stopped:"Stopped",
+        limit:"Buffer full", timeout:"Time limit reached", error:"Interrupted"};
+      const button = (op, text) => `<button class="btn" data-action="trace" data-op="${op}">${text}</button>`;
+      target.innerHTML = `<p>${esc(labels[state])} · ${esc(count)} events</p>
+        <div style="display:flex;flex-wrap:wrap;gap:8px">${state === "idle"
+          ? button("start", "Start recording") : state === "recording"
+          ? button("stop", "Stop recording") : button("download", "Download JSON") + button("clear", "Clear")}</div>`;
+    } catch {
+      target.innerHTML = 'Trace request failed. <button class="btn" data-action="trace" data-op="status">Refresh</button>';
+    } finally {
+      target.ariaBusy = "false";
+      buttons.forEach(b => b.disabled = false);
+    }
+  }
+
   async _loadInfo(poll = false) {
     if (!this._hass) return;
     try {
@@ -236,6 +270,7 @@ class DscNeoPanel extends HTMLElement {
         || before.connection_state !== info.connection_state
         || JSON.stringify(before.panels) !== JSON.stringify(info.panels);
       if (!poll || changed) this._render();
+      else this._trace("status");
     } catch (err) {
       if (err.code === "not_found" && this.isConnected && (this.target || this.s.info)) {
         this.dispatchEvent(new CustomEvent("select-panel"));
@@ -814,7 +849,8 @@ class DscNeoPanel extends HTMLElement {
     const el = e.target.closest("[data-action]");
     if (!el || el.disabled) return;
     const a = el.dataset.action;
-    if (a === "start") this._start();
+    if (a === "trace") this._trace(el.dataset.op);
+    else if (a === "start") this._start();
     else if (a === "end") this._end();
     else if (a === "reread") this._rereadAll();
     else if (a === "tab") this._openTab(el.dataset.tab);
@@ -1193,6 +1229,13 @@ class DscNeoPanel extends HTMLElement {
         <h2 style="margin:0;font-size:22px;font-weight:500">Panel maintenance</h2>
         <p style="margin:0;line-height:1.5" class="muted">Reads installer settings from the panel and shows them like the keypad's installer menu. The panel must be disarmed. Nothing is written to the panel.</p>
         ${choice}
+        <section style="border-block:1px solid var(--divider-color);padding:12px 0">
+          <strong>Alarm trace</strong>
+          <p class="muted">Passive recording works even while armed. No installer code needed.
+          Stops after 5 minutes or when full. Cleared 15 minutes after stopping.
+          Keep downloaded files private.</p>
+          <div id="alarmTrace" aria-live="polite"></div>
+        </section>
         <label class="field">Installer code<input id="code" type="password" autocomplete="off" placeholder="${info.has_stored_code ? "Leave empty to use the stored code" : "Type the installer code"}" value="${esc(s.code)}"></label>
         <span class="muted" style="font-size:12px">Held in memory for this visit only. Never stored, never logged.</span>
         ${waitNote}
@@ -1242,6 +1285,7 @@ class DscNeoPanel extends HTMLElement {
     }
     this.shadowRoot.innerHTML = `<style>${STYLE}</style><div class="wrap">${top}${error}${main}</div>`;
     this._menu();
+    this._trace("status");
   }
 }
 

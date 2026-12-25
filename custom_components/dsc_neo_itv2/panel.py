@@ -1166,6 +1166,38 @@ def ws_end(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
     connection.send_result(msg["id"], {})
 
 
+@websocket_api.websocket_command({
+    vol.Required("type"): f"{DOMAIN}/panel/trace",
+    vol.Required("entry_id"): str,
+    vol.Required("action"): vol.In(("status", "start", "stop", "download", "clear")),
+})
+@websocket_api.require_admin
+@callback
+def ws_trace(hass: HomeAssistant, connection: websocket_api.ActiveConnection,
+             msg: dict[str, Any]) -> None:
+    """Control the passive recorder independently of programming sessions."""
+    _, coordinator = _coordinator(hass, msg["entry_id"])
+    if coordinator is None:
+        _error(connection, msg["id"], "not_found")
+        return
+    trace = coordinator.recorder
+    action = msg["action"]
+    try:
+        if action == "start":
+            trace.start(coordinator)
+        elif action == "stop":
+            trace.stop()
+        elif action == "clear":
+            trace.clear()
+        elif action == "download":
+            connection.send_result(msg["id"], trace.export())
+            return
+    except ValueError as err:
+        connection.send_error(msg["id"], "trace_state", str(err))
+        return
+    connection.send_result(msg["id"], trace.status())
+
+
 @callback
 def async_register_websocket(hass: HomeAssistant) -> None:
     """Register the commands once per Home Assistant run."""
@@ -1177,7 +1209,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     for command in (ws_info, ws_start, ws_read, ws_snapshot, ws_snapshots,
                     ws_snapshot_get, ws_snapshot_unlock, ws_snapshot_delete,
                     ws_read_users, ws_reveal_codes, ws_status, ws_status_details, ws_probe,
-                    ws_end):
+                    ws_end, ws_trace):
         websocket_api.async_register_command(hass, command)
     hass.data[_DATA_WS] = True
 
