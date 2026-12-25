@@ -374,6 +374,7 @@ class DscNeoCoordinator:
         self._bypass_checks: set[int] = set()
         self._clear_map_at: float | None = None
         self._disarm_checks: set[int] = set()
+        self._zone_alarm_checks: set[int] = set()
         self._stop_event_unsub = None
         # Persistent storage for installer-mode-derived data.
         self._store: PanelConfigStore = PanelConfigStore(hass, entry_id)
@@ -1016,8 +1017,11 @@ class DscNeoCoordinator:
         if conn is None or conn is not self._active_conn or not conn.is_open:
             return
         pending = self._bypass_confirmation
-        if not (pending and not pending[2].is_set()) and not disarms and not any(
-            self._bypass_mismatch(number) for number in checks
+        if not (
+            (self._zone_alarm_checks and not self._bypass_lock.locked())
+            or (pending and not pending[2].is_set())
+            or disarms
+            or any(self._bypass_mismatch(number) for number in checks)
         ):
             return
         max_zones = self.max_zones or 128
@@ -1548,6 +1552,10 @@ class DscNeoCoordinator:
             return self._active_conn is conn and conn.is_open and not self._bypass_lock.locked()
 
         limit = self.max_zones or 128
+        # A busy session or missing reply can leave an omission unresolved.
+        # Retry on the normal minute pass, sharing any pending recovery read.
+        if not retry and ready() and self._zone_alarm_checks:
+            self._schedule_zone_status_refresh("unconfirmed zone alarm")
         if retry and ready() and any(
             self.is_zone_enabled(z) and z not in self._zone_snapshots
             for z in range(1, limit + 1)
@@ -2318,6 +2326,7 @@ class DscNeoCoordinator:
             self._clear_map_at = None
             self._disarm_checks.clear()
             self._bypass_checks.clear()
+            self._zone_alarm_checks.clear()
             self.partitions.clear()
             self.max_zones = 0
             self.max_partitions = 0
@@ -2896,14 +2905,16 @@ class DscNeoCoordinator:
 
     @callback
     def _update_zones(self, msg: ModuleZoneStatus) -> None:
-        size = max(1, msg.status_size_in_bytes)
+        size = msg.status_size_in_bytes
+        if size <= 0:
+            return
         for i in range(msg.zone_count):
             zone_no = msg.zone_start + i
             offset = i * size
-            if offset >= len(msg.zone_status_bytes):
+            if offset + size > len(msg.zone_status_bytes):
                 break
-            if msg.status_size_in_bytes > 0 and offset + size <= len(msg.zone_status_bytes):
-                self._zone_snapshots.add(zone_no)
+            self._zone_snapshots.add(zone_no)
+            self._zone_alarm_checks.discard(zone_no)
             raw = msg.zone_status_bytes[offset]
             zone = self._touch_zone(zone_no)
             old_open = zone.is_open
@@ -2914,8 +2925,7 @@ class DscNeoCoordinator:
             zone.is_low_battery = bool(raw & ZoneStatusFlags.LowBattery)
             zone.is_alarm       = bool(raw & ZoneStatusFlags.Alarm)
             zone.is_bypassed    = bool(raw & ZoneStatusFlags.Bypass)
-            if msg.status_size_in_bytes > 0 and offset + size <= len(msg.zone_status_bytes):
-                self._confirm_bypass_report(zone_no, zone.is_bypassed)
+            self._confirm_bypass_report(zone_no, zone.is_bypassed)
             self._send_zone_signal(zone_no)
             if zone.is_open != old_open:
                 self._fire_event(EVENT_ZONE_CHANGE, {
@@ -3086,8 +3096,8 @@ class DscNeoCoordinator:
 
         Log only the size, even when unpacking a bundled notification.
         Upstream #9 reads it as ``[count][zone]...``; that is applied to the zones'
-        alarm flags only when the body has exactly that shape. Partition
-        alarm state comes from _apply_alarm_memory / the status bit.
+        alarm flags only when the body has exactly that shape. The scope of
+        the list is unknown. Confirm omissions with per-zone status.
         """
         raw = bytes(getattr(msg, "raw_body", b"") or b"")
         (_LOGGER.warning if any(raw) else _LOGGER.debug)(
@@ -3097,15 +3107,16 @@ class DscNeoCoordinator:
         if not raw or raw[0] != len(raw) - 1 or not all(1 <= z <= max_zone for z in raw[1:]):
             return
         listed = set(raw[1:])
+        self._zone_alarm_checks.difference_update(listed)
         for zn in listed:
             zone = self._touch_zone(zn)
             if not zone.is_alarm:
                 zone.is_alarm = True
                 self._send_zone_signal(zn)
-        for zn, zone in list(self.zones.items()):
-            if zone.is_alarm and zn not in listed:
-                zone.is_alarm = False
-                self._send_zone_signal(zn)
+        omitted = {zn for zn, zone in self.zones.items() if zone.is_alarm and zn not in listed}
+        if omitted - self._zone_alarm_checks:
+            self._zone_alarm_checks.update(omitted)
+            self._schedule_zone_status_refresh("zone omitted from alarm list")
 
     @callback
     def _update_labels(self, msg: NotificationLabelText) -> None:

@@ -187,6 +187,19 @@ are unavailable, the panel capacity (128 slots if unreported). This fallback
 can include other partitions. Counts remain unknown if the panel never
 reports the full expected range. Other partitions need an assignment map.
 
+## Zone alarm confirmation
+
+The scope of a zone alarm list (`0x0840`) is unverified. If a previously
+active zone disappears from a list, the integration keeps its alarm flag
+and requests zone status after a short delay. A complete status record for
+that zone can confirm or clear the alarm. A repeated positive listing also
+confirms it. Incomplete zone records are ignored.
+
+If the panel stays silent, the last alarm indication may persist. The
+integration retries during normal minute polling while connected and
+outside programming sessions. Check the panel directly for current status.
+Partition alarm events and alarm memory are handled separately.
+
 ## Partition summaries during reconnection
 
 System and burglary summaries wait for the partition's second status byte
