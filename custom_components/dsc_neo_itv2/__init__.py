@@ -192,10 +192,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> bo
     return True
 
 
+def _uses_shared_resources(entry: DscNeoConfigEntry) -> bool:
+    """An unload can fail after another entry has already finished unloading."""
+    if entry.state is ConfigEntryState.LOADED:
+        return True
+    return (
+        entry.state in (ConfigEntryState.UNLOAD_IN_PROGRESS, ConfigEntryState.FAILED_UNLOAD)
+        and getattr(entry, "runtime_data", None) is not None
+    )
+
+
 def _panel_wanted(hass: HomeAssistant, except_entry: str) -> bool:
-    """Another loaded entry still wants the DSC Panel page."""
+    """Another entry still wants the DSC Panel page."""
     return any(
-        e.entry_id != except_entry and e.state is ConfigEntryState.LOADED
+        e.entry_id != except_entry and _uses_shared_resources(e)
         and e.data.get(CONF_ENABLE_PANEL, DEFAULT_ENABLE_PANEL)
         for e in hass.config_entries.async_entries(DOMAIN)
     )
@@ -208,28 +218,34 @@ async def _async_update_listener(hass: HomeAssistant, entry: DscNeoConfigEntry) 
 
 async def async_remove_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> None:
     """Remove this entry's discovery cache and enrollment notices. Keep user-created snapshots."""
+    # HA skips the unload retry when permanently removing a failed entry.
+    if getattr(entry, "runtime_data", None) is not None and entry.state is ConfigEntryState.FAILED_UNLOAD:
+        await _async_stop_entry(hass, entry)
     await PanelConfigStore(hass, entry.entry_id).async_clear()
     clear_enrollment_issues(hass, entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> bool:
     """Unload a config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        # Platforms that could not unload may still need the coordinator.
+        return False
+    await _async_stop_entry(hass, entry)
+    return True
+
+
+async def _async_stop_entry(hass: HomeAssistant, entry: DscNeoConfigEntry) -> None:
+    """Stop one coordinator and release shared resources after the last user."""
     coordinator: DscNeoCoordinator | None = getattr(entry, "runtime_data", None)
     if coordinator is not None:
         await coordinator.async_stop()
         entry.runtime_data = None  # type: ignore[assignment]
-    # Remove services if no other entries remain loaded. We exclude
-    # the entry currently being unloaded since its state hasn't
-    # transitioned to NOT_LOADED yet at this point.
-    remaining = [
-        e for e in hass.config_entries.async_entries(DOMAIN)
-        if e.entry_id != entry.entry_id and e.state is ConfigEntryState.LOADED
-    ]
-    if not remaining:
+    if not any(
+        e.entry_id != entry.entry_id and _uses_shared_resources(e)
+        for e in hass.config_entries.async_entries(DOMAIN)
+    ):
         _async_unregister_services(hass)
         async_remove_panel(hass)
-    return unload_ok
 
 
 # ---------------------------------------------------------------------------

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from homeassistant.config_entries import ConfigEntryState
+from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 import pytest
+from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dsc_neo_itv2.const import (
     CONF_ENABLE_PANEL,
@@ -18,6 +21,7 @@ from custom_components.dsc_neo_itv2.const import (
     CONF_TYPE2_KEY,
     DOMAIN,
 )
+from custom_components.dsc_neo_itv2.coordinator import DscNeoCoordinator
 
 SERVICES = {
     "bypass_zone",
@@ -159,6 +163,130 @@ async def test_no_services_are_registered_when_setup_fails(
 # --------------------------------------------------------------------------
 # Unload
 # --------------------------------------------------------------------------
+
+
+@pytest.fixture
+def offline_listener(monkeypatch):
+    """Use real platforms and coordinators without opening any sockets."""
+    async def start(coord):
+        coord.async_stop = AsyncMock(wraps=coord.async_stop)
+        coord._touch_zone(1)
+
+    monkeypatch.setattr(DscNeoCoordinator, "async_start", start)
+
+
+async def test_partial_unload_preserves_entry_resources(
+    hass: HomeAssistant, mock_config_entry, offline_listener
+):
+    """One failed platform must not tear down the remaining listener and controls."""
+    entry = mock_config_entry
+    assert await setup_entry(hass, entry)
+    original = entry.runtime_data
+    forward = hass.config_entries.async_forward_entry_unload
+
+    async def unload_except_switch(target, platform):
+        if platform == Platform.SWITCH:
+            return False
+        return await forward(target, platform)
+
+    with (
+        patch.object(hass.config_entries, "async_forward_entry_unload", unload_except_switch),
+        patch("custom_components.dsc_neo_itv2.async_remove_panel") as remove,
+    ):
+        assert not await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+    assert entry.state is ConfigEntryState.FAILED_UNLOAD
+    original.async_stop.assert_not_awaited()
+    assert entry.runtime_data is original
+    assert all(hass.services.has_service(DOMAIN, name) for name in SERVICES)
+    remove.assert_not_called()
+
+
+async def test_other_entry_cannot_remove_failed_unload_resources(
+    hass: HomeAssistant, mock_config_entry, offline_listener
+):
+    """A later entry without a sidebar must leave the first entry's resources alone."""
+    first = mock_config_entry
+    assert await setup_entry(hass, first)
+    original = first.runtime_data
+    with patch.object(hass.config_entries, "async_unload_platforms", return_value=False):
+        assert not await hass.config_entries.async_unload(first.entry_id)
+    second = MockConfigEntry(
+        domain=DOMAIN, unique_id="other",
+        data={**first.data, CONF_INTEGRATION_ID: "987654321098", CONF_PORT: 3073, CONF_ENABLE_PANEL: False},
+    )
+    with patch("custom_components.dsc_neo_itv2.async_remove_panel") as remove:
+        assert await setup_entry(hass, second)
+        other = second.runtime_data
+        assert await hass.config_entries.async_unload(second.entry_id)
+        await hass.async_block_till_done()
+    other.async_stop.assert_awaited_once()
+    remove.assert_not_called()
+    assert all(hass.services.has_service(DOMAIN, name) for name in SERVICES)
+    assert first.runtime_data is original
+    original.async_stop.assert_not_awaited()
+
+
+@pytest.mark.parametrize("succeeds", [True, False])
+async def test_overlapping_unloads_wait_for_last_coordinator(
+    hass: HomeAssistant, mock_config_entry, offline_listener, succeeds
+):
+    first = mock_config_entry
+    second = MockConfigEntry(
+        domain=DOMAIN, unique_id="other",
+        data={**first.data, CONF_INTEGRATION_ID: "987654321098", CONF_PORT: 3073},
+    )
+    assert await setup_entry(hass, first)
+    assert await setup_entry(hass, second)
+    unload = hass.config_entries.async_unload_platforms
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delay_first(entry, platforms):
+        if entry is first:
+            waiting.set()
+            await release.wait()
+            if not succeeds:
+                return False
+        return await unload(entry, platforms)
+
+    with (
+        patch.object(hass.config_entries, "async_unload_platforms", delay_first),
+        patch("custom_components.dsc_neo_itv2.async_remove_panel") as remove,
+    ):
+        pending = asyncio.create_task(hass.config_entries.async_unload(first.entry_id))
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=3)
+            assert await hass.config_entries.async_unload(second.entry_id)
+            assert all(hass.services.has_service(DOMAIN, name) for name in SERVICES)
+            remove.assert_not_called()
+        finally:
+            release.set()
+            result = await pending
+        assert result is succeeds
+        assert remove.call_count == int(succeeds)
+        assert all(hass.services.has_service(DOMAIN, name) != succeeds for name in SERVICES)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+async def test_permanent_removal_stops_coordinator_once(
+    hass: HomeAssistant, mock_config_entry, offline_listener, failed
+):
+    entry = mock_config_entry
+    assert await setup_entry(hass, entry)
+    original = entry.runtime_data
+    if failed:
+        with patch.object(hass.config_entries, "async_unload_platforms", return_value=False):
+            assert not await hass.config_entries.async_unload(entry.entry_id)
+        original.async_stop.assert_not_awaited()
+
+    with patch("custom_components.dsc_neo_itv2.async_remove_panel") as remove:
+        result = await hass.config_entries.async_remove(entry.entry_id)
+        await hass.async_block_till_done()
+    assert result["require_restart"] is failed
+    original.async_stop.assert_awaited_once()
+    remove.assert_called_once_with(hass)
+    assert not any(hass.services.has_service(DOMAIN, name) for name in SERVICES)
 
 
 async def test_the_entry_unloads_cleanly(
